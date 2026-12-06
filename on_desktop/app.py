@@ -13,11 +13,16 @@ from pathlib import Path
 
 import flet as ft
 
-from on_core.config import load_core_config, user_config_path
-from on_core.session import create_session
+from on_core.config import (
+    load_core_config,
+    user_config_path,
+    user_dir,
+)
+from on_core.persistence import JsonSessionStore
 
 from .config import load_desktop_config, user_desktop_config_path
 from .host import DesktopHost
+from .restore import load_restored
 from .state.transcript import Transcript
 from .ui.composer import ComposerView
 from .ui.settings import SettingsView
@@ -111,9 +116,16 @@ def App(host: DesktopHost):
             "Appearance, connection, runtime, and skills",
         )
     else:
+        # Remount per conversation: the scroll view's own "user scrolled
+        # away" state must not leak into the next session, which always opens
+        # pinned to the bottom.
+        active_session_id = next(
+            (tab.id for tab in ui.sessions if tab.active), ""
+        )
         content = TranscriptView(
             transcript.items,
             palette,
+            key=f"transcript-{active_session_id}",
             content_width=content_width,
             markdown=desktop.markdown,
             preview_chars=desktop.tool_result_preview_chars,
@@ -219,16 +231,24 @@ def main() -> None:
         workspace = Path.home()
 
     async def app_main(page: ft.Page) -> None:
-        # One session per page connection: a reconnect gets a fresh runtime
-        # instead of rebinding a bridge that is already bound.
-        session = create_session(core_config, workspace)
+        # Restore the last stable sessions on startup (and on a page
+        # reconnect); the host opens a fresh conversation when nothing is
+        # restorable. Restore policy lives in .restore, lifecycle in .host.
+        store = JsonSessionStore(user_dir() / "sessions")
+        restored, active_id, warnings = load_restored(
+            store, core_config, workspace
+        )
         host = DesktopHost(
             page,
-            session,
             core_config,
             desktop_config,
             core_path,
             desktop_path,
+            restored=restored,
+            active_id=active_id,
+            startup_warnings=warnings,
+            session_store=store,
+            fallback_workspace=workspace,
         )
         await host.mount()
         page.render(App, host=host)

@@ -69,6 +69,16 @@ Commands
     apply_config(core_config: CoreConfig) -> None
         Apply one core config snapshot.
 
+Persistence
+    export_archive() -> dict[str, object]
+        Opaque, versioned, deep-copied JSON state for a primary session. It is
+        the serialized form of the same SessionState used to assemble a new or
+        restored runtime. Only allowed while idle; connection configuration and
+        live objects are not included.
+    restore_session(core_config, archive, *, workspace=None, agents=None)
+        Rebuild an unbound, unstarted Session from such an archive. The host
+        binds the bridge and starts it as usual.
+
 Events and extension
     During a command, the runtime pushes transient output through the bound
     UIBridge. Snapshot and query methods are the pull API. hooks is an advanced
@@ -89,6 +99,8 @@ Public companion types
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 from ._internal.agent import AgentProfile, ApprovalMode, ToolPermission
@@ -98,11 +110,16 @@ from ._internal.context import (
     UsageSnapshot,
     format_compaction_result,
 )
-from ._internal.factory import assemble_session as _assemble_session
+from ._internal.factory import assemble_session as _assemble_session_runtime
 from ._internal.input import CommandInfo
 from ._internal.policy.hook import HookDispatcher as _HookDispatcher
 from ._internal.session import SessionRuntime as _SessionRuntime
 from ._internal.session import SessionSnapshot
+from ._internal.session.archive import (
+    SessionArchiveError,
+    decode_archive,
+    new_session_state,
+)
 from ._internal.skills import SkillInfo
 from .callbacks import UIBridge
 from .config import (
@@ -118,12 +135,14 @@ __all__ = [
     "CompactionResult",
     "ContextLimitReached",
     "Session",
+    "SessionArchiveError",
     "SessionSnapshot",
     "SkillInfo",
     "ToolPermission",
     "UsageSnapshot",
     "create_session",
     "format_compaction_result",
+    "restore_session",
 ]
 
 
@@ -157,6 +176,14 @@ class Session:
 
     async def close(self) -> None:
         await self._runtime.close()
+
+    def export_archive(self) -> dict[str, object]:
+        """Return an opaque, versioned archive of the session's stable state.
+
+        Primary sessions only, and only while idle. The mapping is a deep copy
+        and deliberately excludes connection configuration and live objects.
+        """
+        return self._runtime.export_archive()
 
     async def submit(self, text: str) -> str | None:
         return await self._runtime.submit(text)
@@ -202,13 +229,37 @@ def create_session(
     reasoning_effort: str = REASONING_EFFORT_DEFAULT,
     web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED,
 ) -> Session:
-    """Assemble the core parts, inject them, and expose the public Session."""
-    runtime = _assemble_session(
-        core_config,
+    """Build a new session state, assemble it, and expose the public Session."""
+    state = new_session_state(
         workspace,
-        parent_id=None,
-        agents=agents,
         reasoning_effort=reasoning_effort,
         web_search_enabled=web_search_enabled,
     )
-    return Session(runtime)
+    return Session(
+        _assemble_session_runtime(core_config, state, agents=agents)
+    )
+
+
+def restore_session(
+    core_config: CoreConfig,
+    archive: Mapping[str, object],
+    *,
+    workspace: Path | None = None,
+    agents: dict[str, AgentProfile] | None = None,
+) -> Session:
+    """Build an unbound, unstarted primary Session from an opaque archive.
+
+    The archive is decoded into the same ``SessionState`` a new session starts
+    with. ``workspace`` overrides the archived path when the host needs a
+    fallback (for example, the saved directory no longer exists). The caller
+    still owns ``bind_ui_bridge()``, ``start()``, and later ``close()``.
+
+    Raises :class:`SessionArchiveError` when the archive is malformed or from
+    an unsupported version.
+    """
+    state = decode_archive(archive)
+    if workspace is not None:
+        state = replace(state, workspace=Path(workspace).expanduser())
+    return Session(
+        _assemble_session_runtime(core_config, state, agents=agents)
+    )

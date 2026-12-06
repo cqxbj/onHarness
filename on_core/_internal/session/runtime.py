@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import platform
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Protocol
-from uuid import uuid4
 
 from ...callbacks import UIBridge, silent_ui
 from ...config import (
@@ -16,7 +17,6 @@ from ...config import (
     REASONING_EFFORT_CHOICES,
     REASONING_EFFORT_DEFAULT,
     SUBAGENT_TIMEOUT_S,
-    WEB_SEARCH_DEFAULT_ENABLED,
     CoreConfig,
 )
 from ..agent import AgentProfile, ApprovalMode, copy_agent_profiles
@@ -28,6 +28,7 @@ from ..context import (
     format_compaction_result,
     get_context_system_prompt,
     new_context,
+    restore_context,
     set_context_system_prompt,
     summarize_context,
     update_limits,
@@ -51,6 +52,11 @@ from ..policy.tool_policy import (
 from ..prompts import COMPACTION_PROMPT, INIT_PROMPT, render_system_prompt
 from ..skills import SkillInfo, SkillMeta
 from ..tools import ToolManager
+from .archive import (
+    SessionState,
+    encode_archive,
+    new_session_state,
+)
 from .turn import run_turn
 
 __all__ = [
@@ -65,13 +71,10 @@ class ChildSessionFactory(Protocol):
     def __call__(
         self,
         core_config: CoreConfig,
-        workspace: Path,
+        state: SessionState,
         *,
         parent_id: str | None = None,
         agents: dict[str, AgentProfile] | None = None,
-        reasoning_effort: str = REASONING_EFFORT_DEFAULT,
-        web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED,
-        session_id: str | None = None,
     ) -> SessionRuntime: ...
 
 
@@ -99,36 +102,40 @@ class SessionRuntime:
         self,
         *,
         core_config: CoreConfig,
-        workspace: Path,
+        state: SessionState,
         llm_client: LLMClient,
         tool_manager: ToolManager,
         input_interpreter: InputInterpreter,
         skills: list[SkillMeta],
         project_instructions: str,
         agents: dict[str, AgentProfile],
-        reasoning_effort: str = REASONING_EFFORT_DEFAULT,
-        web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED,
-        session_id: str | None = None,
         parent_id: str | None = None,
         subagent_profiles: dict[str, AgentProfile] | None = None,
         child_factory: ChildSessionFactory | None = None,
     ):
-        if workspace is None:
-            raise TypeError("workspace is required")
-        self.session_id = session_id or uuid4().hex
+        self.session_id = state.session_id
         self.parent_id = parent_id
 
         # Independent roster; profiles are frozen, so only the mapping is copied.
         self._agents = copy_agent_profiles(agents)
-        self._agent_name = next(iter(self._agents))
+        if state.agent and state.agent in self._agents:
+            self._agent_name = state.agent
+        else:
+            self._agent_name = next(iter(self._agents))
         self._core_config = core_config
-        self.set_reasoning_effort(reasoning_effort)
+        # A restored effort may no longer be valid after an upgrade; fall back
+        # instead of discarding the conversation.
+        self._reasoning_effort = (
+            state.reasoning_effort
+            if state.reasoning_effort in REASONING_EFFORT_CHOICES
+            else REASONING_EFFORT_DEFAULT
+        )
 
         # Injected collaborators, assembled by the internal factory.
         self._llm_client = llm_client
         self._tool_manager = tool_manager
         # Web search is opt-in per session; the pre_tool_use hook gates calls.
-        self._web_search_enabled = bool(web_search_enabled)
+        self._web_search_enabled = bool(state.web_search_enabled)
         self._input = input_interpreter
         self._skills = skills
         self._project_instructions = project_instructions
@@ -141,18 +148,33 @@ class SessionRuntime:
 
         # The context owns the final prompt text; switching agents re-renders it
         # from the same skills/instructions, so the provider prefix stays stable.
-        self._context = new_context(
-            self._render_system_prompt(),
-            core_config.context_window,
-            core_config.compact_at_percent,
-            CONTEXT_STOP_PERCENT,
-        )
+        if state.messages:
+            # Restored: decode_archive already rebuilt fresh message objects
+            # (including the archived system prompt verbatim, even when empty);
+            # the context takes ownership of them and the state is discarded.
+            self._context = restore_context(
+                state.messages,
+                core_config.context_window,
+                core_config.compact_at_percent,
+                CONTEXT_STOP_PERCENT,
+                **state.usage,
+            )
+        else:
+            self._context = new_context(
+                self._render_system_prompt(),
+                core_config.context_window,
+                core_config.compact_at_percent,
+                CONTEXT_STOP_PERCENT,
+            )
 
         self._ui_bridge = silent_ui()
         self._ui_bound = False
         self.hooks = HookDispatcher()
         self._register_hooks()
         self._session_started = False
+        # Operations that mutate conversation state or drive a turn. Export is
+        # allowed only at depth zero, i.e. at an idle boundary.
+        self._operation_depth = 0
         self._register_commands()
 
     # ------------------------------------------------------------------
@@ -196,6 +218,52 @@ class SessionRuntime:
             await close()
 
     # ------------------------------------------------------------------
+    # Runtime: persistence
+    # ------------------------------------------------------------------
+
+    def export_archive(self) -> dict[str, object]:
+        """Return an opaque archive of this session's stable state.
+
+        Only a primary session can be exported, and only while idle: a host
+        must wait until ``submit()``/``run_prompt()``/``compact()`` returns.
+        The returned mapping is a deep copy; mutating it cannot affect the
+        live context.
+        """
+        if self.parent_id is not None:
+            raise RuntimeError("child sessions cannot be exported")
+        if self._operation_depth:
+            raise RuntimeError(
+                "session is busy; export after the current operation completes"
+            )
+        # Project the live runtime onto SessionState; encode_archive owns the
+        # deep copy that makes the returned archive safe to mutate.
+        state = SessionState(
+            session_id=self.session_id,
+            workspace=self._tool_manager.workspace,
+            agent=self._agent_name,
+            reasoning_effort=self._reasoning_effort,
+            web_search_enabled=self._web_search_enabled,
+            messages=tuple(self._context.messages),
+            usage={
+                "last_prompt_tokens": self._context.last_prompt_tokens,
+                "last_completion_tokens": self._context.last_completion_tokens,
+                "last_usage_available": self._context.last_usage_available,
+                "total_cached_tokens": self._context.total_cached_tokens,
+                "total_cache_prompt_tokens": self._context.total_cache_prompt_tokens,
+            },
+        )
+        return encode_archive(state)
+
+    @contextmanager
+    def _operation(self) -> Iterator[None]:
+        """Mark a state-mutating operation; export requires depth zero."""
+        self._operation_depth += 1
+        try:
+            yield
+        finally:
+            self._operation_depth -= 1
+
+    # ------------------------------------------------------------------
     # Runtime: commands
     # ------------------------------------------------------------------
 
@@ -212,18 +280,19 @@ class SessionRuntime:
             confirm=self._ui_bridge.on_confirm,
             web_search_enabled=self._web_search_enabled,
         )
-        return await run_turn(
-            text,
-            context=self._context,
-            llm_client=self._llm_client,
-            tool_context=tool_context,
-            hooks=self.hooks,
-            ui_bridge=self._ui_bridge,
-            agent=self._agent,
-            model=self._core_config.model,
-            reasoning_effort=self._reasoning_effort,
-            agent_status=self._render_agent_status(),
-        )
+        with self._operation():
+            return await run_turn(
+                text,
+                context=self._context,
+                llm_client=self._llm_client,
+                tool_context=tool_context,
+                hooks=self.hooks,
+                ui_bridge=self._ui_bridge,
+                agent=self._agent,
+                model=self._core_config.model,
+                reasoning_effort=self._reasoning_effort,
+                agent_status=self._render_agent_status(),
+            )
 
     async def compact(self) -> CompactionResult:
         """Manual compaction, regardless of threshold.
@@ -231,16 +300,17 @@ class SessionRuntime:
         Emits the result note via on_note (same channel as automatic compaction),
         so the host displays a string and never formats the result itself.
         """
-        result = await summarize_context(
-            self._context,
-            self._llm_client,
-            self._core_config.model,
-            COMPACTION_PROMPT,
-        )
-        note = format_compaction_result(result) or "Nothing to compact"
-        if self._ui_bridge.on_note is not None:
-            self._ui_bridge.on_note(note)
-        return result
+        with self._operation():
+            result = await summarize_context(
+                self._context,
+                self._llm_client,
+                self._core_config.model,
+                COMPACTION_PROMPT,
+            )
+            note = format_compaction_result(result) or "Nothing to compact"
+            if self._ui_bridge.on_note is not None:
+                self._ui_bridge.on_note(note)
+            return result
 
     def switch_agent(self, name: str) -> None:
         """Switch the active profile; every built-in agent shares one template."""
@@ -329,17 +399,18 @@ class SessionRuntime:
         ordinary text (with @file expanded) runs as a prompt and returns the
         final answer. The UI calls only this, never individual command methods.
         """
-        outcome = await self._input.handle(text)
-        if outcome.note and self._ui_bridge.on_note is not None:
-            self._ui_bridge.on_note(outcome.note)
-        if outcome.prompt is None:
-            return None
-        try:
-            return await self.run_prompt(outcome.prompt)
-        finally:
-            # The turn's tools may have created/moved/deleted files; refresh
-            # the @ completion index for the next composition.
-            self._input.invalidate_files()
+        with self._operation():
+            outcome = await self._input.handle(text)
+            if outcome.note and self._ui_bridge.on_note is not None:
+                self._ui_bridge.on_note(outcome.note)
+            if outcome.prompt is None:
+                return None
+            try:
+                return await self.run_prompt(outcome.prompt)
+            finally:
+                # The turn's tools may have created/moved/deleted files; refresh
+                # the @ completion index for the next composition.
+                self._input.invalidate_files()
 
     def commands(self) -> tuple[CommandInfo, ...]:
         """Available command tree for the UI's hierarchical / menu and /help."""
@@ -519,13 +590,17 @@ class SessionRuntime:
             raise ValueError(
                 f"unknown subagent '{name}'; available: {available}"
             )
-        child = self._child_factory(
-            self._core_config,
+        child_state = new_session_state(
             self._tool_manager.workspace,
-            parent_id=self.session_id,
-            agents={name: profile},
+            agent=name,
             reasoning_effort=self._reasoning_effort,
             web_search_enabled=self._web_search_enabled,
+        )
+        child = self._child_factory(
+            self._core_config,
+            child_state,
+            parent_id=self.session_id,
+            agents={name: profile},
         )
         child.bind_ui_bridge(silent_ui())
         await child.start()

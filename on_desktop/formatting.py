@@ -121,6 +121,14 @@ def format_tool_args(args: dict[str, Any]) -> str:
         return repr(args)
 
 
+TITLE_MAX_CHARS = 52
+
+
+def title_from_text(text: str) -> str:
+    """The one tab-title rule: flattened to a single line, bounded length."""
+    return text.replace("\n", " ")[:TITLE_MAX_CHARS]
+
+
 def format_workspace(workspace: Path) -> str:
     """Workspace path with the home directory shortened to ``~``."""
     try:

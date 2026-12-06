@@ -7,15 +7,14 @@ from pathlib import Path
 from .. import config as _config
 from ..config import (
     DEFAULT_MAX_STEPS,
-    REASONING_EFFORT_DEFAULT,
     SUBAGENT_MAX_PARALLEL,
-    WEB_SEARCH_DEFAULT_ENABLED,
     CoreConfig,
 )
 from .agent import AgentProfile, default_agent_profiles, default_subagent_profiles
 from .input import InputInterpreter
 from .llm import build_llm_client
 from .prompts import AGENTS_FILENAME, EXPLORE_SUBAGENT_SYSTEM_PROMPT, SYSTEM_PROMPT
+from .session.archive import SessionState
 from .session.runtime import SessionRuntime
 from .skills import discover_prompt_skills
 from .tools import ToolManager, default_tools, make_subagent_tool
@@ -70,22 +69,19 @@ def load_project_instructions(workspace: Path) -> str:
 
 def assemble_session(
     core_config: CoreConfig,
-    workspace: Path,
+    state: SessionState,
     *,
     parent_id: str | None = None,
     agents: dict[str, AgentProfile] | None = None,
-    reasoning_effort: str = REASONING_EFFORT_DEFAULT,
-    web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED,
-    session_id: str | None = None,
 ) -> SessionRuntime:
-    """Build the core parts and inject them into a runtime.
+    """Build a runtime from one ``SessionState``.
 
-    All assembly lives here; the runtime only coordinates what it is given.
+    The state is the single source for the workspace, session ID, agent,
+    reasoning effort, web-search flag, and (when present) archived history.
     A primary session also gets the subagent roster and a child factory for
     isolated subagent runs.
     """
-    if workspace is None:
-        raise TypeError("workspace is required")
+    workspace = state.workspace
     llm_client = build_llm_client(core_config)
     tools = default_tools()
     if parent_id is None:
@@ -106,16 +102,13 @@ def assemble_session(
     input_interpreter = InputInterpreter(tool_manager.workspace)
     return SessionRuntime(
         core_config=core_config,
-        workspace=workspace,
+        state=state,
         llm_client=llm_client,
         tool_manager=tool_manager,
         input_interpreter=input_interpreter,
         skills=skills,
         project_instructions=project_instructions,
         agents=DEFAULT_AGENT_PROFILES if agents is None else agents,
-        reasoning_effort=reasoning_effort,
-        web_search_enabled=web_search_enabled,
-        session_id=session_id,
         parent_id=parent_id,
         subagent_profiles=DEFAULT_SUBAGENT_PROFILES if parent_id is None else None,
         child_factory=assemble_session if parent_id is None else None,

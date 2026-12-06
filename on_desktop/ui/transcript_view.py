@@ -1108,5 +1108,8 @@ def TranscriptView(
         ],
         expand=True,
         auto_scroll=True,
+        # Jump instead of the default 1s ease animation: entering a session
+        # must already be at the bottom rather than visibly scrolling there.
+        auto_scroll_animation=0,
         padding=ft.Padding.symmetric(horizontal=24, vertical=28),
     )

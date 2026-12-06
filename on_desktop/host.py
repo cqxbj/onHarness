@@ -19,7 +19,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -28,7 +28,13 @@ import flet as ft
 from flet.controls.page import KeyboardEvent, TaskFuture
 
 from on_core.callbacks import UIBridge
-from on_core.config import CoreConfig, save_core_config, user_skills_dir
+from on_core.config import (
+    REASONING_EFFORT_DEFAULT,
+    CoreConfig,
+    save_core_config,
+    user_skills_dir,
+)
+from on_core.persistence import JsonSessionStore
 from on_core.session import (
     ContextLimitReached,
     Session,
@@ -36,7 +42,8 @@ from on_core.session import (
 )
 
 from .config import DesktopConfig, save_desktop_config
-from .formatting import format_workspace
+from .formatting import format_workspace, title_from_text
+from .restore import RestoredSession
 from .state.transcript import (
     Transcript,
     TranscriptStream,
@@ -46,6 +53,7 @@ from .state.transcript import (
     end_turn,
     set_tool_result,
 )
+from .state.transcript_codec import encode_transcript
 from .state.ui_state import (
     ActivitySnapshot,
     Page,
@@ -99,6 +107,8 @@ class _SessionEntry:
     activity_tool_calls: int = 0
     activity_agent_calls: int = 0
     activity_model_calls: int = 0
+    # Avoid repeating the same storage failure on every save point.
+    save_warning_shown: bool = False
 
 
 class DesktopHost:
@@ -107,21 +117,44 @@ class DesktopHost:
     def __init__(
         self,
         page: ft.Page,
-        session: Session,
         core_config: CoreConfig,
         desktop_config: DesktopConfig,
         core_path: Path,
         desktop_path: Path,
+        *,
+        restored: Sequence[RestoredSession] = (),
+        active_id: str | None = None,
+        startup_warnings: Sequence[str] = (),
+        session_store: JsonSessionStore | None = None,
+        fallback_workspace: Path,
     ) -> None:
+        """Seed from restored entries only; mount() opens a fresh one if empty.
+
+        ``fallback_workspace`` is where that fresh conversation is created
+        (and where restoration falls back when a saved workspace vanished).
+        """
         self.page = page
         self._entries: dict[str, _SessionEntry] = {}
         self._active_id = ""
-        self._register_entry(session)
+        for item in restored:
+            self._register_entry(
+                item.session,
+                transcript=item.transcript,
+                title=item.title,
+                last_active_at=item.last_active_at,
+            )
+        if active_id in self._entries:
+            self._active_id = active_id
         self.core_config = core_config
         self.desktop_config = desktop_config
         self.core_path = core_path
         self.desktop_path = desktop_path
         self.composer_input: ft.TextField | None = None
+        self._session_store = session_store
+        self._fallback_workspace = fallback_workspace
+        self._startup_warnings: list[str] = [
+            warning for warning in startup_warnings if warning
+        ]
 
         self._closing = False
         self._page: Page = "chat"
@@ -140,7 +173,11 @@ class DesktopHost:
         self._dropdown: ft.Control | None = None
         self._highlight = 0
 
-        self.snapshot = self._snapshot()
+        # None only before mount(): with no restored entries the first
+        # conversation is created there, and App renders after mount.
+        self.snapshot: UiState | None = None
+        if self._entries:
+            self.snapshot = self._snapshot()
 
     @property
     def active(self) -> _SessionEntry:
@@ -150,11 +187,23 @@ class DesktopHost:
     def session(self) -> Session:
         return self.active.session
 
-    def _register_entry(self, session: Session) -> _SessionEntry:
+    def _register_entry(
+        self,
+        session: Session,
+        *,
+        transcript: Transcript | None = None,
+        title: str | None = None,
+        last_active_at: float | None = None,
+    ) -> _SessionEntry:
         entry = _SessionEntry(
             session=session,
-            transcript=Transcript([]),
-            last_active_at=time.time(),
+            transcript=transcript if transcript is not None else Transcript([]),
+            title=title,
+            last_active_at=(
+                last_active_at
+                if last_active_at is not None
+                else time.time()
+            ),
         )
         entry.stream = TranscriptStream(
             lambda mutator: self._apply_transcript(entry, mutator)
@@ -175,6 +224,84 @@ class DesktopHost:
             and self._set_transcript is not None
         ):
             self._set_transcript(lambda _t: entry.transcript)
+
+    # -- persistence -----------------------------------------------------
+
+    def _save_entry(self, entry: _SessionEntry) -> None:
+        """Persist one idle entry through the desktop store.
+
+        Storage failures never change a turn's outcome: they add one visible
+        note and leave the previous record untouched.
+        """
+        store = self._session_store
+        if store is None:
+            return
+        try:
+            store.save(
+                entry.session,
+                extra={
+                    "title": entry.title,
+                    "last_active_at": float(entry.last_active_at),
+                    "transcript": encode_transcript(entry.transcript),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - keep the turn alive
+            self._mark_save_failure(entry, exc)
+        else:
+            entry.save_warning_shown = False
+
+    def _save_index(self) -> None:
+        store = self._session_store
+        if store is None:
+            return
+        try:
+            store.save_index(
+                tuple(self._entries),
+                self._active_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - order/active are best effort
+            if self._entries:
+                self._mark_save_failure(self.active, exc)
+
+    def _mark_save_failure(
+        self,
+        entry: _SessionEntry,
+        exc: Exception,
+    ) -> None:
+        if entry.save_warning_shown:
+            return
+        entry.save_warning_shown = True
+        self._event(
+            entry,
+            add_note,
+            f"Could not save session: {type(exc).__name__}: {exc}",
+        )
+
+    async def _cancel_task(self, entry: _SessionEntry) -> None:
+        """Cancel and await an entry's active task before closing or saving."""
+        task = entry.task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:  # noqa: BLE001 - cancellation is expected
+                pass
+
+    async def _close_quietly(self, session: Session) -> None:
+        """Close a session during cleanup without letting errors mask callers."""
+        try:
+            await session.close()
+        except Exception:  # noqa: BLE001 - best-effort cleanup
+            pass
+
+    def _note_active_failure(self, label: str, exc: Exception) -> None:
+        """Surface a background failure on the active tab, if one exists."""
+        if self._entries:
+            self._event(
+                self.active,
+                add_note,
+                f"{label}: {type(exc).__name__}: {exc}",
+            )
 
     @property
     def configured(self) -> bool:
@@ -398,7 +525,7 @@ class DesktopHost:
     # -- lifecycle -------------------------------------------------------
 
     async def mount(self) -> None:
-        """Configure the page, bind the bridge, and start the session."""
+        """Configure the page; bind and start loaded sessions, or open one."""
         self._configure_page()
         # Page-level key events drive the autocomplete highlight (Arrow Up/Down).
         self.page.on_keyboard_event = self._on_keyboard
@@ -407,8 +534,31 @@ class DesktopHost:
         # session into components mode, window patches no longer reach the
         # client, so this must happen before render.
         self.page.update()
-        self.session.bind_ui_bridge(self._make_bridge(self.active))
-        await self.session.start()
+
+        for session_id, entry in list(self._entries.items()):
+            try:
+                entry.session.bind_ui_bridge(self._make_bridge(entry))
+                await entry.session.start()
+            except Exception as exc:  # noqa: BLE001 - keep other sessions usable
+                self._startup_warnings.append(
+                    f"Could not restore session {session_id}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                self._entries.pop(session_id, None)
+                await self._close_quietly(entry.session)
+
+        if self._active_id not in self._entries and self._entries:
+            self._active_id = next(iter(self._entries))
+        if not self._entries:
+            # Nothing restorable: _open_session creates, binds, starts, and
+            # records a fresh conversation. Restored entries are never
+            # rewritten here; their first save is a turn/option boundary.
+            await self._open_session(self._fallback_workspace)
+        if not self._entries:
+            raise RuntimeError("could not open any session")
+        if self._startup_warnings:
+            self._event(self.active, add_note, "\n".join(self._startup_warnings))
+            self._startup_warnings.clear()
 
         self._picker = ft.FilePicker()
         self.page.services.append(self._picker)
@@ -487,7 +637,7 @@ class DesktopHost:
         self._set_busy(entry, True)
         self._event(entry, add_user, text)
         if entry.title is None:
-            entry.title = text.replace("\n", " ")[:52]
+            entry.title = title_from_text(text)
         self._refresh()
         try:
             await session.submit(text)
@@ -501,6 +651,7 @@ class DesktopHost:
         finally:
             self._event(entry, end_turn)
             self._set_busy(entry, False)
+            self._save_entry(entry)
             self._refresh()
             if entry.session.session_id == self._active_id:
                 await self._focus_composer()
@@ -529,6 +680,7 @@ class DesktopHost:
             )
         finally:
             self._set_busy(entry, False)
+            self._save_entry(entry)
             self._refresh()
 
     async def new_chat(self) -> None:
@@ -574,7 +726,14 @@ class DesktopHost:
         """Create, bind, start, and activate a conversation in ``workspace``."""
         if self._closing:
             return
-        reasoning_effort = self.active.session.snapshot().reasoning_effort
+        reasoning_effort = (
+            self.active.session.snapshot().reasoning_effort
+            if self._entries
+            else REASONING_EFFORT_DEFAULT
+        )
+        previous_active = self._active_id
+        session: Session | None = None
+        entry: _SessionEntry | None = None
         try:
             session = create_session(
                 self.core_config,
@@ -585,20 +744,33 @@ class DesktopHost:
             self._active_id = session.session_id
             session.bind_ui_bridge(self._make_bridge(entry))
             await session.start()
+            # Record first, then index: a crash between the two leaves an
+            # orphan record, never an index pointing at a missing session.
+            self._save_entry(entry)
+            self._save_index()
             if self._set_transcript is not None:
                 self._set_transcript(lambda _t: entry.transcript)
             self._page = "chat"
             self._seed_composer("")
-            self._refresh()
         except Exception as exc:  # noqa: BLE001 - keep existing sessions usable
-            self._event(
-                self.active,
-                add_note,
-                f"Could not open session: {type(exc).__name__}: {exc}",
-            )
+            if session is not None:
+                self._entries.pop(session.session_id, None)
+                await self._close_quietly(session)
+            if previous_active in self._entries:
+                self._active_id = previous_active
+            elif self._entries:
+                self._active_id = next(iter(self._entries))
+            else:
+                self._active_id = ""
+            message = f"Could not open session: {type(exc).__name__}: {exc}"
+            if self._entries:
+                self._event(self.active, add_note, message)
+            else:
+                self._startup_warnings.append(message)
         finally:
-            self._refresh()
-            await self._focus_composer()
+            if self._entries:
+                self._refresh()
+                await self._focus_composer()
 
     def switch_session(self, session_id: str) -> None:
         """Activate an existing conversation; running turns keep going."""
@@ -615,6 +787,7 @@ class DesktopHost:
         self._seed_composer("")
         if self._set_transcript is not None:
             self._set_transcript(lambda _t: entry.transcript)
+        self._save_index()
         self._refresh()
         self.page.run_task(self._focus_composer)
 
@@ -627,23 +800,36 @@ class DesktopHost:
         entry = self._entries.get(session_id)
         if entry is None:
             return
-        task = entry.task
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except BaseException:  # noqa: BLE001 - cancellation is expected
-                pass
+        await self._cancel_task(entry)
         workspace = entry.session.snapshot().workspace
         was_active = session_id == self._active_id
         # Keep one conversation alive: open its replacement before dropping the
         # last entry, so host state always has an active session.
         if was_active and len(self._entries) == 1:
             await self._open_session(workspace)
+            if len(self._entries) == 1:
+                # The replacement failed; keep this session rather than
+                # leaving the host without an active conversation.
+                return
         del self._entries[session_id]
-        await entry.session.close()
+        # Select the surviving tab before writing the index so active_id never
+        # points at the session being deleted.
         if was_active and self._entries:
             self._active_id = next(reversed(self._entries))
+        # Index first, then the record: a crash leaves an orphan file, not an
+        # index entry that points at a deleted session.
+        self._save_index()
+        store = self._session_store
+        if store is not None:
+            try:
+                store.delete(session_id)
+            except Exception as exc:  # noqa: BLE001 - record is orphaned
+                self._note_active_failure("Could not delete session", exc)
+        try:
+            await entry.session.close()
+        except Exception as exc:  # noqa: BLE001 - already removed from the UI
+            self._note_active_failure("Session close failed", exc)
+        if was_active and self._entries:
             target = self.active
             if self._set_transcript is not None:
                 self._set_transcript(lambda _t: target.transcript)
@@ -657,6 +843,7 @@ class DesktopHost:
         if name not in view.agent_names:
             return
         self.session.switch_agent(name)
+        self._save_entry(self.active)
         self._refresh()
 
     def set_reasoning_effort(self, effort: str) -> None:
@@ -666,6 +853,7 @@ class DesktopHost:
             self.session.set_reasoning_effort(effort)
         except ValueError:
             return
+        self._save_entry(self.active)
         self._refresh()
 
     def set_web_search(self, enabled: bool) -> None:
@@ -675,6 +863,7 @@ class DesktopHost:
             self.session.set_web_search_enabled(bool(enabled))
         except ValueError:
             return
+        self._save_entry(self.active)
         self._refresh()
 
     def open_settings(self) -> None:
@@ -1119,16 +1308,15 @@ class DesktopHost:
     async def _shutdown(self) -> None:
         self._stop_activity_ticker()
         for entry in list(self._entries.values()):
-            task = entry.task
-            if task is not None and not task.done():
-                task.cancel()
-                try:
-                    await task
-                except BaseException:  # noqa: BLE001 - cancellation is expected
-                    pass
+            await self._cancel_task(entry)
+        # Every turn's finally already saved its entry; save once more so a
+        # cancellation that raced the save still leaves stable state.
+        for entry in list(self._entries.values()):
+            self._save_entry(entry)
+        self._save_index()
         try:
             for entry in list(self._entries.values()):
-                await entry.session.close()
+                await self._close_quietly(entry.session)
         finally:
             try:
                 await self.page.window.destroy()

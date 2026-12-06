@@ -9,6 +9,7 @@ The module has two sections:
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Awaitable, Literal, NotRequired, Protocol, TypedDict
 
@@ -30,7 +31,7 @@ class ToolCallFunction(TypedDict):
 
 
 class ToolCall(TypedDict):
-    id: str
+    id: str | None
     type: str
     function: ToolCallFunction
 
@@ -90,10 +91,36 @@ def new_context(
 ) -> Context:
     """Build a context with its initial system prompt and caller-supplied limits."""
     return Context(
-        messages=[{"role": "system", "content": system_prompt}],
+        messages=[system_message(system_prompt)],
         context_window=context_window,
         compact_at_percent=compact_at_percent,
         context_stop_percent=context_stop_percent,
+    )
+
+
+def restore_context(
+    messages: Sequence[ChatMessage],
+    context_window: int,
+    compact_at_percent: int,
+    context_stop_percent: int,
+    *,
+    last_prompt_tokens: int = 0,
+    last_completion_tokens: int = 0,
+    last_usage_available: bool = False,
+    total_cached_tokens: int = 0,
+    total_cache_prompt_tokens: int = 0,
+) -> Context:
+    """Rebuild a context from archived messages, usage counters, and limits."""
+    return Context(
+        messages=list(messages),
+        context_window=context_window,
+        compact_at_percent=compact_at_percent,
+        context_stop_percent=context_stop_percent,
+        last_prompt_tokens=last_prompt_tokens,
+        last_completion_tokens=last_completion_tokens,
+        last_usage_available=last_usage_available,
+        total_cached_tokens=total_cached_tokens,
+        total_cache_prompt_tokens=total_cache_prompt_tokens,
     )
 
 
@@ -104,7 +131,7 @@ def get_context_system_prompt(context: Context) -> str:
 
 def set_context_system_prompt(context: Context, prompt: str) -> None:
     """Replace the system prompt while keeping the conversation history."""
-    context.messages[0] = {"role": "system", "content": prompt}
+    context.messages[0] = system_message(prompt)
 
 
 def clear_context(context: Context) -> None:
@@ -118,8 +145,40 @@ def clear_context(context: Context) -> None:
     context.total_cache_prompt_tokens = 0
 
 
+def system_message(text: str) -> SystemMessage:
+    return {"role": "system", "content": text}
+
+
 def user_message(text: str) -> UserMessage:
     return {"role": "user", "content": text}
+
+
+def tool_call(
+    call_id: str | None,
+    name: str,
+    arguments: str,
+    *,
+    call_type: str = "function",
+) -> ToolCall:
+    return {
+        "id": call_id,
+        "type": call_type,
+        "function": {"name": name, "arguments": arguments},
+    }
+
+
+def assistant_message(
+    content: str | None,
+    *,
+    tool_calls: list[ToolCall] | None = None,
+    reasoning_content: str | None = None,
+) -> AssistantMessage:
+    message: AssistantMessage = {"role": "assistant", "content": content}
+    if tool_calls is not None:
+        message["tool_calls"] = tool_calls
+    if reasoning_content is not None:
+        message["reasoning_content"] = reasoning_content
+    return message
 
 
 def tool_result_message(

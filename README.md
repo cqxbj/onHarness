@@ -45,9 +45,10 @@ Host / Desktop / TUI
 ```
 
 `on_core` never imports Flet. A public `Session` is one conversation, not an
-application: the desktop host owns the window, settings, and persistence, and
-talks to the private runtime through this facade. Child subagents are separate
-runtimes with their own context and model loop.
+application: the desktop host owns the window and settings, while core owns
+the session archive and the JSON store behind it. The desktop talks to the
+private runtime through this facade. Child subagents are separate runtimes
+with their own context and model loop.
 
 <p align="center">
   <img src="assets/home.png" alt="On Harness desktop app" width="860">
@@ -75,9 +76,15 @@ runtimes with their own context and model loop.
   their own context; `explore` is read-only and returns a single report.
 - **Skills and compaction.** Project skills override user skills and load on
   demand; long conversations compact at a configurable context-window threshold.
+- **Session persistence.** Primary conversations, their titles, order, active
+  tab, model history, and UI transcript are saved as atomic JSON under
+  `~/.config/on-harness/sessions` (or the platform equivalent), then restored
+  on the next launch. Only idle turn boundaries are saved; a running turn,
+  pending approval, or live subagent is not restored. API keys and connection
+  settings stay in config, never in the session archive.
 - **Declarative desktop UI.** Streaming transcript, several independent
-  in-memory conversations per window, and settings for connection, shell, and
-  appearance. No saved history yet.
+  conversations per window, and settings for connection, shell, and
+  appearance.
 
 ## Getting started
 
@@ -128,6 +135,6 @@ depends on the deprecated-but-still-available `sandbox-exec` binary. Do not
 point it at untrusted code.
 
 Planned next: a Linux sandbox backend, more provider compatibility checks, and
-packaging polish. Saved history, multi-session browsing, and headless runs are
+packaging polish. Headless runs and cloud-synced session storage are
 deliberately out of scope for now.
 

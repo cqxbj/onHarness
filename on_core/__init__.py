@@ -1,5 +1,16 @@
-"""On Harness: a local-first AI coding agent harness."""
+"""On Harness core: minimal public entry point for all frontends and hosts.
 
-from .version import DISPLAY_VERSION, __version__
+Frontends depend on only two classes — ``Engine`` (app coordinator) and
+``Session`` (one conversation) — plus ``__version__``. Every option, status,
+and data payload crosses this boundary through ``Engine`` / ``Session`` methods
+as plain Python built-in data (dicts / tuples / primitives).
+"""
 
-__all__ = ["DISPLAY_VERSION", "__version__"]
+from .core import Engine, Session
+from .version import __version__
+
+__all__ = [
+    "__version__",
+    "Engine",
+    "Session",
+]

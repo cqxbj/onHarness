@@ -1,25 +1,25 @@
-"""Private session implementation behind :class:`on_core.session.Session`."""
+"""Private session implementation behind :class:`on_core.Session`."""
 
 from __future__ import annotations
 
 import asyncio
 import platform
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from ...callbacks import UIBridge, silent_ui
-from ...config import (
+from ..agent import AgentProfile, ApprovalMode, copy_agent_profiles
+from ..callbacks import UIBridge, silent_ui
+from ..config import (
     CONTEXT_STOP_PERCENT,
-    REASONING_EFFORT_CHOICES,
-    REASONING_EFFORT_DEFAULT,
+    EFFORT_CHOICES,
+    EFFORT_DEFAULT,
     SUBAGENT_TIMEOUT_S,
     CoreConfig,
 )
-from ..agent import AgentProfile, ApprovalMode, copy_agent_profiles
 from ..context import (
     CompactionResult,
     UsageSnapshot,
@@ -112,6 +112,7 @@ class SessionRuntime:
         parent_id: str | None = None,
         subagent_profiles: dict[str, AgentProfile] | None = None,
         child_factory: ChildSessionFactory | None = None,
+        mcp_status: Callable[[], str] | None = None,
     ):
         self.session_id = state.session_id
         self.parent_id = parent_id
@@ -127,8 +128,8 @@ class SessionRuntime:
         # instead of discarding the conversation.
         self._reasoning_effort = (
             state.reasoning_effort
-            if state.reasoning_effort in REASONING_EFFORT_CHOICES
-            else REASONING_EFFORT_DEFAULT
+            if state.reasoning_effort in EFFORT_CHOICES
+            else EFFORT_DEFAULT
         )
 
         # Injected collaborators, assembled by the internal factory.
@@ -140,6 +141,7 @@ class SessionRuntime:
         self._skills = skills
         self._project_instructions = project_instructions
         self._child_factory = child_factory
+        self._mcp_status = mcp_status
         self._subagent_profiles = (
             copy_agent_profiles(subagent_profiles) if subagent_profiles else {}
         )
@@ -171,7 +173,7 @@ class SessionRuntime:
         self._ui_bound = False
         self.hooks = HookDispatcher()
         self._register_hooks()
-        self._session_started = False
+        self._opened = False
         # Operations that mutate conversation state or drive a turn. Export is
         # allowed only at depth zero, i.e. at an idle boundary.
         self._operation_depth = 0
@@ -188,34 +190,37 @@ class SessionRuntime:
         self._ui_bridge = ui
         self._ui_bound = True
 
-    async def start(self) -> None:
+    def unbind_ui_bridge(self) -> None:
+        """Detach UI callbacks and revert to a silent bridge."""
+        self._ui_bridge = silent_ui()
+        self._ui_bound = False
+
+    async def open(self) -> None:
         """Warm the shell environment, then emit session_start once.
 
         The tool layer owns the login-shell snapshot; warming it here keeps the
         first shell command fast. A failed read falls back to the inherited
-        environment and does not prevent the session from starting.
+        environment and does not prevent the session from opening.
         """
-        if self._session_started:
+        if self._opened:
             return
         await self._tool_manager.warm_shell_environment()
-        self._session_started = True
         await self.hooks.emit(
             SessionStartEvent(str(self._tool_manager.workspace)),
         )
-
-    async def stop(self) -> None:
-        """Emit session_stop once, when the session closes."""
-        if not self._session_started:
-            return
-        self._session_started = False
-        await self.hooks.emit(SessionStopEvent("shutdown"))
+        self._opened = True
 
     async def close(self) -> None:
-        """Stop the session and release its provider connection."""
-        await self.stop()
-        close = getattr(self._llm_client, "close", None)
-        if close is not None:
-            await close()
+        """Emit session_stop once (if opened), release provider client, and unbind UI."""
+        try:
+            if self._opened:
+                self._opened = False
+                await self.hooks.emit(SessionStopEvent("shutdown"))
+        finally:
+            try:
+                await self._llm_client.close()
+            finally:
+                self.unbind_ui_bridge()
 
     # ------------------------------------------------------------------
     # Runtime: persistence
@@ -322,8 +327,8 @@ class SessionRuntime:
 
     def set_reasoning_effort(self, effort: str) -> None:
         """Change the dynamic reasoning effort for this session."""
-        if effort not in REASONING_EFFORT_CHOICES:
-            choices = ", ".join(REASONING_EFFORT_CHOICES)
+        if effort not in EFFORT_CHOICES:
+            choices = ", ".join(EFFORT_CHOICES)
             raise ValueError(
                 f"unknown reasoning effort '{effort}'; expected: {choices}"
             )
@@ -461,6 +466,10 @@ class SessionRuntime:
             f"web_search: {'on' if self._web_search_enabled else 'off'}",
             f"shell_backend: {self._tool_manager.shell_backend_status}",
         ]
+        if self._mcp_status is not None:
+            mcp_summary = self._mcp_status()
+            if mcp_summary:
+                lines.append(f"mcp_servers: {mcp_summary}")
         if self._agent.description:
             lines.append(f"description: {self._agent.description}")
         return "\n".join(lines)
@@ -513,7 +522,7 @@ class SessionRuntime:
                     f"Set reasoning effort to {level}",
                     partial(self._cmd_effort, level),
                 )
-                for level in REASONING_EFFORT_CHOICES
+                for level in EFFORT_CHOICES
             ),
         ))
         register(CommandSpec(
@@ -603,8 +612,8 @@ class SessionRuntime:
             agents={name: profile},
         )
         child.bind_ui_bridge(silent_ui())
-        await child.start()
         try:
+            await child.open()
             # Wall-clock cap: a hung child must not block the parent turn.
             return await asyncio.wait_for(
                 child.run_prompt(prompt), timeout=SUBAGENT_TIMEOUT_S
@@ -616,4 +625,4 @@ class SessionRuntime:
                 "Try a narrower task or split it up."
             )
         finally:
-            await child.stop()
+            await child.close()

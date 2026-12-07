@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ..agent import ApprovalMode, ToolPermission, ToolRisk
-from ..tools import SHELL_TOOL_NAME, WEB_TOOL_NAMES, Tool
+from ..tools import MCP_CALL_TOOL_NAME, SHELL_TOOL_NAME, WEB_TOOL_NAMES, Tool
 from .hook import PreToolUseEvent
 from .tool_policy_tables import (
     DANGEROUS_SHELL_PATTERNS,
@@ -201,6 +201,20 @@ async def check_tool_permission(event: PreToolUseEvent) -> str | None:
                 ToolPermission.ALLOW,
                 "read-only tool in plan mode",
             )
+        elif tool.name == MCP_CALL_TOOL_NAME:
+            server = args.get("server")
+            if isinstance(server, str) and tool_context.tool_manager.mcp_auto_approve(
+                server.strip()
+            ):
+                decision, reason = (
+                    ToolPermission.ALLOW,
+                    "auto-approved MCP server",
+                )
+            else:
+                decision, reason = (
+                    ToolPermission.CONFIRM,
+                    "external MCP tool call",
+                )
         elif tool.name != SHELL_TOOL_NAME:
             decision, reason = (
                 ToolPermission.ALLOW,

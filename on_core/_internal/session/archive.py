@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
 
-from ...config import (
-    REASONING_EFFORT_CHOICES,
-    REASONING_EFFORT_DEFAULT,
+from ..config import (
+    EFFORT_CHOICES,
+    EFFORT_DEFAULT,
     WEB_SEARCH_DEFAULT_ENABLED,
 )
 from ..context import (
@@ -68,7 +68,7 @@ class SessionState:
     session_id: str
     workspace: Path
     agent: str = ""
-    reasoning_effort: str = REASONING_EFFORT_DEFAULT
+    reasoning_effort: str = EFFORT_DEFAULT
     web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED
     messages: tuple[ChatMessage, ...] = ()
     usage: ArchiveUsage = field(default_factory=lambda: ArchiveUsage())
@@ -78,15 +78,15 @@ def new_session_state(
     workspace: Path,
     *,
     agent: str = "",
-    reasoning_effort: str = REASONING_EFFORT_DEFAULT,
+    reasoning_effort: str = EFFORT_DEFAULT,
     web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED,
     session_id: str | None = None,
 ) -> SessionState:
     """Build the initial state for a session that has no history yet."""
     if workspace is None:
         raise TypeError("workspace is required")
-    if reasoning_effort not in REASONING_EFFORT_CHOICES:
-        choices = ", ".join(REASONING_EFFORT_CHOICES)
+    if reasoning_effort not in EFFORT_CHOICES:
+        choices = ", ".join(EFFORT_CHOICES)
         raise ValueError(
             f"unknown reasoning effort '{reasoning_effort}'; expected: {choices}"
         )

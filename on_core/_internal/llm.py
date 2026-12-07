@@ -10,8 +10,8 @@ from urllib.parse import urlparse
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionChunk
 
-from ..config import CoreConfig
 from ..version import DISPLAY_VERSION
+from .config import CoreConfig
 from .context import AssistantMessage, ChatMessage
 
 # The host may pass a versioned label such as "on-harness/preview-v0.1.0".

@@ -1,4 +1,4 @@
-"""Session persistence: save and restore primary sessions via atomic JSON files."""
+"""Atomic per-session JSON file and index storage."""
 
 from __future__ import annotations
 
@@ -9,15 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import uuid4
 
-from ._internal.session.archive import is_valid_session_id
-from .config import CoreConfig
-from .session import Session, restore_session
-
-__all__ = [
-    "JsonSessionStore",
-    "SessionStoreError",
-    "is_valid_session_id",
-]
+from .session.archive import is_valid_session_id
 
 STORE_VERSION = 1
 INDEX_NAME = "index.json"
@@ -28,8 +20,8 @@ class SessionStoreError(RuntimeError):
     """A record or index could not be written or deleted."""
 
 
-class JsonSessionStore:
-    """Manage reading, writing, restoring, and deleting sessions on disk."""
+class SessionStore:
+    """Atomic JSON record and index I/O on disk."""
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root).expanduser()
@@ -41,133 +33,25 @@ class JsonSessionStore:
     def record_path(self, session_id: str) -> Path:
         return self.root / f"{session_id}.json"
 
-    def load_all(
-        self,
-        core_config: CoreConfig,
-        fallback_workspace: Path | None = None,
-    ) -> tuple[list[tuple[Session, dict[str, object]]], str | None, list[str]]:
-        """Load and restore saved sessions: ``([(session, extra)], active_id, warnings)``.
-
-        Missing or malformed files are skipped with warnings and left untouched.
-        """
-        warnings: list[str] = []
-        order, active_id = self._read_index(warnings)
-        sessions: list[tuple[Session, dict[str, object]]] = []
-
-        for session_id in order:
-            loaded = self._read_record(session_id, warnings)
-            if loaded is None:
-                continue
-            workspace, archive, extra = loaded
-
-            if not workspace.is_dir() and fallback_workspace is not None:
-                warnings.append(
-                    f"Workspace for saved session {session_id} is "
-                    f"missing ({workspace}); using {fallback_workspace}."
-                )
-                workspace = fallback_workspace
-
-            try:
-                session = restore_session(
-                    core_config, archive, workspace=workspace
-                )
-            except Exception as exc:  # noqa: BLE001 - skip one bad archive
-                warnings.append(
-                    f"Could not restore session {session_id}: "
-                    f"{type(exc).__name__}: {exc}"
-                )
-                continue
-            sessions.append((session, extra))
-
-        return sessions, active_id, warnings
-
-    def save(
-        self,
-        session: Session,
-        extra: Mapping[str, object] | None = None,
-    ) -> None:
-        """Export and atomically write one primary session."""
-        session_id = session.session_id
-        if not is_valid_session_id(session_id):
-            raise SessionStoreError(f"invalid session id: {session_id!r}")
-        workspace = session.snapshot().workspace
-        if not isinstance(workspace, Path):
-            raise SessionStoreError("workspace must be a Path")
-        extra_map = {} if extra is None else extra
-        if not isinstance(extra_map, Mapping):
-            raise SessionStoreError("extra must be a mapping")
-
-        payload = {
-            "version": STORE_VERSION,
-            "session_id": session_id,
-            "workspace": str(workspace),
-            "updated_at": time.time(),
-            "archive": session.export_archive(),
-            "extra": dict(extra_map),
-        }
-        self._write_json(self.record_path(session_id), payload)
-
-    def save_index(
-        self,
-        order: Sequence[str],
-        active_id: str | None = None,
-    ) -> None:
-        """Atomically write session order and active session ID."""
-        unique_order = list(dict.fromkeys(order))
-        for session_id in unique_order:
-            if not is_valid_session_id(session_id):
-                raise SessionStoreError(
-                    f"invalid session id in index: {session_id!r}"
-                )
-        active = active_id if active_id in unique_order else None
-        payload = {
-            "version": STORE_VERSION,
-            "order": unique_order,
-            "active_id": active,
-        }
-        self._write_json(self.index_path, payload)
-
-    def delete(self, session_id: str) -> None:
-        """Delete one record; missing files are ignored."""
-        if not is_valid_session_id(session_id):
-            raise SessionStoreError(f"invalid session id: {session_id!r}")
-        try:
-            self.record_path(session_id).unlink(missing_ok=True)
-        except OSError as exc:
-            raise SessionStoreError(
-                f"could not delete session {session_id}: {exc}"
-            ) from exc
-
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    def _read_index(
+    def read_index(
         self, warnings: list[str]
-    ) -> tuple[tuple[str, ...], str | None]:
+    ) -> tuple[str, ...]:
         path = self.index_path
         if not path.exists():
-            return (), None
+            return ()
         data = _read_json_object(path, "index", warnings)
         if data is None:
-            return (), None
+            return ()
 
         raw_order = data.get("order", [])
         if not isinstance(raw_order, list) or not all(
             isinstance(item, str) for item in raw_order
         ):
             warnings.append("Skipped index: order is invalid")
-            return (), None
-        order = tuple(dict.fromkeys(raw_order))
-        raw_active = data.get("active_id")
-        active_id = (
-            raw_active
-            if isinstance(raw_active, str) and raw_active in order
-            else None
-        )
-        return order, active_id
+            return ()
+        return tuple(dict.fromkeys(raw_order))
 
-    def _read_record(
+    def read_record(
         self, session_id: str, warnings: list[str]
     ) -> tuple[Path, Mapping[str, object], dict[str, object]] | None:
         if not is_valid_session_id(session_id):
@@ -213,6 +97,52 @@ class JsonSessionStore:
 
         return Path(workspace).expanduser(), archive, dict(extra)
 
+    def write_record(
+        self,
+        session_id: str,
+        workspace: Path,
+        archive: Mapping[str, object],
+        extra: Mapping[str, object],
+    ) -> None:
+        if not is_valid_session_id(session_id):
+            raise SessionStoreError(f"invalid session id: {session_id!r}")
+        if not isinstance(workspace, Path):
+            raise SessionStoreError("workspace must be a Path")
+        if not isinstance(extra, Mapping):
+            raise SessionStoreError("extra must be a mapping")
+        payload = {
+            "version": STORE_VERSION,
+            "session_id": session_id,
+            "workspace": str(workspace),
+            "updated_at": time.time(),
+            "archive": archive,
+            "extra": dict(extra),
+        }
+        self._write_json(self.record_path(session_id), payload)
+
+    def write_index(self, order: Sequence[str]) -> None:
+        unique_order = list(dict.fromkeys(order))
+        for session_id in unique_order:
+            if not is_valid_session_id(session_id):
+                raise SessionStoreError(
+                    f"invalid session id in index: {session_id!r}"
+                )
+        payload = {
+            "version": STORE_VERSION,
+            "order": unique_order,
+        }
+        self._write_json(self.index_path, payload)
+
+    def delete(self, session_id: str) -> None:
+        if not is_valid_session_id(session_id):
+            raise SessionStoreError(f"invalid session id: {session_id!r}")
+        try:
+            self.record_path(session_id).unlink(missing_ok=True)
+        except OSError as exc:
+            raise SessionStoreError(
+                f"could not delete session {session_id}: {exc}"
+            ) from exc
+
     def _write_json(self, path: Path, payload: Mapping[str, object]) -> None:
         try:
             data = json.dumps(
@@ -233,7 +163,6 @@ class JsonSessionStore:
                 path.parent.chmod(0o700)
             except OSError:
                 pass
-            # Write to a sibling temp file, fsync, and replace atomically.
             temp = path.with_name(
                 f".{path.name}.{os.getpid()}.{uuid4().hex}.tmp"
             )

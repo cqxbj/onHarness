@@ -112,7 +112,7 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
 
 @ft.component
 def ReasoningPane(text: str, palette: Palette):
-    open_, set_open = ft.use_state(False)
+    open_, set_open = ft.use_state(True)
     return ft.Column(
         [
             ft.Container(

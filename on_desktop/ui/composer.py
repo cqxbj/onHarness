@@ -14,8 +14,6 @@ from typing import cast
 
 import flet as ft
 
-from on_core.config import REASONING_EFFORT_CHOICES
-
 from .theme import DEFAULT_CONTENT_WIDTH, Palette
 
 _SEND_HINT = "Enter to send · Shift+Enter for a new line"
@@ -85,6 +83,14 @@ def ComposerView(
     agent_names: tuple[str, ...],
     agent_name: str,
     effort: str,
+    effort_choices: tuple[str, ...] = (
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ),
     web_search_enabled: bool,
     seed_nonce: int,
     seed_text: str,
@@ -176,7 +182,6 @@ def ComposerView(
         on_click=(None if locked else (lambda _e: on_web_search(not web_on))),
         ink=not locked,
     )
-    effort_choices = REASONING_EFFORT_CHOICES
     effort_index = (
         effort_choices.index(effort) if effort in effort_choices else 0
     )

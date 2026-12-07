@@ -4,20 +4,27 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .. import config as _config
-from ..config import (
+from . import config as _config
+from .agent import AgentProfile, default_agent_profiles, default_subagent_profiles
+from .config import (
     DEFAULT_MAX_STEPS,
     SUBAGENT_MAX_PARALLEL,
     CoreConfig,
 )
-from .agent import AgentProfile, default_agent_profiles, default_subagent_profiles
 from .input import InputInterpreter
 from .llm import build_llm_client
+from .mcp import McpManager
 from .prompts import AGENTS_FILENAME, EXPLORE_SUBAGENT_SYSTEM_PROMPT, SYSTEM_PROMPT
 from .session.archive import SessionState
 from .session.runtime import SessionRuntime
 from .skills import discover_prompt_skills
-from .tools import ToolManager, default_tools, make_subagent_tool
+from .tools import (
+    MCP_CALL_TOOL,
+    MCP_LIST_TOOL,
+    ToolManager,
+    default_tools,
+    make_subagent_tool,
+)
 
 # Built-in roster: agent.py only provides the factory; prompt text and step
 # limit are injected here. Insertion order sets the default agent (build).
@@ -73,6 +80,8 @@ def assemble_session(
     *,
     parent_id: str | None = None,
     agents: dict[str, AgentProfile] | None = None,
+    mcp: McpManager | None = None,
+    user_skills_dir: Path | None = None,
 ) -> SessionRuntime:
     """Build a runtime from one ``SessionState``.
 
@@ -90,12 +99,18 @@ def assemble_session(
                 DEFAULT_SUBAGENT_CHOICES, max_parallel=SUBAGENT_MAX_PARALLEL
             )
         )
-    user_root = _config.user_skills_dir()
+        tools.extend((MCP_LIST_TOOL, MCP_CALL_TOOL))
+    user_root = (
+        user_skills_dir
+        if user_skills_dir is not None
+        else _config.user_skills_dir()
+    )
     tool_manager = ToolManager(
         workspace,
         tools,
         user_skills_dir=user_root,
         shell_backend_mode=core_config.shell_backend_mode,
+        mcp_manager=mcp if parent_id is None else None,
     )
     skills = discover_prompt_skills(tool_manager.workspace, user_root)
     project_instructions = load_project_instructions(tool_manager.workspace)
@@ -112,4 +127,7 @@ def assemble_session(
         parent_id=parent_id,
         subagent_profiles=DEFAULT_SUBAGENT_PROFILES if parent_id is None else None,
         child_factory=assemble_session if parent_id is None else None,
+        mcp_status=(
+            mcp.status_summary if parent_id is None and mcp is not None else None
+        ),
     )

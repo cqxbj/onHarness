@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from ....config import SHELL_BACKEND_MODE_CHOICES
+from ...config import SHELL_MODE_CHOICES
 from .environment import shell_environment
 
 # Bound taskkill cleanup so a wedged process tree cannot stall the turn.
@@ -468,8 +468,8 @@ def make_shell_backend(workspace: Path, mode: str) -> ShellBackend:
     they must stay accurate about isolation.
     """
     # CoreConfig validates this too; keep the factory safe for direct callers.
-    if mode not in SHELL_BACKEND_MODE_CHOICES:
-        choices = ", ".join(SHELL_BACKEND_MODE_CHOICES)
+    if mode not in SHELL_MODE_CHOICES:
+        choices = ", ".join(SHELL_MODE_CHOICES)
         raise ValueError(
             f"unknown shell sandbox mode '{mode}'; expected: {choices}"
         )

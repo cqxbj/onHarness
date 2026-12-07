@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import flet as ft
+from collections.abc import Mapping
 
-from on_core.session import SkillInfo
+import flet as ft
 
 from .theme import Palette
 
@@ -19,7 +19,7 @@ def _section_label(text: str, palette: Palette) -> ft.Text:
     )
 
 
-def _skill_card(skill: SkillInfo, palette: Palette) -> ft.Container:
+def _skill_card(skill: Mapping[str, str], palette: Palette) -> ft.Container:
     scope_color = palette.accent
     return ft.Container(
         content=ft.Row(
@@ -39,14 +39,14 @@ def _skill_card(skill: SkillInfo, palette: Palette) -> ft.Container:
                         ft.Row(
                             [
                                 ft.Text(
-                                    skill.name,
+                                    skill["name"],
                                     size=14,
                                     weight=ft.FontWeight.W_600,
                                     color=palette.text,
                                 ),
                                 ft.Container(
                                     content=ft.Text(
-                                        skill.scope,
+                                        skill["scope"],
                                         size=11,
                                         color=scope_color,
                                     ),
@@ -61,7 +61,7 @@ def _skill_card(skill: SkillInfo, palette: Palette) -> ft.Container:
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
                         ft.Text(
-                            skill.description,
+                            skill["description"],
                             size=12,
                             color=palette.text_secondary,
                             max_lines=4,
@@ -85,7 +85,7 @@ def _skill_card(skill: SkillInfo, palette: Palette) -> ft.Container:
 
 def _skill_section(
     title: str,
-    skills: list[SkillInfo],
+    skills: list[Mapping[str, str]],
     palette: Palette,
     *,
     empty_text: str,
@@ -115,11 +115,11 @@ def _skill_section(
 def SkillsPanel(
     palette: Palette,
     *,
-    skills: tuple[SkillInfo, ...],
+    skills: tuple[Mapping[str, str], ...],
     user_skills_path: str,
 ) -> ft.Column:
-    user_skills = [skill for skill in skills if skill.scope == "user"]
-    project_skills = [skill for skill in skills if skill.scope == "project"]
+    user_skills = [skill for skill in skills if skill["scope"] == "user"]
+    project_skills = [skill for skill in skills if skill["scope"] == "project"]
 
     intro: list[ft.Control] = [
         ft.Text(

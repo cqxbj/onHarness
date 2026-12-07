@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
-
-from on_core.session import SkillInfo, UsageSnapshot
 
 Page = Literal["chat", "settings"]
 
@@ -54,14 +53,17 @@ class UiState:
     agent_name: str = ""
     effort: str = ""
     web_search_enabled: bool = False
-    usage: UsageSnapshot | None = None
+    usage: Mapping[str, object] | None = None
     activity: ActivitySnapshot = ActivitySnapshot()
     title: str = "New conversation"
     sessions: tuple[SessionTab, ...] = ()
     shell_backend: str = ""
-    skills: tuple[SkillInfo, ...] = ()
+    skills: tuple[Mapping[str, str], ...] = ()
     user_skills_path: str = ""
     config_dir: str = ""
+    any_busy: bool = False
+    mcp_servers: tuple[Mapping[str, object], ...] = ()
+    mcp_config_path: str = ""
 
 
 @dataclass(frozen=True)

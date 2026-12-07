@@ -33,12 +33,18 @@ from ._base import (
     ToolSchedule,
 )
 from ._manager import WEB_TOOL_NAMES, ToolManager, default_tools
+from .mcp_call import MCP_CALL_TOOL, MCP_CALL_TOOL_NAME
+from .mcp_list import MCP_LIST_TOOL, MCP_LIST_TOOL_NAME
 from .shell import SHELL_TOOL_NAME
 from .skill import SKILL_TOOL_NAME
 from .subagent import SUBAGENT_TOOL_NAME, SubagentRunner, make_subagent_tool
 
 __all__ = [
     "MAX_OUTPUT_CHARS",
+    "MCP_CALL_TOOL",
+    "MCP_CALL_TOOL_NAME",
+    "MCP_LIST_TOOL",
+    "MCP_LIST_TOOL_NAME",
     "PROTECTED_PATH_PARTS",
     "PathRule",
     "SHELL_TOOL_NAME",

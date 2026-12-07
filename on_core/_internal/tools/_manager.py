@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..agent import ToolRisk
 from ._base import MAX_OUTPUT_CHARS, Tool
@@ -20,6 +21,9 @@ from .skill import SKILL_TOOL
 from .subagent import SubagentRunner
 from .web_fetch import WEB_FETCH_TOOL
 from .web_search import WEB_SEARCH_TOOL
+
+if TYPE_CHECKING:
+    from ..mcp import McpManager
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -61,6 +65,7 @@ _INJECTED_TOOL_KEYS = frozenset(
         "user_skills_dir",
         "shell_executor",
         "scan_cancel",
+        "mcp_manager",
     }
 )
 
@@ -108,12 +113,14 @@ class ToolManager:
         user_skills_dir: Path | None = None,
         shell_backend_mode: str | None = None,
         shell_backend: ShellBackend | None = None,
+        mcp_manager: McpManager | None = None,
     ):
         self.workspace = workspace.resolve()
         # Bound to the owning session; it reads live config/effort when called.
         self._subagent_runner = subagent_runner
         # Supplied by the owning session; the tool layer never reads config.
         self._user_skills_dir = user_skills_dir
+        self._mcp_manager = mcp_manager
         # The session passes the configured mode; backend selection and the
         # platform sandbox stay inside this package, so nothing above the tool
         # layer imports the shell machinery. An explicit backend overrides the
@@ -133,6 +140,13 @@ class ToolManager:
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
+
+    def mcp_auto_approve(self, server: str) -> bool:
+        """Whether MCP ``server`` is configured to skip build-mode confirmation."""
+        return (
+            self._mcp_manager is not None
+            and self._mcp_manager.is_auto_approved(server)
+        )
 
     @property
     def shell_backend(self) -> ShellBackend | None:
@@ -229,6 +243,7 @@ class ToolManager:
                 else None
             ),
             "subagent_runner": self._subagent_runner,
+            "mcp_manager": self._mcp_manager,
         }
         for key in tool.inject:
             if key == "scan_cancel":

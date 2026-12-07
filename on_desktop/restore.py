@@ -6,9 +6,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from on_core.config import CoreConfig
-from on_core.persistence import JsonSessionStore
-from on_core.session import Session
+from on_core import Engine, Session
 
 from .formatting import title_from_text
 from .state.transcript import Transcript, UserItem
@@ -28,21 +26,20 @@ class RestoredSession:
 
 
 def load_restored(
-    store: JsonSessionStore,
-    core_config: CoreConfig,
+    engine: Engine,
     fallback_workspace: Path,
-) -> tuple[list[RestoredSession], str | None, list[str]]:
-    """Restore every valid session: ``(sessions, active_id, warnings)``."""
+) -> tuple[list[RestoredSession], list[str]]:
+    """Restore every valid session: ``(sessions, warnings)``."""
     warnings: list[str] = []
     try:
-        loaded, active_id, store_warnings = store.load_all(
-            core_config, fallback_workspace=fallback_workspace
+        loaded, store_warnings = engine.restore_sessions(
+            fallback_workspace=fallback_workspace
         )
     except Exception as exc:  # noqa: BLE001 - start empty on store failure
         warnings.append(
             f"Could not read saved sessions: {type(exc).__name__}: {exc}"
         )
-        return [], None, warnings
+        return [], warnings
 
     warnings.extend(store_warnings)
     restored: list[RestoredSession] = []
@@ -86,4 +83,4 @@ def load_restored(
                 last_active_at=last_active_at,
             )
         )
-    return restored, active_id, warnings
+    return restored, warnings

@@ -1,7 +1,5 @@
 # On Harness
 
-**A coding-agent harness built from scratch in Python** 
-
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white&amp;style=flat-square" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/Flet-1.x-02569B?style=flat-square" alt="Flet 1.x">
@@ -9,82 +7,69 @@
   <img src="https://img.shields.io/badge/status-early%20development-orange?style=flat-square" alt="Early development">
 </p>
 
-## What this is
-
-On Harness is a coding-agent harness built from scratch in Python: a runtime
-that drives an OpenAI-compatible model through a turn loop — tool dispatch,
-permissions, context management, subagents — with a Flet desktop app on top.
-Both are under active development.
-
-## How it fits together
-
-```
-Host / Desktop / TUI
-   |                  ^
-   | commands         | UIBridge events
-   | snapshot()       |
-   v                  |
-+--------------------------+
-|          Session         |   public API only
-+------------+-------------+
-             |
-             | delegates
-             v
-+--------------------------+
-|      SessionRuntime      |   on_core._internal.session.runtime
-| llm    | context | tools |
-| policy | config | prompt |
-|           ...            |
-+------------+-------------+
-             |
-             v
-+--------------------------+
-|         run_turn         |
-|        agent loop        |
-+--------------------------+
-```
-
-`on_core` never imports Flet. A public `Session` is one conversation, not an
-application: the desktop host owns the window and settings, while core owns
-the session archive and the JSON store behind it. The desktop talks to the
-private runtime through this facade. Child subagents are separate runtimes
-with their own context and model loop.
+A local-first coding-agent harness built from scratch in Python with a Flet
+desktop app on top — driving any OpenAI-compatible model through a streaming
+agent loop with tools, permissions, sandboxing, subagents, skills, MCP, and
+session persistence.
 
 <p align="center">
   <img src="assets/home.png" alt="On Harness desktop app" width="860">
 </p>
 
+## Architecture
+
+```text
+Host / Desktop / TUI
+   |                    ^
+   | Engine / Session   | callbacks
+   | plain dicts        | (stream, tool, confirm)
+   v                    |
++----------------------------+
+|          on_core           |   public API: Engine + Session
++-------------+--------------+
+              |
+              v
++-------------------------------------------------------------+
+|                      on_core/_internal                      |
+|                                                             |
+|   Engine services             SessionRuntime                |
+|   config | store | mcp        llm | context | tools |       |
+|                               policy | skills | ...         |
+|                                     |                       |
+|                                     v                       |
+|                               run_turn (agent loop)         |
++-------------------------------------------------------------+
+```
+
+`on_core` is completely decoupled from Flet and exposes only `Engine` and
+`Session`, with plain Python dicts and primitives across the boundary. All
+business logic lives under `on_core/_internal`; frontends own windows, tabs,
+and UI state, while child subagents run as isolated runtimes with their own
+context.
+
 ## What's already working
 
-- **Turn loop and tools.** Streams model output and runs the built-in `read`,
-  `write`, `edit`, `glob`, `grep`, `shell`, `web_search`, and `web_fetch` tools,
-  with bounded output.
-- **Web access (opt-in).** Each conversation has a **Web** toggle in the
-  composer; new conversations start with it off, so the model sees
-  `web_search: off` and web tool calls are rejected by a policy hook (the tools
-  stay in the schema to keep the request prefix stable). Turn it on to use
-  `web_search` (keyless `ddgs` metasearch) and `web_fetch` (one public URL as
-  bounded Markdown via `httpx` + `trafilatura`). Both are read-only and run in
-  `build` and `plan`. Queries and fetched pages go to public search engines and
-  websites, so they are not private; fetch refuses localhost/private hosts and
-  caps size, redirects, and time. No JavaScript rendering, PDFs, or login pages.
-- **Permission layer.** Every call passes a `pre_tool_use` check: `build` runs
-  file tools and sandboxed shells, `plan` is read-only.
-- **Shell sandbox.** macOS seatbelt confinement; the default `require` mode
-  fails closed without a usable sandbox.
-- **Isolated subagents.** Child sessions run in parallel batches of three with
-  their own context; `explore` is read-only and returns a single report.
-- **Skills and compaction.** Project skills override user skills and load on
-  demand; long conversations compact at a configurable context-window threshold.
-- **Session persistence.** Primary conversations, their titles, order, active
-  tab, model history, and UI transcript are saved as atomic JSON under
-  `~/.config/on-harness/sessions` (or the platform equivalent), then restored
-  on the next launch. Only idle turn boundaries are saved; a running turn,
-  pending approval, or live subagent is not restored. API keys and connection
-  settings stay in config, never in the session archive.
-- **Declarative desktop UI.** Streaming transcript, several independent
-  conversations per window, and settings for connection, shell, and
-  appearance.
+- **Agent loop & built-in tools.** Streaming responses with `read`, `write`,
+  `edit`, `glob`, `grep`, and `shell` (with bounded output and cancellation).
+- **Opt-in web access.** Per-session **Web** toggle (off by default) enabling
+  read-only `web_search` and `web_fetch` in parallel.
+- **Permissions & shell sandbox.** `build` (implementation) and `plan`
+  (read-only) modes, outside-workspace confirmation, destructive command
+  prompts, and macOS seatbelt sandboxing (`require` by default).
+- **Subagents.** Isolated child sessions (`explore` read-only agent) running in
+  parallel batches and returning a single report to the parent.
+- **Skills, project instructions & compaction.** Workspace `AGENTS.md`,
+  on-demand project/user skills (`/skill/<name>`), `@file` mentions, and
+  automatic/manual context compaction.
+- **MCP client.** Connect external MCP servers (`stdio`, `streamable_http`,
+  `sse`) configured via `mcp.json` or **Settings → MCP**, exposed to the model
+  through cache-friendly `mcp_list` / `mcp_call` tools (build mode with
+  per-server approval).
+- **Session persistence.** Atomic JSON persistence for primary conversations,
+  tabs, history, usage, and transcripts, restored automatically on launch.
+- **Desktop UI.** Declarative Flet app supporting multiple concurrent
+  conversations per window, streaming reasoning/tool cards, approval diffs, and
+  in-app settings.
 
 ## Getting started
 
@@ -95,46 +80,19 @@ python -m pip install -r requirements.txt
 python -m on_desktop
 ```
 
-On first launch, enter a model, API key, and optional base URL. Any
-OpenAI-compatible endpoint works. Settings are stored outside the repository,
-in the per-user config directory:
+On first launch, open **Settings → Connection** and set a model, API key, and
+optional OpenAI-compatible `base_url`.
 
-- macOS / Linux: `~/.config/on-harness/` (or `$XDG_CONFIG_HOME/on-harness/`)
-- Windows: `%APPDATA%\on-harness\`
+User files are stored under `~/.config/on-harness/` (macOS/Linux) or
+`%APPDATA%\on-harness\` (Windows):
 
-That directory contains:
+- `config.json` — model, API key, context limits, and shell sandbox mode (`config.example.json`)
+- `desktop.json` — window, theme, and workspace (`on_desktop/desktop.example.json`)
+- `mcp.json` — MCP server definitions (`mcp.example.json`)
+- `skills/` and `sessions/` — user-level skills and saved conversations
 
-- `config.json` — connection and runtime: API key, `base_url`, model, context
-  window, compaction threshold, and `shell_backend_mode` (`require` by default)
-- `desktop.json` — window, appearance, and workspace
-
-`config.example.json` and `on_desktop/desktop.example.json` show the two file
-shapes. Desktop `workspace: null` means "use the current working directory";
-set it to an absolute path to pin a different workspace.
-
-To build a packaged macOS app (full Xcode required):
+To build a macOS app bundle (requires Xcode):
 
 ```bash
 flet build macos
 ```
-
-Flet builds from the repository root so `main.py` can import both packages, but
-`[tool.flet.app].exclude` keeps the bundle scoped to `on_desktop` and its core
-dependency. Future frontends such as `on_tui/`, tests, docs, and local demo
-directories are not packaged.
-
-## Status and scope
-
-This is an early preview, not a production product. Both the core runtime
-(agent loop, tools, permissions, sandboxing) and the desktop UI are under
-active development and will keep being optimized.
-
-The sandbox is a practical boundary for a local coding agent, not a security
-product: reads outside the denied paths remain allowed, and macOS confinement
-depends on the deprecated-but-still-available `sandbox-exec` binary. Do not
-point it at untrusted code.
-
-Planned next: a Linux sandbox backend, more provider compatibility checks, and
-packaging polish. Headless runs and cloud-synced session storage are
-deliberately out of scope for now.
-

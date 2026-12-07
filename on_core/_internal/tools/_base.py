@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from ...config import MAX_OUTPUT_CHARS
 from ..agent import ToolPermission, ToolRisk
+from ..config import MAX_OUTPUT_CHARS
 
 # Path components mutating tools may never target (shared with input.py @file
 # mention validation so the policy has a single source of truth).

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ...config import MAX_OUTPUT_CHARS, READ_DEFAULT_LIMIT
+from ..config import MAX_OUTPUT_CHARS, READ_DEFAULT_LIMIT
 from .discovery import (
     SKILL_FILENAME,
     skill_body_from_markdown,

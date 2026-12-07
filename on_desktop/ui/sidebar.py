@@ -10,8 +10,6 @@ from collections.abc import Callable
 
 import flet as ft
 
-from on_core.version import DISPLAY_VERSION
-
 from ..formatting import format_age
 from ..state.ui_state import SessionTab
 from .theme import SIDEBAR_WIDTH, Palette
@@ -111,7 +109,7 @@ def SessionRow(
                     ft.Icons.CLOSE,
                     icon_size=12,
                     icon_color=palette.text_tertiary,
-                    tooltip="Close conversation",
+                    tooltip="Delete conversation",
                     # Reserve the slot so titles do not shift on hover.
                     opacity=1 if hovered or tab.active else 0,
                     disabled=not (hovered or tab.active),
@@ -179,6 +177,7 @@ def _group_header(
 def SidebarView(
     palette: Palette,
     *,
+    version: str = "",
     workspace_name: str,
     workspace_path: str,
     busy: bool,
@@ -289,7 +288,7 @@ def SidebarView(
                                     color=palette.text,
                                 ),
                                 ft.Text(
-                                    DISPLAY_VERSION,
+                                    version,
                                     size=11,
                                     color=palette.text_tertiary,
                                 ),

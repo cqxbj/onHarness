@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from ...config import READ_DEFAULT_LIMIT
 from ..agent import ToolRisk
+from ..config import READ_DEFAULT_LIMIT
 from ..skills.loader import load_skill
 from ._base import Tool
 

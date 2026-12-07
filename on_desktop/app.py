@@ -13,14 +13,9 @@ from pathlib import Path
 
 import flet as ft
 
-from on_core.config import (
-    load_core_config,
-    user_config_path,
-    user_dir,
-)
-from on_core.persistence import JsonSessionStore
+from on_core import Engine
 
-from .config import load_desktop_config, user_desktop_config_path
+from .config import DESKTOP_CONFIG_NAME, load_desktop_config
 from .host import DesktopHost
 from .restore import load_restored
 from .state.transcript import Transcript
@@ -93,6 +88,7 @@ def App(host: DesktopHost):
         host.page.run_task(host.new_chat)
 
     page = ui.page
+    info = host.engine_info
     if page == "settings":
         content = SettingsView(
             palette,
@@ -101,6 +97,9 @@ def App(host: DesktopHost):
             desktop=desktop,
             configured=ui.configured,
             shell_backend=ui.shell_backend,
+            shell_mode_choices=tuple(info["shell_mode_choices"]),  # type: ignore[arg-type]
+            compact_percent_max=int(info["compact_percent_max"]),  # type: ignore[arg-type]
+            mcp_transport_choices=tuple(info["mcp_transport_choices"]),  # type: ignore[arg-type]
             on_appearance=host.save_appearance,
             on_chat_options=host.save_chat_options,
             on_save_context=host.save_context,
@@ -110,10 +109,17 @@ def App(host: DesktopHost):
             user_skills_path=ui.user_skills_path,
             config_dir=ui.config_dir,
             on_open_config_folder=host.open_config_folder,
+            any_busy=ui.any_busy,
+            mcp_servers=ui.mcp_servers,
+            mcp_config_path=ui.mcp_config_path,
+            on_save_mcp_server=host.save_mcp_server,
+            on_toggle_mcp_server=host.toggle_mcp_server,
+            on_delete_mcp_server=host.delete_mcp_server,
+            on_reload_mcp=host.reload_mcp,
         )
         title, subtitle = (
             "Settings",
-            "Appearance, connection, runtime, and skills",
+            "Appearance, connection, runtime, skills, and MCP",
         )
     else:
         # Remount per conversation: the scroll view's own "user scrolled
@@ -177,6 +183,7 @@ def App(host: DesktopHost):
                 agent_names=ui.agent_names,
                 agent_name=ui.agent_name,
                 effort=ui.effort,
+                effort_choices=tuple(info["effort_choices"]),  # type: ignore[arg-type]
                 web_search_enabled=ui.web_search_enabled,
                 seed_nonce=seed[0],
                 seed_text=seed[1],
@@ -194,6 +201,7 @@ def App(host: DesktopHost):
     root_controls: list[ft.Control] = [
         SidebarView(
             palette,
+            version=str(info["display_version"]),
             workspace_name=ui.workspace_name,
             workspace_path=ui.workspace_path,
             busy=ui.busy,
@@ -217,37 +225,31 @@ def App(host: DesktopHost):
 
 def main() -> None:
     """Launch the desktop app with the user-level config files."""
-    core_path = user_config_path()
-    desktop_path = user_desktop_config_path()
-    core_config = load_core_config(core_path)
-    desktop_config = load_desktop_config(desktop_path)
-
-    workspace = Path.cwd()
-    if desktop_config.workspace:
-        saved = Path(desktop_config.workspace).expanduser()
-        if saved.is_dir():
-            workspace = saved
-    if workspace == Path("/") and not desktop_config.workspace:
-        workspace = Path.home()
 
     async def app_main(page: ft.Page) -> None:
         # Restore the last stable sessions on startup (and on a page
         # reconnect); the host opens a fresh conversation when nothing is
         # restorable. Restore policy lives in .restore, lifecycle in .host.
-        store = JsonSessionStore(user_dir() / "sessions")
-        restored, active_id, warnings = load_restored(
-            store, core_config, workspace
-        )
+        engine = Engine()
+        desktop_path = engine.config_dir / DESKTOP_CONFIG_NAME
+        desktop_config = load_desktop_config(desktop_path)
+
+        workspace = Path.cwd()
+        if desktop_config.workspace:
+            saved = Path(desktop_config.workspace).expanduser()
+            if saved.is_dir():
+                workspace = saved
+        if workspace == Path("/") and not desktop_config.workspace:
+            workspace = Path.home()
+
+        restored, warnings = load_restored(engine, workspace)
         host = DesktopHost(
             page,
-            core_config,
+            engine,
             desktop_config,
-            core_path,
             desktop_path,
             restored=restored,
-            active_id=active_id,
             startup_warnings=warnings,
-            session_store=store,
             fallback_workspace=workspace,
         )
         await host.mount()

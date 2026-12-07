@@ -51,6 +51,20 @@ def _line_count(text: str) -> int:
 
 def tool_summary(name: str, args: dict[str, Any]) -> str:
     """Tool-aware one-line summary for a tool card header."""
+    if name == "mcp_call":
+        server = str(args.get("server") or "")
+        tool = str(args.get("tool") or "")
+        label = f"{server} / {tool}" if server and tool else server or tool
+        raw_args = args.get("arguments")
+        formatted = format_args(raw_args) if isinstance(raw_args, dict) and raw_args else ""
+        return f"{label} · {formatted}" if (label and formatted) else label or format_args(args)
+    if name == "mcp_list":
+        parts = [
+            f"{k}={args[k]}"
+            for k in ("server", "tool", "query")
+            if args.get(k)
+        ]
+        return " · ".join(parts) if parts else "all servers"
     path = args.get("path")
     path_text = _short_path(str(path)) if path else ""
     if name in ("read", "list"):

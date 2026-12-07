@@ -7,11 +7,9 @@ input box, not the conversation stream.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import flet as ft
-
-from on_core.session import UsageSnapshot
 
 from ..formatting import compact_tokens
 from ..state.ui_state import ActivitySnapshot
@@ -37,7 +35,7 @@ def _activity_text(activity: ActivitySnapshot) -> str:
     return f"Idle · last {_clock(activity.elapsed_seconds)}"
 
 
-def _ratio(usage: UsageSnapshot) -> float:
+def _ratio(usage: Mapping[str, object]) -> float:
     return max(0.0, min(1.0, float(usage.get("ratio", 0.0))))
 
 
@@ -58,7 +56,7 @@ def _model_label(model: str) -> str:
 
 
 def _details(
-    usage: UsageSnapshot | None,
+    usage: Mapping[str, object] | None,
     activity: ActivitySnapshot,
     shell_backend: str,
 ) -> str:
@@ -101,7 +99,7 @@ def _details(
 def status_pill(
     palette: Palette,
     *,
-    usage: UsageSnapshot | None,
+    usage: Mapping[str, object] | None,
     activity: ActivitySnapshot,
     shell_backend: str,
     model_name: str = "",

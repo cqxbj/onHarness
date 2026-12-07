@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 
-from ...callbacks import UIBridge
-from ...config import PARALLEL_TOOL_MAX, SUBAGENT_MAX_PARALLEL
 from ..agent import AgentProfile
+from ..callbacks import UIBridge
+from ..config import PARALLEL_TOOL_MAX, SUBAGENT_MAX_PARALLEL
 from ..context import (
     Context,
     ToolCall,

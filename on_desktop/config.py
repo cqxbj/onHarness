@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from on_core.config import user_dir
-
 DESKTOP_CONFIG_NAME = "desktop.json"
 TOOL_RESULT_PREVIEW_CHARS_DEFAULT = 500
 MIN_WINDOW_SIZE = 640
@@ -117,11 +115,6 @@ def _positive_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
     return value
-
-
-def user_desktop_config_path() -> Path:
-    """Return the user-level desktop preferences path."""
-    return user_dir() / DESKTOP_CONFIG_NAME
 
 
 def load_desktop_config(path: Path) -> DesktopConfig:

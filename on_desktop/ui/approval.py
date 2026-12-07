@@ -22,6 +22,8 @@ _DIFF_ROW_LIMIT = 80
 
 
 def approval_title(name: str) -> str:
+    if name == "mcp_call":
+        return "Allow MCP tool?"
     return {
         "shell": "Run this command?",
         "write": "Write this file?",
@@ -30,6 +32,8 @@ def approval_title(name: str) -> str:
 
 
 def _icon(name: str) -> ft.IconData:
+    if name == "mcp_call":
+        return ft.Icons.HUB
     if name == "shell":
         return ft.Icons.TERMINAL
     if name in ("write", "edit"):
@@ -37,7 +41,11 @@ def _icon(name: str) -> ft.IconData:
     return ft.Icons.BUILD
 
 
-def _description(name: str) -> str:
+def _description(name: str, args: dict[str, object]) -> str:
+    if name == "mcp_call":
+        server = str(args.get("server") or "unknown")
+        tool = str(args.get("tool") or "unknown")
+        return f"Calls '{tool}' on external MCP server '{server}'."
     if name == "shell":
         return "Runs a command through the configured shell backend."
     if name == "write":
@@ -328,7 +336,7 @@ def _side_by_side(
     )
 
 
-def _header(palette: Palette, name: str) -> ft.Row:
+def _header(palette: Palette, name: str, args: dict[str, object]) -> ft.Row:
     tint = palette.yellow if name == "shell" else palette.accent
     return ft.Row(
         [
@@ -343,7 +351,7 @@ def _header(palette: Palette, name: str) -> ft.Row:
             ft.Column(
                 [
                     ft.Text(
-                        _description(name),
+                        _description(name, args),
                         size=12,
                         color=palette.text_secondary,
                     ),
@@ -474,13 +482,21 @@ def approval_content(
     workspace: Path,
     shell_backend: str,
 ) -> ft.Control:
-    sections: list[ft.Control] = [_header(palette, name)]
+    sections: list[ft.Control] = [_header(palette, name, args)]
 
     for path in _outside_paths(name, args, workspace):
         sections.append(
             _warning(
                 f"Targets a path outside the workspace: "
                 f"{format_workspace(path)}",
+                palette.yellow,
+                palette,
+            )
+        )
+    if name == "mcp_call":
+        sections.append(
+            _warning(
+                "Runs on an external MCP server outside the harness shell sandbox.",
                 palette.yellow,
                 palette,
             )

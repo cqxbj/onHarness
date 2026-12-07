@@ -19,7 +19,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -27,18 +27,9 @@ from pathlib import Path
 import flet as ft
 from flet.controls.page import KeyboardEvent, TaskFuture
 
-from on_core.callbacks import UIBridge
-from on_core.config import (
-    REASONING_EFFORT_DEFAULT,
-    CoreConfig,
-    save_core_config,
-    user_skills_dir,
-)
-from on_core.persistence import JsonSessionStore
-from on_core.session import (
-    ContextLimitReached,
+from on_core import (
+    Engine,
     Session,
-    create_session,
 )
 
 from .config import DesktopConfig, save_desktop_config
@@ -117,23 +108,22 @@ class DesktopHost:
     def __init__(
         self,
         page: ft.Page,
-        core_config: CoreConfig,
+        engine: Engine,
         desktop_config: DesktopConfig,
-        core_path: Path,
         desktop_path: Path,
         *,
         restored: Sequence[RestoredSession] = (),
-        active_id: str | None = None,
         startup_warnings: Sequence[str] = (),
-        session_store: JsonSessionStore | None = None,
+        persist: bool = True,
         fallback_workspace: Path,
     ) -> None:
-        """Seed from restored entries only; mount() opens a fresh one if empty.
+        """Seed from restored entries; mount() always opens a fresh blank chat.
 
         ``fallback_workspace`` is where that fresh conversation is created
         (and where restoration falls back when a saved workspace vanished).
         """
         self.page = page
+        self.engine = engine
         self._entries: dict[str, _SessionEntry] = {}
         self._active_id = ""
         for item in restored:
@@ -143,14 +133,11 @@ class DesktopHost:
                 title=item.title,
                 last_active_at=item.last_active_at,
             )
-        if active_id in self._entries:
-            self._active_id = active_id
-        self.core_config = core_config
         self.desktop_config = desktop_config
-        self.core_path = core_path
         self.desktop_path = desktop_path
+        self.engine_info = self.engine.info()
         self.composer_input: ft.TextField | None = None
-        self._session_store = session_store
+        self._persist = persist
         self._fallback_workspace = fallback_workspace
         self._startup_warnings: list[str] = [
             warning for warning in startup_warnings if warning
@@ -178,6 +165,10 @@ class DesktopHost:
         self.snapshot: UiState | None = None
         if self._entries:
             self.snapshot = self._snapshot()
+
+    @property
+    def core_config(self) -> dict[str, object]:
+        return self.engine.config
 
     @property
     def active(self) -> _SessionEntry:
@@ -228,16 +219,15 @@ class DesktopHost:
     # -- persistence -----------------------------------------------------
 
     def _save_entry(self, entry: _SessionEntry) -> None:
-        """Persist one idle entry through the desktop store.
+        """Persist one idle entry through Engine.
 
         Storage failures never change a turn's outcome: they add one visible
         note and leave the previous record untouched.
         """
-        store = self._session_store
-        if store is None:
+        if not self._persist:
             return
         try:
-            store.save(
+            self.engine.save_session(
                 entry.session,
                 extra={
                     "title": entry.title,
@@ -249,19 +239,6 @@ class DesktopHost:
             self._mark_save_failure(entry, exc)
         else:
             entry.save_warning_shown = False
-
-    def _save_index(self) -> None:
-        store = self._session_store
-        if store is None:
-            return
-        try:
-            store.save_index(
-                tuple(self._entries),
-                self._active_id,
-            )
-        except Exception as exc:  # noqa: BLE001 - order/active are best effort
-            if self._entries:
-                self._mark_save_failure(self.active, exc)
 
     def _mark_save_failure(
         self,
@@ -306,7 +283,7 @@ class DesktopHost:
     @property
     def configured(self) -> bool:
         """Derived from the live config, so it can never go stale."""
-        return bool(self.core_config.api_key and self.core_config.model)
+        return bool(self.core_config["api_key"] and self.core_config["model"])
 
     def _palette(self) -> Palette:
         return resolve_palette(
@@ -318,11 +295,13 @@ class DesktopHost:
     def _snapshot(self) -> UiState:
         entry = self.active
         view = entry.session.snapshot()
-        workspace = view.workspace
+        workspace = view["workspace"]
+        assert isinstance(workspace, Path)
         tabs: list[SessionTab] = []
         for item in self._entries.values():
             item_view = item.session.snapshot()
-            item_workspace = item_view.workspace
+            item_workspace = item_view["workspace"]
+            assert isinstance(item_workspace, Path)
             tabs.append(
                 SessionTab(
                     id=item.session.session_id,
@@ -343,11 +322,11 @@ class DesktopHost:
             viewport_height=float(getattr(self.page, "height", 0) or 0),
             workspace_name=workspace.name or str(workspace),
             workspace_path=format_workspace(workspace),
-            model_name=view.model_name,
-            agent_names=view.agent_names,
-            agent_name=view.agent_name,
-            effort=view.reasoning_effort,
-            web_search_enabled=view.web_search_enabled,
+            model_name=str(view["model_name"]),
+            agent_names=tuple(view["agent_names"]),  # type: ignore[arg-type]
+            agent_name=str(view["agent_name"]),
+            effort=str(view["reasoning_effort"]),
+            web_search_enabled=bool(view["web_search_enabled"]),
             # Hide usage until the conversation starts: before the first message
             # there is no real usage, only the system-prompt estimate, which would
             # otherwise show a token count before the user has said anything.
@@ -359,10 +338,13 @@ class DesktopHost:
             activity=self._activity_snapshot(entry),
             title=entry.title or "New conversation",
             sessions=tuple(tabs),
-            shell_backend=view.shell_backend,
+            shell_backend=str(view["shell_backend"]),
             skills=entry.session.skills(),
-            user_skills_path=format_workspace(user_skills_dir()),
-            config_dir=format_workspace(self.core_path.parent),
+            user_skills_path=format_workspace(self.engine.skills_dir),
+            config_dir=format_workspace(self.engine.config_dir),
+            any_busy=any(item.busy for item in self._entries.values()),
+            mcp_servers=self.engine.mcp_servers(),
+            mcp_config_path=format_workspace(self.engine.mcp_path),
         )
 
     # -- wiring ----------------------------------------------------------
@@ -448,8 +430,8 @@ class DesktopHost:
         if stream is not None:
             stream.emit_event(fn, *args)
 
-    def _make_bridge(self, entry: _SessionEntry) -> UIBridge:
-        return UIBridge(
+    async def _start_session(self, entry: _SessionEntry) -> None:
+        await entry.session.open(
             on_content=lambda text: self._text(entry, "answer", text),
             on_thinking=(
                 lambda text: self._text(entry, "thinking", text)
@@ -535,10 +517,11 @@ class DesktopHost:
         # client, so this must happen before render.
         self.page.update()
 
+        self._startup_warnings.extend(await self.engine.open())
+
         for session_id, entry in list(self._entries.items()):
             try:
-                entry.session.bind_ui_bridge(self._make_bridge(entry))
-                await entry.session.start()
+                await self._start_session(entry)
             except Exception as exc:  # noqa: BLE001 - keep other sessions usable
                 self._startup_warnings.append(
                     f"Could not restore session {session_id}: "
@@ -547,13 +530,9 @@ class DesktopHost:
                 self._entries.pop(session_id, None)
                 await self._close_quietly(entry.session)
 
-        if self._active_id not in self._entries and self._entries:
-            self._active_id = next(iter(self._entries))
-        if not self._entries:
-            # Nothing restorable: _open_session creates, binds, starts, and
-            # records a fresh conversation. Restored entries are never
-            # rewritten here; their first save is a turn/option boundary.
-            await self._open_session(self._fallback_workspace)
+        # Always open a fresh blank conversation on launch; restored entries
+        # remain in the sidebar and are never rewritten on mount.
+        await self._open_session(self._fallback_workspace)
         if not self._entries:
             raise RuntimeError("could not open any session")
         if self._startup_warnings:
@@ -641,8 +620,6 @@ class DesktopHost:
         self._refresh()
         try:
             await session.submit(text)
-        except ContextLimitReached as exc:
-            self._event(entry, add_note, f"Context limit reached: {exc}")
         except asyncio.CancelledError:
             self._event(entry, add_note, "Task cancelled")
             raise
@@ -688,7 +665,9 @@ class DesktopHost:
             return
         if self._page != "chat":
             self.close_page()
-        await self._open_session(self.active.session.snapshot().workspace)
+        workspace = self.active.session.snapshot()["workspace"]
+        assert isinstance(workspace, Path)
+        await self._open_session(workspace)
 
     async def pick_workspace(self) -> None:
         if self._closing or self._picker is None:
@@ -697,7 +676,7 @@ class DesktopHost:
         try:
             path = await self._picker.get_directory_path(
                 dialog_title="Choose a workspace",
-                initial_directory=str(entry.session.snapshot().workspace),
+                initial_directory=str(entry.session.snapshot()["workspace"]),
             )
         except Exception as exc:  # noqa: BLE001 - platform picker failures
             self._event(
@@ -726,28 +705,23 @@ class DesktopHost:
         """Create, bind, start, and activate a conversation in ``workspace``."""
         if self._closing:
             return
-        reasoning_effort = (
-            self.active.session.snapshot().reasoning_effort
-            if self._entries
-            else REASONING_EFFORT_DEFAULT
-        )
         previous_active = self._active_id
         session: Session | None = None
         entry: _SessionEntry | None = None
         try:
-            session = create_session(
-                self.core_config,
-                workspace,
-                reasoning_effort=reasoning_effort,
-            )
+            if self._entries:
+                session = self.engine.create_session(
+                    workspace,
+                    reasoning_effort=str(
+                        self.active.session.snapshot()["reasoning_effort"]
+                    ),
+                )
+            else:
+                session = self.engine.create_session(workspace)
             entry = self._register_entry(session)
             self._active_id = session.session_id
-            session.bind_ui_bridge(self._make_bridge(entry))
-            await session.start()
-            # Record first, then index: a crash between the two leaves an
-            # orphan record, never an index pointing at a missing session.
+            await self._start_session(entry)
             self._save_entry(entry)
-            self._save_index()
             if self._set_transcript is not None:
                 self._set_transcript(lambda _t: entry.transcript)
             self._page = "chat"
@@ -787,7 +761,6 @@ class DesktopHost:
         self._seed_composer("")
         if self._set_transcript is not None:
             self._set_transcript(lambda _t: entry.transcript)
-        self._save_index()
         self._refresh()
         self.page.run_task(self._focus_composer)
 
@@ -801,7 +774,8 @@ class DesktopHost:
         if entry is None:
             return
         await self._cancel_task(entry)
-        workspace = entry.session.snapshot().workspace
+        workspace = entry.session.snapshot()["workspace"]
+        assert isinstance(workspace, Path)
         was_active = session_id == self._active_id
         # Keep one conversation alive: open its replacement before dropping the
         # last entry, so host state always has an active session.
@@ -816,13 +790,9 @@ class DesktopHost:
         # points at the session being deleted.
         if was_active and self._entries:
             self._active_id = next(reversed(self._entries))
-        # Index first, then the record: a crash leaves an orphan file, not an
-        # index entry that points at a deleted session.
-        self._save_index()
-        store = self._session_store
-        if store is not None:
+        if self._persist:
             try:
-                store.delete(session_id)
+                self.engine.delete_session(session_id)
             except Exception as exc:  # noqa: BLE001 - record is orphaned
                 self._note_active_failure("Could not delete session", exc)
         try:
@@ -840,7 +810,7 @@ class DesktopHost:
         if self.active.busy or self._closing:
             return
         view = self.session.snapshot()
-        if name not in view.agent_names:
+        if name not in view["agent_names"]:  # type: ignore[operator]
             return
         self.session.switch_agent(name)
         self._save_entry(self.active)
@@ -872,7 +842,7 @@ class DesktopHost:
         self._page = "settings"
         self._push(
             page="settings",
-            shell_backend=self.session.snapshot().shell_backend,
+            shell_backend=str(self.session.snapshot()["shell_backend"]),
         )
 
     def close_page(self) -> None:
@@ -927,24 +897,24 @@ class DesktopHost:
                     (
                         info
                         for info in infos
-                        if info.name == parent and not info.executable
+                        if info["name"] == parent and not info["executable"]
                     ),
                     None,
                 )
                 if group is None:
                     return None
-                infos = group.children
+                infos = group["children"]  # type: ignore[assignment]
             needle = query.lower()
             items = [
                 Suggestion(
-                    f"/{info.path}{'' if info.executable else '/'}  ·  "
-                    f"{info.summary}",
-                    info.path,
-                    info.executable,
+                    f"/{info['path']}{'' if info['executable'] else '/'}  ·  "
+                    f"{info['summary']}",
+                    str(info["path"]),
+                    bool(info["executable"]),
                 )
                 for info in infos
-                if needle in info.name.lower()
-                and (info.executable or info.children)
+                if needle in str(info["name"]).lower()
+                and (info["executable"] or info["children"])
             ]
             return Suggestions("command", token, tuple(items)) if items else None
         if token.startswith("@"):
@@ -1132,8 +1102,8 @@ class DesktopHost:
                 palette,
                 name,
                 args,
-                view.workspace,
-                view.shell_backend,
+                view["workspace"],  # type: ignore[arg-type]
+                str(view["shell_backend"]),
             ),
             actions=[
                 ft.TextButton("Deny", on_click=lambda _e: resolve(False)),
@@ -1176,36 +1146,89 @@ class DesktopHost:
         if self._set_desktop is not None:
             self._set_desktop(desktop)
 
-    def _apply_core(self, core: CoreConfig) -> None:
-        """Persist one core config and apply it to every open conversation."""
-        save_core_config(self.core_path, core)
-        for entry in self._entries.values():
-            entry.session.apply_config(core)
-        self.core_config = core
+    def _update_core(self, **changes: object) -> None:
+        """Persist selected core config fields; Engine pushes them to live sessions."""
+        updated = self.engine.update_config(**changes)  # type: ignore[arg-type]
         if self._set_core is not None:
-            self._set_core(core)
+            self._set_core(updated)
 
-    def save_context(self, core: CoreConfig) -> None:
-        self._apply_core(core)
+    def save_context(self, changes: Mapping[str, object]) -> None:
+        self._update_core(
+            context_window=changes["context_window"],
+            compact_at_percent=changes["compact_at_percent"],
+        )
         self._refresh()
 
-    def save_connection(self, core: CoreConfig) -> None:
-        self._apply_core(core)
+    def save_connection(self, changes: Mapping[str, object]) -> None:
+        kwargs: dict[str, object] = {
+            "model": changes["model"],
+            "base_url": changes["base_url"],
+        }
+        if "api_key" in changes:
+            kwargs["api_key"] = changes["api_key"]
+        self._update_core(**kwargs)
         self._refresh()
 
-    def save_shell(self, core: CoreConfig) -> str:
+    def save_shell(self, shell_backend_mode: str) -> str:
         """Persist sandbox mode, apply it to the live session, return the backend."""
-        self._apply_core(core)
+        self._update_core(shell_backend_mode=shell_backend_mode)
         self._refresh()
-        return self.session.snapshot().shell_backend
+        return str(self.session.snapshot()["shell_backend"])
 
     def open_config_folder(self) -> None:
         """Open the folder holding config.json and desktop.json."""
-        folder = self.core_path.parent
+        folder = self.engine.config_dir
         # The files appear only after the first save; opening the folder should
         # still work before that.
         folder.mkdir(parents=True, exist_ok=True)
         _open_directory(folder)
+
+    # -- MCP settings callbacks ------------------------------------------
+
+    async def _run_mcp_action(
+        self,
+        action: Callable[[], Awaitable[tuple[str, ...]]],
+        success_text: str,
+    ) -> tuple[str, bool]:
+        if self._closing:
+            return ("MCP is not available", True)
+        if any(item.busy for item in self._entries.values()):
+            return ("Stop active conversations before changing MCP servers", True)
+        try:
+            warnings = await action()
+        except Exception as exc:  # noqa: BLE001 - surface config/save errors
+            return (f"Could not update MCP servers: {exc}", True)
+        self._refresh()
+        if warnings:
+            return ("; ".join(warnings), True)
+        return (success_text, False)
+
+    async def save_mcp_server(
+        self,
+        spec: Mapping[str, object],
+        previous_name: str | None = None,
+    ) -> tuple[str, bool]:
+        return await self._run_mcp_action(
+            lambda: self.engine.save_mcp_server(spec, previous_name=previous_name),
+            "Saved and connected",
+        )
+
+    async def toggle_mcp_server(
+        self, name: str, enabled: bool
+    ) -> tuple[str, bool]:
+        return await self._run_mcp_action(
+            lambda: self.engine.toggle_mcp_server(name, enabled),
+            "Saved and connected",
+        )
+
+    async def delete_mcp_server(self, name: str) -> tuple[str, bool]:
+        return await self._run_mcp_action(
+            lambda: self.engine.delete_mcp_server(name),
+            "Saved and connected",
+        )
+
+    async def reload_mcp(self) -> tuple[str, bool]:
+        return await self._run_mcp_action(self.engine.reload_mcp, "Reloaded")
 
     # -- state -----------------------------------------------------------
 
@@ -1313,10 +1336,11 @@ class DesktopHost:
         # cancellation that raced the save still leaves stable state.
         for entry in list(self._entries.values()):
             self._save_entry(entry)
-        self._save_index()
         try:
-            for entry in list(self._entries.values()):
-                await self._close_quietly(entry.session)
+            try:
+                await self.engine.close()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
         finally:
             try:
                 await self.page.window.destroy()

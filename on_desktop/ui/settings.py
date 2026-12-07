@@ -11,19 +11,13 @@ back through props.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 
 import flet as ft
 
-from on_core.config import (
-    COMPACT_AT_PERCENT,
-    SHELL_BACKEND_MODE_CHOICES,
-    CoreConfig,
-)
-from on_core.session import SkillInfo
-
 from ..config import DesktopConfig
+from .mcp import McpPanel
 from .skills import SkillsPanel
 from .theme import (
     ACCENT_NAMES,
@@ -113,26 +107,41 @@ def SettingsView(
     palette: Palette,
     *,
     content_width: int = DEFAULT_CONTENT_WIDTH,
-    core: CoreConfig,
+    core: Mapping[str, object],
     desktop: DesktopConfig,
     configured: bool,
     shell_backend: str,
+    shell_mode_choices: tuple[str, ...] = ("auto", "off", "require"),
+    compact_percent_max: int = 80,
+    mcp_transport_choices: tuple[str, ...] = ("stdio", "streamable_http", "sse"),
     on_appearance: Callable[[DesktopConfig], None],
     on_chat_options: Callable[[DesktopConfig], None],
-    on_save_context: Callable[[CoreConfig], None],
-    on_save_connection: Callable[[CoreConfig], None],
-    on_save_shell: Callable[[CoreConfig], str],
-    skills: tuple[SkillInfo, ...],
+    on_save_context: Callable[[dict[str, object]], None],
+    on_save_connection: Callable[[dict[str, object]], None],
+    on_save_shell: Callable[[str], str],
+    skills: tuple[Mapping[str, str], ...],
     user_skills_path: str,
     config_dir: str,
     on_open_config_folder: Callable[[], None],
+    any_busy: bool = False,
+    mcp_servers: tuple[Mapping[str, object], ...] = (),
+    mcp_config_path: str = "",
+    on_save_mcp_server: Callable[
+        [dict[str, object], str | None], Awaitable[tuple[str, bool]]
+    ]
+    | None = None,
+    on_toggle_mcp_server: Callable[[str, bool], Awaitable[tuple[str, bool]]]
+    | None = None,
+    on_delete_mcp_server: Callable[[str], Awaitable[tuple[str, bool]]]
+    | None = None,
+    on_reload_mcp: Callable[[], Awaitable[tuple[str, bool]]] | None = None,
 ):
     # Local form state: toggles, shell mode, the API key (clearable after
     # save), active settings panel, and per-section status lines.
     panel, set_panel = ft.use_state("general")
     show_thinking, set_show_thinking = ft.use_state(desktop.show_thinking)
     markdown, set_markdown = ft.use_state(desktop.markdown)
-    shell_mode, set_shell_mode = ft.use_state(core.shell_backend_mode)
+    shell_mode, set_shell_mode = ft.use_state(str(core["shell_backend_mode"]))
     api_key, set_api_key = ft.use_state("")
     backend_text, set_backend_text = ft.use_state(
         f"Current backend: {shell_backend}" if shell_backend else ""
@@ -156,16 +165,19 @@ def SettingsView(
         str(desktop.tool_result_preview_chars),
     )
     context_field = _field(
-        palette, "Context window (tokens)", str(core.context_window)
+        palette, "Context window (tokens)", str(core["context_window"])
     )
     compact_field = _field(
         palette,
-        f"Compact at (% of window, 1–{COMPACT_AT_PERCENT})",
-        str(core.compact_at_percent),
+        f"Compact at (% of window, 1–{compact_percent_max})",
+        str(core["compact_at_percent"]),
     )
-    model_field = _field(palette, "Model", core.model)
+    model_field = _field(palette, "Model", str(core["model"]))
     base_url_field = _field(
-        palette, "Base URL", core.base_url or "", hint="OpenAI default if blank"
+        palette,
+        "Base URL",
+        str(core["base_url"] or ""),
+        hint="OpenAI default if blank",
     )
     field_map.update(
         preview=preview_field,
@@ -206,17 +218,17 @@ def SettingsView(
         if window < 1:
             set_context_status(("Context window must be at least 1", True))
             return
-        if not 1 <= compact <= COMPACT_AT_PERCENT:
+        if not 1 <= compact <= compact_percent_max:
             set_context_status(
                 (
-                    f"Compact percent must be between 1 and {COMPACT_AT_PERCENT}",
+                    f"Compact percent must be between 1 and {compact_percent_max}",
                     True,
                 )
             )
             return
         try:
             on_save_context(
-                replace(core, context_window=window, compact_at_percent=compact)
+                {"context_window": window, "compact_at_percent": compact}
             )
         except Exception as exc:  # noqa: BLE001 - surface persistence errors
             set_context_status((f"Save failed: {exc}", True))
@@ -224,13 +236,13 @@ def SettingsView(
         set_context_status(("Saved", False))
 
     def save_shell() -> None:
-        if shell_mode not in SHELL_BACKEND_MODE_CHOICES:
+        if shell_mode not in shell_mode_choices:
             set_shell_status(("Unknown sandbox mode", True))
             return
         try:
             # The callback persists, applies to the live session, and returns
             # the backend actually active (auto may fall back to local).
-            backend = on_save_shell(replace(core, shell_backend_mode=shell_mode))
+            backend = on_save_shell(shell_mode)
         except Exception as exc:  # noqa: BLE001 - surface persistence errors
             set_shell_status((f"Save failed: {exc}", True))
             return
@@ -244,16 +256,15 @@ def SettingsView(
             set_connection_status(("Model is required", True))
             return
         key = api_key.strip()
-        if not core.api_key and not configured and not key:
+        if not core["api_key"] and not configured and not key:
             set_connection_status(("API key is required", True))
             return
-        updated = replace(
-            core,
-            model=model,
-            base_url=(field_map["base_url"].value or "").strip() or None,
-        )
+        updated: dict[str, object] = {
+            "model": model,
+            "base_url": (field_map["base_url"].value or "").strip() or None,
+        }
         if key:
-            updated = replace(updated, api_key=key)
+            updated["api_key"] = key
         try:
             on_save_connection(updated)
         except Exception as exc:  # noqa: BLE001 - surface persistence errors
@@ -462,7 +473,7 @@ def SettingsView(
                             value=choice,
                             label=ft.Text(choice.title()),
                         )
-                        for choice in SHELL_BACKEND_MODE_CHOICES
+                        for choice in shell_mode_choices
                     ],
                     selected=[shell_mode],
                     show_selected_icon=False,
@@ -510,7 +521,7 @@ def SettingsView(
                     value=api_key,
                     hint_text=(
                         "Leave blank to keep the current key"
-                        if core.api_key
+                        if core["api_key"]
                         else "sk-…"
                     ),
                     password=True,
@@ -567,6 +578,11 @@ def SettingsView(
                 label=ft.Text("Skills"),
                 icon=ft.Icons.EXTENSION,
             ),
+            ft.Segment(
+                value="mcp",
+                label=ft.Text("MCP"),
+                icon=ft.Icons.HUB,
+            ),
         ],
         selected=[panel],
         show_selected_icon=False,
@@ -583,6 +599,20 @@ def SettingsView(
                 palette,
                 skills=skills,
                 user_skills_path=user_skills_path,
+            )
+        ],
+        "mcp": [
+            McpPanel(
+                palette,
+                servers=mcp_servers,
+                transport_choices=mcp_transport_choices,
+                config_path=mcp_config_path,
+                any_busy=any_busy,
+                on_open_config_folder=on_open_config_folder,
+                on_save_server=on_save_mcp_server,
+                on_toggle_server=on_toggle_mcp_server,
+                on_delete_server=on_delete_mcp_server,
+                on_reload=on_reload_mcp,
             )
         ],
     }

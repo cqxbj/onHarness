@@ -9,13 +9,14 @@ description = "A coding-agent harness built from scratch in Python, with a Flet 
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "openai==3.60.0",
-    "flet[desktop]==1.1.4",
-    "PyYAML==6.0.3",
-    "ddgs==9.16.1",
-    "httpx==0.29.0",
-    "trafilatura==2.4.0",
-    "PySocks==1.7.1",
+    "openai>=3.60.0,<4",
+    "flet[desktop]>=1.1.4,<2",
+    "PyYAML>=6.0.3,<7",
+    "ddgs>=9.16.1,<10",
+    "httpx>=0.29.0,<1",
+    "trafilatura>=2.4.0,<3",
+    "PySocks>=1.7.1,<2",
+    "mcp>=2.3.0,<3",
 ]
 
 [project.scripts]

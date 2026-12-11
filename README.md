@@ -19,33 +19,41 @@ session persistence.
 ## Architecture
 
 ```text
-Host / Desktop / TUI
-   |                    ^
-   | Engine / Session   | callbacks
-   | plain dicts        | (stream, tool, confirm)
-   v                    |
-+----------------------------+
-|          on_core           |   public API: Engine + Session
-+-------------+--------------+
-              |
-              v
-+-------------------------------------------------------------+
-|                      on_core/_internal                      |
-|                                                             |
-|   Engine services             SessionRuntime                |
-|   config | store | mcp        llm | context | tools |       |
-|                               policy | skills | ...         |
-|                                     |                       |
-|                                     v                       |
-|                               run_turn (agent loop)         |
-+-------------------------------------------------------------+
++----------------------------------------------------------+
+|                   Host / Desktop / TUI                   |
++--------------------+----------------+--------------------+
+                     |                ^
+      calls / dicts  |                |  callbacks
+                     v                |
++----------------------------------------------------------+
+|  on_core (public API)                                    |
+|                                                          |
+|       +------------------------------------------+       |
+|       |         Engine (app coordinator)         |       |
+|       +--------------------+---------------------+       |
+|                            | creates                     |
+|                            v                             |
+|       +------------------------------------------+       |
+|       |      Session (conversation handle)       |       |
+|       +------------------------------------------+       |
++----------------------------+-----------------------------+
+                             |
+                             v
++----------------------------------------------------------+
+|  on_core/_internal                                       |
+|                                                          |
+|               Session runtime & Agent loop               |
+|                            |                             |
+|                            v                             |
+|   LLM · Context · Tools · Policy · Skills · Subagents    |
++----------------------------------------------------------+
 ```
 
-`on_core` is completely decoupled from Flet and exposes only `Engine` and
-`Session`, with plain Python dicts and primitives across the boundary. All
-business logic lives under `on_core/_internal`; frontends own windows, tabs,
-and UI state, while child subagents run as isolated runtimes with their own
-context.
+`on_core` is decoupled from any UI framework and exposes only `Engine` and
+`Session`, exchanging plain dicts and primitives across the boundary. Frontends
+manage app-level lifecycle and create conversations through `Engine`, then
+operate on each conversation through its `Session` handle and callbacks, while
+all internal implementation stays behind `on_core/_internal`.
 
 ## What's already working
 

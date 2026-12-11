@@ -58,7 +58,7 @@ class UiState:
     title: str = "New conversation"
     sessions: tuple[SessionTab, ...] = ()
     shell_backend: str = ""
-    skills: tuple[Mapping[str, str], ...] = ()
+    skills: tuple[Mapping[str, object], ...] = ()
     user_skills_path: str = ""
     config_dir: str = ""
     any_busy: bool = False

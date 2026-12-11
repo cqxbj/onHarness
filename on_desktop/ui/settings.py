@@ -119,7 +119,7 @@ def SettingsView(
     on_save_context: Callable[[dict[str, object]], None],
     on_save_connection: Callable[[dict[str, object]], None],
     on_save_shell: Callable[[str], str],
-    skills: tuple[Mapping[str, str], ...],
+    skills: tuple[Mapping[str, object], ...],
     user_skills_path: str,
     config_dir: str,
     on_open_config_folder: Callable[[], None],
@@ -176,7 +176,7 @@ def SettingsView(
     base_url_field = _field(
         palette,
         "Base URL",
-        str(core["base_url"] or ""),
+        str(core["base_url"]),
         hint="OpenAI default if blank",
     )
     field_map.update(
@@ -261,7 +261,7 @@ def SettingsView(
             return
         updated: dict[str, object] = {
             "model": model,
-            "base_url": (field_map["base_url"].value or "").strip() or None,
+            "base_url": (field_map["base_url"].value or "").strip(),
         }
         if key:
             updated["api_key"] = key

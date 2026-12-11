@@ -365,8 +365,9 @@ def _effective_context_tokens(context: Context) -> int:
     return total
 
 
-class UsageSnapshot(TypedDict):
-    """Context usage for the UI: measured when the provider reports it.
+@dataclass(frozen=True, slots=True)
+class UsageSnapshot:
+    """Context usage snapshot: measured when the provider reports it.
 
     ``cached_tokens`` and ``cache_hit_ratio`` are session-cumulative: hits over
     prompt tokens across every request that reported cache statistics (cached
@@ -386,7 +387,7 @@ class UsageSnapshot(TypedDict):
 
 
 def usage(context: Context) -> UsageSnapshot:
-    """Usage snapshot for the UI; reuses _effective_context_tokens."""
+    """Usage snapshot; reuses _effective_context_tokens."""
     used = _effective_context_tokens(context)
     ratio = used / context.context_window if context.context_window > 0 else 0.0
     cache_hit_ratio = (
@@ -394,16 +395,16 @@ def usage(context: Context) -> UsageSnapshot:
         if context.total_cache_prompt_tokens > 0
         else None
     )
-    return {
-        "prompt_tokens": context.last_prompt_tokens,
-        "completion_tokens": context.last_completion_tokens,
-        "cached_tokens": context.total_cached_tokens,
-        "cache_hit_ratio": cache_hit_ratio,
-        "context_tokens": used,
-        "window": context.context_window,
-        "ratio": ratio,
-        "estimated": not context.last_usage_available,
-    }
+    return UsageSnapshot(
+        prompt_tokens=context.last_prompt_tokens,
+        completion_tokens=context.last_completion_tokens,
+        cached_tokens=context.total_cached_tokens,
+        cache_hit_ratio=cache_hit_ratio,
+        context_tokens=used,
+        window=context.context_window,
+        ratio=ratio,
+        estimated=not context.last_usage_available,
+    )
 
 
 # ===========================================================================

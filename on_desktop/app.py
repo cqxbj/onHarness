@@ -88,7 +88,6 @@ def App(host: DesktopHost):
         host.page.run_task(host.new_chat)
 
     page = ui.page
-    info = host.engine_info
     if page == "settings":
         content = SettingsView(
             palette,
@@ -97,9 +96,9 @@ def App(host: DesktopHost):
             desktop=desktop,
             configured=ui.configured,
             shell_backend=ui.shell_backend,
-            shell_mode_choices=tuple(info["shell_mode_choices"]),  # type: ignore[arg-type]
-            compact_percent_max=int(info["compact_percent_max"]),  # type: ignore[arg-type]
-            mcp_transport_choices=tuple(info["mcp_transport_choices"]),  # type: ignore[arg-type]
+            shell_mode_choices=host.engine.shell_mode_choices,
+            compact_percent_max=host.engine.compact_percent_max,
+            mcp_transport_choices=host.engine.mcp_transport_choices,
             on_appearance=host.save_appearance,
             on_chat_options=host.save_chat_options,
             on_save_context=host.save_context,
@@ -183,7 +182,7 @@ def App(host: DesktopHost):
                 agent_names=ui.agent_names,
                 agent_name=ui.agent_name,
                 effort=ui.effort,
-                effort_choices=tuple(info["effort_choices"]),  # type: ignore[arg-type]
+                effort_choices=host.engine.effort_choices,
                 web_search_enabled=ui.web_search_enabled,
                 seed_nonce=seed[0],
                 seed_text=seed[1],
@@ -201,7 +200,7 @@ def App(host: DesktopHost):
     root_controls: list[ft.Control] = [
         SidebarView(
             palette,
-            version=str(info["display_version"]),
+            version=host.engine.display_version,
             workspace_name=ui.workspace_name,
             workspace_path=ui.workspace_path,
             busy=ui.busy,

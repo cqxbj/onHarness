@@ -135,7 +135,6 @@ class DesktopHost:
             )
         self.desktop_config = desktop_config
         self.desktop_path = desktop_path
-        self.engine_info = self.engine.info()
         self.composer_input: ft.TextField | None = None
         self._persist = persist
         self._fallback_workspace = fallback_workspace
@@ -167,7 +166,7 @@ class DesktopHost:
             self.snapshot = self._snapshot()
 
     @property
-    def core_config(self) -> dict[str, object]:
+    def core_config(self) -> Mapping[str, object]:
         return self.engine.config
 
     @property
@@ -228,7 +227,7 @@ class DesktopHost:
             return
         try:
             self.engine.save_session(
-                entry.session,
+                entry.session.session_id,
                 extra={
                     "title": entry.title,
                     "last_active_at": float(entry.last_active_at),
@@ -295,13 +294,11 @@ class DesktopHost:
     def _snapshot(self) -> UiState:
         entry = self.active
         view = entry.session.snapshot()
-        workspace = view["workspace"]
-        assert isinstance(workspace, Path)
+        workspace = Path(str(view["workspace"]))
         tabs: list[SessionTab] = []
         for item in self._entries.values():
             item_view = item.session.snapshot()
-            item_workspace = item_view["workspace"]
-            assert isinstance(item_workspace, Path)
+            item_workspace = Path(str(item_view["workspace"]))
             tabs.append(
                 SessionTab(
                     id=item.session.session_id,
@@ -665,8 +662,7 @@ class DesktopHost:
             return
         if self._page != "chat":
             self.close_page()
-        workspace = self.active.session.snapshot()["workspace"]
-        assert isinstance(workspace, Path)
+        workspace = Path(str(self.active.session.snapshot()["workspace"]))
         await self._open_session(workspace)
 
     async def pick_workspace(self) -> None:
@@ -774,8 +770,7 @@ class DesktopHost:
         if entry is None:
             return
         await self._cancel_task(entry)
-        workspace = entry.session.snapshot()["workspace"]
-        assert isinstance(workspace, Path)
+        workspace = Path(str(entry.session.snapshot()["workspace"]))
         was_active = session_id == self._active_id
         # Keep one conversation alive: open its replacement before dropping the
         # last entry, so host state always has an active session.
@@ -1102,7 +1097,7 @@ class DesktopHost:
                 palette,
                 name,
                 args,
-                view["workspace"],  # type: ignore[arg-type]
+                Path(str(view["workspace"])),
                 str(view["shell_backend"]),
             ),
             actions=[

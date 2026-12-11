@@ -75,7 +75,7 @@ class SessionState:
 
 
 def new_session_state(
-    workspace: Path,
+    workspace: Path | str,
     *,
     agent: str = "",
     reasoning_effort: str = EFFORT_DEFAULT,

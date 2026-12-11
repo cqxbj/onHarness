@@ -162,7 +162,7 @@ class LLMClient:
         self._client = (
             AsyncOpenAI(
                 api_key=api_key,
-                base_url=base_url,
+                base_url=base_url or None,
                 default_headers=headers,
             )
             if api_key

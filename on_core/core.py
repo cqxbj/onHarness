@@ -16,11 +16,10 @@ Design rules for this boundary:
 
 from __future__ import annotations
 
-import weakref
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 from . import version as _version
 from ._internal import config as _config
@@ -29,18 +28,10 @@ from ._internal import factory as _factory
 from ._internal import mcp as _mcp
 from ._internal import store as _store
 from ._internal.callbacks import UIBridge as _UIBridge
-from ._internal.input import CommandInfo as _CommandInfo
 from ._internal.session import SessionRuntime as _SessionRuntime
 from ._internal.session import archive as _archive
 
 __all__ = ["Engine", "Session"]
-
-
-class _UnsetType:
-    """Sentinel distinguishing an omitted keyword argument from ``None``."""
-
-
-_UNSET = _UnsetType()
 
 
 class Engine:
@@ -53,7 +44,14 @@ class Engine:
     sessions before shutting down shared services).
     """
 
-    def __init__(self, root: Path | None = None) -> None:
+    # Static version label and option bounds supported by core.
+    display_version: Final[str] = _version.DISPLAY_VERSION
+    effort_choices: Final[tuple[str, ...]] = _config.EFFORT_CHOICES
+    shell_mode_choices: Final[tuple[str, ...]] = _config.SHELL_MODE_CHOICES
+    mcp_transport_choices: Final[tuple[str, ...]] = _mcp.MCP_TRANSPORT_CHOICES
+    compact_percent_max: Final[int] = _config.COMPACT_PERCENT_MAX
+
+    def __init__(self, root: Path | str | None = None) -> None:
         """Initialize the engine.
 
         Args:
@@ -76,7 +74,7 @@ class Engine:
         self._config = _config.load_core_config(self._config_path)
         self._store = _store.SessionStore(self._sessions_dir)
         self._mcp = _mcp.McpManager(self._mcp_path)
-        self._sessions: weakref.WeakSet[Session] = weakref.WeakSet()
+        self._sessions: dict[str, Session] = {}
         self._closed = False
 
     def _require_open(self) -> None:
@@ -84,7 +82,7 @@ class Engine:
             raise RuntimeError("Engine is closed")
 
     def _require_idle(self, action: str) -> None:
-        if any(session.busy for session in list(self._sessions)):
+        if any(session.busy for session in list(self._sessions.values())):
             raise RuntimeError(
                 f"Cannot {action} while a conversation is running"
             )
@@ -109,7 +107,7 @@ class Engine:
         if self._closed:
             return
         self._closed = True
-        for session in list(self._sessions):
+        for session in list(self._sessions.values()):
             try:
                 await session.close()
             except Exception:  # noqa: BLE001 - best-effort cleanup across sessions
@@ -124,30 +122,6 @@ class Engine:
     async def __aexit__(self, *_exc: object) -> None:
         await self.close()
 
-    def info(self) -> dict[str, object]:
-        """Return static runtime version and option bounds supported by core.
-
-        Returns:
-            ``dict`` with keys::
-
-                {
-                    "version": str,                        # Semantic version, e.g. "0.1.0"
-                    "display_version": str,                # UI label, e.g. "preview-v0.1.0"
-                    "effort_choices": tuple[str, ...],     # Allowed reasoning effort values
-                    "shell_mode_choices": tuple[str, ...], # Allowed shell_backend_mode values
-                    "mcp_transport_choices": tuple[str, ...],  # Allowed MCP transport values
-                    "compact_percent_max": int,            # Upper bound for compact_at_percent
-                }
-        """
-        return {
-            "version": _version.__version__,
-            "display_version": _version.DISPLAY_VERSION,
-            "effort_choices": _config.EFFORT_CHOICES,
-            "shell_mode_choices": _config.SHELL_MODE_CHOICES,
-            "mcp_transport_choices": _mcp.MCP_TRANSPORT_CHOICES,
-            "compact_percent_max": _config.COMPACT_PERCENT_MAX,
-        }
-
     # -- config & paths --------------------------------------------------
 
     @property
@@ -159,14 +133,14 @@ class Engine:
 
                 {
                     "model": str,                # Model identifier ("" if unset)
-                    "base_url": str | None,      # Custom base URL, or None for OpenAI default
+                    "base_url": str,             # Custom base URL ("" for OpenAI default)
                     "api_key": str,              # Provider API key ("" if unset)
                     "context_window": int,       # Context token budget
                     "compact_at_percent": int,   # Compaction threshold (1..compact_percent_max)
-                    "shell_backend_mode": str,   # One of engine.info()["shell_mode_choices"]
+                    "shell_backend_mode": str,   # One of Engine.shell_mode_choices
                 }
         """
-        return _serialize_config(self._config)
+        return asdict(self._config)
 
     @property
     def config_dir(self) -> Path:
@@ -186,19 +160,19 @@ class Engine:
     def update_config(
         self,
         *,
-        model: str | _UnsetType = _UNSET,
-        base_url: str | None | _UnsetType = _UNSET,
-        api_key: str | _UnsetType = _UNSET,
-        context_window: int | _UnsetType = _UNSET,
-        compact_at_percent: int | _UnsetType = _UNSET,
-        shell_backend_mode: str | _UnsetType = _UNSET,
+        model: str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        context_window: int | None = None,
+        compact_at_percent: int | None = None,
+        shell_backend_mode: str | None = None,
     ) -> dict[str, object]:
         """Update selected configuration fields, persist to disk, and sync live sessions.
 
         Refuses updates while any owned session is actively running a turn.
-        Only passed keyword arguments are modified; omitted arguments stay
-        unchanged. Passing ``base_url=None`` or ``base_url=""`` clears the
-        custom base URL. Raises ``ValueError`` for invalid values and
+        Only passed keyword arguments are modified; omitted arguments (or
+        ``None``) stay unchanged. Passing ``base_url=""`` clears the custom
+        base URL. Raises ``ValueError`` for invalid values and
         ``RuntimeError`` if the engine is closed or a conversation is busy.
 
         Returns:
@@ -207,18 +181,17 @@ class Engine:
         self._require_open()
         self._require_idle("update configuration")
         updates: dict[str, object] = {}
-        if not isinstance(model, _UnsetType):
+        if model is not None:
             updates["model"] = model.strip()
-        if not isinstance(base_url, _UnsetType):
-            cleaned = base_url.strip() if isinstance(base_url, str) else ""
-            updates["base_url"] = cleaned or None
-        if not isinstance(api_key, _UnsetType):
+        if base_url is not None:
+            updates["base_url"] = base_url.strip()
+        if api_key is not None:
             updates["api_key"] = api_key.strip()
-        if not isinstance(context_window, _UnsetType):
+        if context_window is not None:
             if isinstance(context_window, bool) or context_window <= 0:
                 raise ValueError("context_window must be a positive integer")
             updates["context_window"] = int(context_window)
-        if not isinstance(compact_at_percent, _UnsetType):
+        if compact_at_percent is not None:
             if (
                 isinstance(compact_at_percent, bool)
                 or not (1 <= compact_at_percent <= _config.COMPACT_PERCENT_MAX)
@@ -227,27 +200,30 @@ class Engine:
                     f"compact_at_percent must be between 1 and {_config.COMPACT_PERCENT_MAX}"
                 )
             updates["compact_at_percent"] = int(compact_at_percent)
-        if not isinstance(shell_backend_mode, _UnsetType):
+        if shell_backend_mode is not None:
             updates["shell_backend_mode"] = shell_backend_mode
 
         updated = replace(self._config, **updates)  # type: ignore[arg-type]
         _config.save_core_config(self._config_path, updated)
         self._config = updated
-        for session in list(self._sessions):
-            if session._state != "closed":
-                session._runtime.apply_config(updated)
-        return _serialize_config(updated)
+        for session in list(self._sessions.values()):
+            session._runtime.apply_config(updated)
+        return asdict(updated)
 
     # -- sessions & persistence ------------------------------------------
 
     def _wrap(self, runtime: _SessionRuntime) -> Session:
-        session = Session(runtime)
-        self._sessions.add(session)
+        def _detach(closed: Session) -> None:
+            if self._sessions.get(closed.session_id) is closed:
+                self._sessions.pop(closed.session_id, None)
+
+        session = Session(runtime, on_close=_detach)
+        self._sessions[session.session_id] = session
         return session
 
     def create_session(
         self,
-        workspace: Path,
+        workspace: Path | str,
         *,
         reasoning_effort: str = _config.EFFORT_DEFAULT,
         web_search_enabled: bool = _config.WEB_SEARCH_DEFAULT_ENABLED,
@@ -256,7 +232,7 @@ class Engine:
 
         Args:
             workspace: Working directory for file and shell tools.
-            reasoning_effort: Initial effort level (one of ``info()["effort_choices"]``).
+            reasoning_effort: Initial effort level (one of ``Engine.effort_choices``).
             web_search_enabled: Initial opt-in state for web tools.
 
         Returns:
@@ -280,7 +256,7 @@ class Engine:
 
     def restore_sessions(
         self,
-        fallback_workspace: Path | None = None,
+        fallback_workspace: Path | str | None = None,
     ) -> tuple[list[tuple[Session, dict[str, object]]], list[str]]:
         """Load and restore all persisted sessions from disk in creation order.
 
@@ -302,13 +278,13 @@ class Engine:
             - ``warnings``: ``list[str]`` of non-fatal restore notices.
         """
         self._require_open()
+        fallback = (
+            Path(fallback_workspace).expanduser()
+            if fallback_workspace is not None
+            else None
+        )
         warnings: list[str] = []
         order = self._store.read_index(warnings)
-        live_by_id = {
-            s.session_id: s
-            for s in list(self._sessions)
-            if s._state != "closed"
-        }
         sessions: list[tuple[Session, dict[str, object]]] = []
 
         for session_id in order:
@@ -317,17 +293,17 @@ class Engine:
                 continue
             workspace, archive, extra = loaded
 
-            existing = live_by_id.get(session_id)
+            existing = self._sessions.get(session_id)
             if existing is not None:
                 sessions.append((existing, extra))
                 continue
 
-            if not workspace.is_dir() and fallback_workspace is not None:
+            if not workspace.is_dir() and fallback is not None:
                 warnings.append(
                     f"Workspace for saved session {session_id} is "
-                    f"missing ({workspace}); using {fallback_workspace}."
+                    f"missing ({workspace}); using {fallback}."
                 )
-                workspace = fallback_workspace
+                workspace = fallback
 
             try:
                 state = _archive.decode_archive(archive)
@@ -346,17 +322,16 @@ class Engine:
                     f"{type(exc).__name__}: {exc}"
                 )
                 continue
-            live_by_id[session_id] = session
             sessions.append((session, extra))
 
         return sessions, warnings
 
     def save_session(
         self,
-        session: Session,
+        session_id: str,
         extra: Mapping[str, object] | None = None,
     ) -> None:
-        """Atomically persist one idle primary session and keep creation order in sync.
+        """Atomically persist one tracked idle primary session and keep creation order in sync.
 
         Writes the session record **first** and updates ``index.json``
         **second** so a crash between writes never leaves the index pointing at
@@ -364,12 +339,22 @@ class Engine:
         the saved creation order; already-indexed sessions keep their position.
 
         Args:
-            session: Idle primary session to save.
+            session_id: Identifier of a live primary :class:`Session` owned by
+                this ``Engine``.
             extra: Optional JSON-serializable dict owned by the frontend (for
                 example transcript, title, timestamps) returned verbatim by
                 :meth:`restore_sessions`.
+
+        Raises:
+            ValueError: If ``session_id`` does not belong to an active session
+                owned by this ``Engine`` (including closed sessions).
+            RuntimeError: If the engine is closed or the session is currently
+                busy.
         """
         self._require_open()
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise ValueError(f"Unknown session: {session_id!r}")
         self._store.write_record(
             session.session_id,
             session._runtime.snapshot().workspace,
@@ -391,10 +376,8 @@ class Engine:
         self._require_open()
         if not _archive.is_valid_session_id(session_id):
             raise _store.SessionStoreError(f"invalid session id: {session_id!r}")
-        if any(
-            session.session_id == session_id and session.busy
-            for session in list(self._sessions)
-        ):
+        live = self._sessions.get(session_id)
+        if live is not None and live.busy:
             raise RuntimeError("Cannot delete a session while a turn is running")
         order = self._store.read_index([])
         if session_id in order:
@@ -413,7 +396,7 @@ class Engine:
 
                 {
                     "name": str,                        # Unique server name
-                    "transport": str,                   # One of info()["mcp_transport_choices"]
+                    "transport": str,                   # One of Engine.mcp_transport_choices
                     "enabled": bool,                    # Auto-connect when True
                     "auto_approve": bool,               # Skip confirmation on mcp_call
                     "timeout_s": float,                 # Per-call timeout in seconds
@@ -438,24 +421,14 @@ class Engine:
                 if st is not None
                 else ("disabled" if not cfg.enabled else "connecting")
             )
-            result.append(
-                {
-                    "name": cfg.name,
-                    "transport": cfg.transport,
-                    "enabled": cfg.enabled,
-                    "auto_approve": cfg.auto_approve,
-                    "timeout_s": cfg.timeout_s,
-                    "command": cfg.command,
-                    "args": cfg.args,
-                    "env": cfg.env,
-                    "cwd": cfg.cwd,
-                    "url": cfg.url,
-                    "headers": cfg.headers,
-                    "state": state,
-                    "tools": tuple(t.tool_name for t in st.tools) if st is not None else (),
-                    "error": st.error if st is not None else "",
-                }
+            item = asdict(cfg)
+            item.pop("connect_timeout_s", None)
+            item["state"] = state
+            item["tools"] = (
+                tuple(t.tool_name for t in st.tools) if st is not None else ()
             )
+            item["error"] = st.error if st is not None else ""
+            result.append(item)
         return tuple(result)
 
     async def save_mcp_server(
@@ -547,9 +520,15 @@ class Session:
     (or let :meth:`Engine.close` shut down every remaining session).
     """
 
-    def __init__(self, runtime: _SessionRuntime) -> None:
+    def __init__(
+        self,
+        runtime: _SessionRuntime,
+        *,
+        on_close: Callable[[Session], None] | None = None,
+    ) -> None:
         self._runtime = runtime
         self._state: Literal["created", "open", "closed"] = "created"
+        self._on_close = on_close
 
     @property
     def session_id(self) -> str:
@@ -632,6 +611,10 @@ class Session:
         if self._state == "closed":
             return
         self._state = "closed"
+        on_close = self._on_close
+        self._on_close = None
+        if on_close is not None:
+            on_close(self)
         await self._runtime.close()
 
     # -- turns -----------------------------------------------------------
@@ -677,7 +660,7 @@ class Session:
         self._runtime.switch_agent(name)
 
     def set_reasoning_effort(self, effort: str) -> None:
-        """Set reasoning effort while idle (one of ``engine.info()["effort_choices"]``)."""
+        """Set reasoning effort while idle (one of ``Engine.effort_choices``)."""
         self._require_mutable()
         self._runtime.set_reasoning_effort(effort)
 
@@ -698,22 +681,16 @@ class Session:
                     "agent_names": tuple[str, ...],   # Available profiles, e.g. ("build", "plan")
                     "agent_name": str,                # Active profile name
                     "model_name": str,                # Active model identifier
-                    "reasoning_effort": str,          # One of engine.info()["effort_choices"]
-                    "workspace": Path,                # Resolved workspace directory
+                    "reasoning_effort": str,          # One of Engine.effort_choices
+                    "workspace": str,                 # Resolved workspace directory
                     "shell_backend": str,             # Active shell backend label
                     "web_search_enabled": bool,       # Whether web tools are enabled
                 }
         """
-        snap = self._runtime.snapshot()
-        return {
-            "agent_names": snap.agent_names,
-            "agent_name": snap.agent_name,
-            "model_name": snap.model_name,
-            "reasoning_effort": snap.reasoning_effort,
-            "workspace": snap.workspace,
-            "shell_backend": snap.shell_backend,
-            "web_search_enabled": snap.web_search_enabled,
-        }
+        data = asdict(self._runtime.snapshot())
+        data.pop("approval", None)
+        data["workspace"] = str(data["workspace"])
+        return data
 
     def context_usage(self) -> dict[str, object]:
         """Return token usage and prompt-cache statistics for this session.
@@ -732,7 +709,7 @@ class Session:
                     "estimated": bool,                # True before provider usage is observed
                 }
         """
-        return dict(self._runtime.context_usage())
+        return asdict(self._runtime.context_usage())
 
     def commands(self) -> tuple[dict[str, object], ...]:
         """Return the slash-command tree for composer autocomplete.
@@ -748,7 +725,7 @@ class Session:
                     "children": tuple[dict, ...],      # Nested child nodes (same shape)
                 }
         """
-        return tuple(_serialize_command(info) for info in self._runtime.commands())
+        return tuple(asdict(info) for info in self._runtime.commands())
 
     def suggest_files(self, partial: str) -> tuple[str, ...]:
         """Return workspace-relative file paths matching ``partial`` for ``@`` mentions."""
@@ -766,32 +743,4 @@ class Session:
                     "scope": str,        # "user" or "project"
                 }
         """
-        return tuple(
-            {
-                "name": skill.name,
-                "description": skill.description,
-                "scope": skill.scope,
-            }
-            for skill in self._runtime.skills()
-        )
-
-
-def _serialize_config(cfg: _config.CoreConfig) -> dict[str, object]:
-    return {
-        "model": cfg.model,
-        "base_url": cfg.base_url,
-        "api_key": cfg.api_key,
-        "context_window": cfg.context_window,
-        "compact_at_percent": cfg.compact_at_percent,
-        "shell_backend_mode": cfg.shell_backend_mode,
-    }
-
-
-def _serialize_command(info: _CommandInfo) -> dict[str, object]:
-    return {
-        "name": info.name,
-        "path": info.path,
-        "summary": info.summary,
-        "executable": info.executable,
-        "children": tuple(_serialize_command(child) for child in info.children),
-    }
+        return tuple(asdict(skill) for skill in self._runtime.skills())

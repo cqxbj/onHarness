@@ -143,7 +143,7 @@ def title_from_text(text: str) -> str:
     return text.replace("\n", " ")[:TITLE_MAX_CHARS]
 
 
-def format_workspace(workspace: Path) -> str:
+def format_workspace(workspace: Path | str) -> str:
     """Workspace path with the home directory shortened to ``~``."""
     try:
         return str(workspace).replace(str(Path.home()), "~")

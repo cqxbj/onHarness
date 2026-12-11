@@ -64,7 +64,7 @@ class CoreConfig:
     """Runtime config values shared by the app config loader and SessionRuntime."""
 
     api_key: str = ""
-    base_url: str | None = None
+    base_url: str = ""
     model: str = ""
     context_window: int = WINDOW_DEFAULT
     compact_at_percent: int = COMPACT_PERCENT_MAX
@@ -88,7 +88,7 @@ class CoreConfig:
             values["api_key"] = api_key.strip()
 
         base_url = data.get("base_url")
-        if isinstance(base_url, str) and base_url.strip():
+        if isinstance(base_url, str):
             values["base_url"] = base_url.strip()
 
         model = data.get("model")
@@ -124,7 +124,7 @@ class CoreConfig:
         """Serialize the core fields for ``config.json``."""
         return {
             "api_key": self.api_key,
-            "base_url": self.base_url or "",
+            "base_url": self.base_url,
             "model": self.model,
             "context_window": self.context_window,
             "compact_at_percent": self.compact_at_percent,

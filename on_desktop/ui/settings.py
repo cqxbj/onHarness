@@ -417,7 +417,7 @@ def SettingsView(
                             color=palette.accent,
                         ),
                         ft.Text(
-                            config_dir or "~/.config/on-harness",
+                            config_dir or "~/.on-harness",
                             size=11,
                             color=palette.text_secondary,
                             font_family="monospace",

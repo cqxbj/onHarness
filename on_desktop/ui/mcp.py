@@ -449,7 +449,7 @@ def McpPanel(
                 [
                     ft.Icon(ft.Icons.DESCRIPTION_OUTLINED, size=13, color=palette.text_tertiary),
                     ft.Text(
-                        config_path or "~/.config/on-harness/mcp.json",
+                        config_path or "~/.on-harness/mcp.json",
                         size=11,
                         color=palette.text_tertiary,
                         font_family="monospace",

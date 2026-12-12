@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
-APP_DIR = "on-harness"
+APP_DIR = ".on-harness"  # user-level directory on every platform
 CONFIG_NAME = "config.json"
 PERMISSIONS_NAME = "permissions.json"
 
@@ -222,13 +222,15 @@ def _is_windows() -> bool:
 
 
 def user_dir() -> Path:
-    """Return the user-level application directory."""
+    """Return the user-level application directory.
+
+    macOS/Linux use ``~/.on-harness``; Windows uses ``%APPDATA%\\.on-harness``.
+    """
     if _is_windows():
         appdata = os.environ.get("APPDATA")
         base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
     else:
-        xdg = os.environ.get("XDG_CONFIG_HOME")
-        base = Path(xdg) if xdg else Path.home() / ".config"
+        base = Path.home()
     return base / APP_DIR
 
 

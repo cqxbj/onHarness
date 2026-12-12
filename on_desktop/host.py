@@ -712,10 +712,6 @@ class DesktopHost:
         entry: _SessionEntry | None = None
         try:
             session = self.engine.create_session(workspace)
-            if self._entries:
-                session.set_reasoning_effort(
-                    str(self.active.session.snapshot()["reasoning_effort"])
-                )
             entry = self._register_entry(session)
             self._active_id = session.session_id
             await self._start_session(entry)

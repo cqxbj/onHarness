@@ -143,7 +143,7 @@ def SkillsPanel(
                                 color=palette.text_tertiary,
                             ),
                             ft.Text(
-                                user_skills_path or "~/.config/on-harness/skills",
+                                user_skills_path or "~/.on-harness/skills",
                                 size=11,
                                 color=palette.text_secondary,
                                 font_family="monospace",

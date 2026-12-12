@@ -29,6 +29,8 @@ path = "on_core/version.py"
 packages = ["on_core", "on_desktop"]
 
 [tool.flet.app]
-# Keep non-runtime trees out of the desktop bundle: other frontends, local
-# tests, and documentation/demo/bug-report trees.
+# Keep visible non-runtime trees out of the desktop bundle: other frontends,
+# local tests, and documentation/demo/bug-report trees. Hidden top-level
+# entries (`.on-harness`, `.venv`, `.git`, ...) and `__pycache__`/venvs at any
+# depth are already excluded by Flet's default excludes.
 exclude = ["on_tui", "tests", "demo", "docs", "plan", "bugs"]

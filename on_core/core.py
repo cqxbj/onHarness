@@ -53,7 +53,11 @@ class Engine:
     compact_percent_max: Final[int] = _config.COMPACT_PERCENT_MAX
 
     def __init__(self) -> None:
-        """Initialize the engine using the platform user config directory."""
+        """Initialize the engine using the active application data directory.
+
+        Source checkouts use ``<repo>/.on-harness``; packaged builds use the
+        platform user directory.
+        """
         self._config = _config.load_core_config(_config.user_config_path())
         self._store = _store.SessionStore(_config.user_sessions_dir())
         self._mcp = _mcp.McpManager(_config.user_mcp_path())
@@ -133,7 +137,11 @@ class Engine:
 
     @property
     def config_dir(self) -> Path:
-        """Directory holding ``config.json`` and sibling frontend configs."""
+        """Directory holding ``config.json`` and sibling frontend configs.
+
+        ``<repo>/.on-harness`` during development, the platform user directory
+        in packaged builds.
+        """
         return _config.user_dir()
 
     @property

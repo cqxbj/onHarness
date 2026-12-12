@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -221,11 +222,31 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def user_dir() -> Path:
-    """Return the user-level application directory.
+def _is_packaged() -> bool:
+    """Whether this process runs from a packaged build, not a source checkout.
 
-    macOS/Linux use ``~/.on-harness``; Windows uses ``%APPDATA%\\.on-harness``.
+    ``flet build`` embeds CPython through the Flet runtime, which marks the
+    process with ``FLET_PLATFORM``; PyInstaller-based builds (``flet pack``)
+    set ``sys.frozen`` and ``sys._MEIPASS``.
     """
+    return (
+        bool(getattr(sys, "frozen", False))
+        or hasattr(sys, "_MEIPASS")
+        or "FLET_PLATFORM" in os.environ
+    )
+
+
+def user_dir() -> Path:
+    """Return the active application data directory.
+
+    Anything that is not a packaged build is a development run
+    (``python -m on_desktop``, ``python main.py``, tests, scripts) and keeps
+    its files in ``<repo>/.on-harness``. Packaged builds use the platform
+    user directory: ``~/.on-harness`` on macOS/Linux,
+    ``%APPDATA%\\.on-harness`` on Windows.
+    """
+    if not _is_packaged():
+        return Path(__file__).resolve().parents[2] / APP_DIR
     if _is_windows():
         appdata = os.environ.get("APPDATA")
         base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"

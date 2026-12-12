@@ -91,7 +91,9 @@ python -m on_desktop
 On first launch, open **Settings → Connection** and set a model, API key, and
 optional OpenAI-compatible `base_url`.
 
-User files are stored under `~/.on-harness/` (macOS/Linux) or
+When running from the checkout, all user files live in the project-local
+`.on-harness/` directory (git-ignored), so development never touches installed
+app data. Packaged builds use `~/.on-harness/` (macOS/Linux) or
 `%APPDATA%\.on-harness\` (Windows):
 
 - `config.json` — model, API key, context limits, and shell sandbox mode (`config.example.json`)

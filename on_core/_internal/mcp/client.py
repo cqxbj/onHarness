@@ -7,7 +7,7 @@ import json
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import IO
 
@@ -335,6 +335,27 @@ class McpManager:
     def configs(self) -> tuple[McpServerConfig, ...]:
         """Current validated server configs (for Settings UI editing)."""
         return self._configs
+
+    def server_views(self) -> tuple[dict[str, object], ...]:
+        """Configured servers merged with live runtime status as plain dicts."""
+        status_by_name = {st.name: st for st in self.statuses()}
+        result: list[dict[str, object]] = []
+        for cfg in self._configs:
+            st = status_by_name.get(cfg.name)
+            state: McpServerState = (
+                st.state
+                if st is not None
+                else ("disabled" if not cfg.enabled else "connecting")
+            )
+            item = asdict(cfg)
+            item.pop("connect_timeout_s", None)
+            item["state"] = state
+            item["tools"] = (
+                tuple(t.tool_name for t in st.tools) if st is not None else ()
+            )
+            item["error"] = st.error if st is not None else ""
+            result.append(item)
+        return tuple(result)
 
     def statuses(self) -> tuple[McpServerStatus, ...]:
         """Point-in-time status snapshot for every configured server."""

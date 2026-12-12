@@ -1,4 +1,4 @@
-"""Agent profile: approval modes, tool risk, profile data, and roster factories.
+"""Agent profile: approval modes, tool capabilities, profile data, and roster factories.
 
 This module is a dependency-free leaf: it imports nothing from prompts or
 config. Callers inject the prompt text and step limit into the factories.
@@ -15,10 +15,15 @@ class ApprovalMode(str, Enum):
     PLAN = "plan"
 
 
-class ToolRisk(str, Enum):
-    LOW = "low"        # read-only tools
-    MEDIUM = "medium"  # workspace edits
-    HIGH = "high"      # shell execution or unclassified tools
+class ToolCapability(str, Enum):
+    READ_FS = "read_fs"
+    WRITE_FS = "write_fs"
+    EXEC_SHELL = "exec_shell"
+    SKILL = "skill"
+    DELEGATE = "delegate"
+    WEB = "web"
+    MCP_READ = "mcp_read"
+    MCP_CALL = "mcp_call"
 
 
 class ToolPermission(str, Enum):

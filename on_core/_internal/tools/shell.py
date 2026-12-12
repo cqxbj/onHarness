@@ -5,8 +5,8 @@ The process itself is owned by the injected executor (see ..shell.executor).
 
 from __future__ import annotations
 
-from ..agent import ToolPermission, ToolRisk
-from ._base import PathRule, Tool, absolute_path
+from ..agent import ToolCapability
+from ._base import Tool, absolute_path
 from ._shell.executor import LocalShellExecutor, ShellExecutor
 
 SHELL_TIMEOUT_MS = 120_000
@@ -105,6 +105,7 @@ SHELL_TOOL = Tool(
         "properties": {
             "command": {
                 "type": "string",
+                "minLength": 1,
                 "description": (
                     "Command to execute. Use absolute paths for files you "
                     "create, modify, or delete."
@@ -127,7 +128,7 @@ SHELL_TOOL = Tool(
         "required": ["command", "workdir"],
     },
     func=run_shell,
-    risk=ToolRisk.HIGH,
-    path_rule=PathRule(("workdir",), outside_action=ToolPermission.CONFIRM),
+    capability=ToolCapability.EXEC_SHELL,
+    path_args=("workdir",),
     inject=("shell_executor",),
 )

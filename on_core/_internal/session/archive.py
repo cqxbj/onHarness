@@ -28,12 +28,12 @@ from ..context import (
 __all__ = [
     "ARCHIVE_VERSION",
     "ArchiveUsage",
+    "SessionArchive",
     "SessionArchiveError",
-    "SessionState",
     "decode_archive",
     "encode_archive",
     "is_valid_session_id",
-    "new_session_state",
+    "new_session_archive",
 ]
 
 ARCHIVE_VERSION = 1
@@ -62,8 +62,8 @@ class ArchiveUsage(TypedDict, total=False):
 
 
 @dataclass(frozen=True, slots=True)
-class SessionState:
-    """The complete assembly and persistence state of one session."""
+class SessionArchive:
+    """Immutable assembly and persistence snapshot of one session."""
 
     session_id: str
     workspace: Path
@@ -74,15 +74,15 @@ class SessionState:
     usage: ArchiveUsage = field(default_factory=lambda: ArchiveUsage())
 
 
-def new_session_state(
+def new_session_archive(
     workspace: Path | str,
     *,
     agent: str = "",
     reasoning_effort: str = EFFORT_DEFAULT,
     web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED,
     session_id: str | None = None,
-) -> SessionState:
-    """Build the initial state for a session that has no history yet."""
+) -> SessionArchive:
+    """Build an empty archive snapshot for a brand-new session."""
     if workspace is None:
         raise TypeError("workspace is required")
     if reasoning_effort not in EFFORT_CHOICES:
@@ -90,7 +90,7 @@ def new_session_state(
         raise ValueError(
             f"unknown reasoning effort '{reasoning_effort}'; expected: {choices}"
         )
-    return SessionState(
+    return SessionArchive(
         session_id=session_id or uuid4().hex,
         workspace=Path(workspace).expanduser(),
         agent=agent,
@@ -99,22 +99,22 @@ def new_session_state(
     )
 
 
-def encode_archive(state: SessionState) -> dict[str, object]:
+def encode_archive(archive: SessionArchive) -> dict[str, object]:
     """Return a deep-copied JSON archive for one session."""
     return {
         "archive_version": ARCHIVE_VERSION,
-        "session_id": state.session_id,
-        "workspace": str(state.workspace),
-        "agent": state.agent,
-        "reasoning_effort": state.reasoning_effort,
-        "web_search_enabled": state.web_search_enabled,
-        "messages": copy.deepcopy(list(state.messages)),
-        "usage": dict(state.usage),
+        "session_id": archive.session_id,
+        "workspace": str(archive.workspace),
+        "agent": archive.agent,
+        "reasoning_effort": archive.reasoning_effort,
+        "web_search_enabled": archive.web_search_enabled,
+        "messages": copy.deepcopy(list(archive.messages)),
+        "usage": dict(archive.usage),
     }
 
 
-def decode_archive(raw: Mapping[str, object]) -> SessionState:
-    """Validate and rebuild a ``SessionState`` from a raw archive mapping."""
+def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
+    """Validate and rebuild a ``SessionArchive`` from a raw archive mapping."""
     if not isinstance(raw, Mapping):
         raise SessionArchiveError("archive must be a JSON object")
     version = raw.get("archive_version")
@@ -151,7 +151,7 @@ def decode_archive(raw: Mapping[str, object]) -> SessionState:
         raise SessionArchiveError("messages[0] must be the system prompt")
     _validate_message_sequence(messages)
 
-    return SessionState(
+    return SessionArchive(
         session_id=session_id,
         workspace=Path(workspace).expanduser(),
         agent=agent,

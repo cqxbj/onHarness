@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..agent import ToolRisk
+from ..agent import ToolCapability
 from ..config import READ_DEFAULT_LIMIT
 from ..skills.loader import load_skill
 from ._base import Tool
@@ -68,6 +68,6 @@ SKILL_TOOL = Tool(
         "required": ["name"],
     },
     func=load_skill,
-    risk=ToolRisk.LOW,
+    capability=ToolCapability.SKILL,
     inject=("workspace", "user_skills_dir"),
 )

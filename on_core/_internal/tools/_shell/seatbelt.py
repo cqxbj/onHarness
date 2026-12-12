@@ -39,7 +39,7 @@ import tempfile
 from pathlib import Path
 from typing import Sequence
 
-from ... import config as core_config
+from ...policy.rules import sandbox_denied_paths
 from .environment import shell_environment
 from .executor import ShellResult, _shell_argv, _wait_for_process
 
@@ -56,21 +56,10 @@ _MACOS_TMP = Path("/private/tmp")
 def default_sensitive_paths() -> tuple[Path, ...]:
     """Credential locations the sandbox refuses to read or write.
 
-    Only ``config.json`` itself is denied, not the whole config directory:
-    user-level skills live under ``<config dir>/skills`` and their bundled
-    scripts must stay readable so ``shell`` can run them. These are only
-    defaults; callers (or tests) can pass a different list, and every path is
-    resolved before it reaches the profile.
+    Derived from the unified policy ruleset in ``policy/rules.py`` so file
+    tools and the OS sandbox share one source of truth.
     """
-    home = Path.home()
-    return (
-        home / ".ssh",
-        home / ".aws",
-        home / ".gnupg",
-        home / ".netrc",
-        home / ".git-credentials",
-        Path(core_config.user_config_path()),
-    )
+    return sandbox_denied_paths()
 
 
 # ===========================================================================

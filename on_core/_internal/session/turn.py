@@ -23,7 +23,6 @@ from ..context import (
     summarize_context,
 )
 from ..llm import LLMClient
-from ..policy.context import ToolCallContext
 from ..policy.hook import (
     HookDispatcher,
     PostToolUseEvent,
@@ -32,7 +31,7 @@ from ..policy.hook import (
     StopEvent,
 )
 from ..prompts import COMPACTION_PROMPT
-from ..tools import ToolSchedule
+from ..tools import ToolManager, ToolSchedule
 
 
 def _tool_call_name(call: ToolCall) -> str:
@@ -50,7 +49,7 @@ async def run_turn(
     *,
     context: Context,
     llm_client: LLMClient,
-    tool_context: ToolCallContext,
+    tool_manager: ToolManager,
     hooks: HookDispatcher,
     ui_bridge: UIBridge,
     agent: AgentProfile,
@@ -102,17 +101,12 @@ async def run_turn(
                 # pre_tool_use hooks run tool existence, deny list, plan mode,
                 # and confirmation; the first truthy reason blocks.
                 reason = await hooks.emit(
-                    PreToolUseEvent(
-                        name,
-                        tool_args,
-                        tool_call_id,
-                        tool_context,
-                    ),
+                    PreToolUseEvent(name, tool_args, tool_call_id),
                 )
                 if reason:
                     result = str(reason)
                 else:
-                    result = await tool_context.tool_manager.execute(name, tool_args)
+                    result = await tool_manager.execute(name, tool_args)
                     executed = True
                 await hooks.emit(
                     PostToolUseEvent(
@@ -179,7 +173,7 @@ async def run_turn(
             # One pass: serial tools run now, PARALLEL calls batch in place,
             # deferred (subagent) calls are collected for the end.
             for call in tool_calls:
-                tool = tool_context.tool_manager.get(_tool_call_name(call))
+                tool = tool_manager.get(_tool_call_name(call))
                 if (
                     tool is not None
                     and tool.schedule is ToolSchedule.DEFERRED_BATCH
@@ -264,7 +258,7 @@ async def run_turn(
                 model,
                 reasoning_effort,
                 context.messages,
-                tool_context.tool_manager.schemas(),
+                tool_manager.schemas(),
                 on_content=ui_bridge.on_content,
                 on_thinking=ui_bridge.on_thinking,
             )

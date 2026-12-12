@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Mapping
 from typing import Protocol
 
-from ..agent import ToolRisk
+from ..agent import ToolCapability
 from ._base import Tool, ToolSchedule
 
 # Owned by the tool layer; other modules import this instead of defining a copy.
@@ -108,7 +108,7 @@ def make_subagent_tool(
             "required": ["description", "prompt"],
         },
         func=run_subagent,
-        risk=ToolRisk.LOW,
+        capability=ToolCapability.DELEGATE,
         inject=("subagent_runner",),
         schedule=ToolSchedule.DEFERRED_BATCH,
     )

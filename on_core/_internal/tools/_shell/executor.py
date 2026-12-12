@@ -35,6 +35,7 @@ import shutil
 import signal
 import sys
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -453,7 +454,12 @@ def _seatbelt_available() -> bool:
     return path.is_file() and os.access(path, os.X_OK)
 
 
-def make_shell_backend(workspace: Path, mode: str) -> ShellBackend:
+def make_shell_backend(
+    workspace: Path,
+    mode: str,
+    *,
+    sensitive_paths: Sequence[Path] | None = None,
+) -> ShellBackend:
     """Select the executor and model-facing status for one session.
 
     Selection order:
@@ -493,7 +499,9 @@ def make_shell_backend(workspace: Path, mode: str) -> ShellBackend:
 
         return ShellBackend(
             name="seatbelt",
-            executor=SeatbeltShellExecutor(workspace),
+            executor=SeatbeltShellExecutor(
+                workspace, sensitive_paths=sensitive_paths
+            ),
             sandboxed=True,
             status=(
                 "seatbelt (writes: workspace, temp; sensitive reads/writes denied)"

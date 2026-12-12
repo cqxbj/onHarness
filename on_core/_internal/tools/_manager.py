@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..agent import ToolRisk
+from ..policy.rules import PLAN_ALLOWED_CAPABILITIES
 from ._base import MAX_OUTPUT_CHARS, Tool
 from ._shell.environment import shell_environment
 from ._shell.executor import ShellBackend, make_shell_backend
@@ -114,6 +114,7 @@ class ToolManager:
         shell_backend_mode: str | None = None,
         shell_backend: ShellBackend | None = None,
         mcp_manager: McpManager | None = None,
+        sensitive_paths: tuple[Path, ...] | None = None,
     ):
         self.workspace = workspace.resolve()
         # Bound to the owning session; it reads live config/effort when called.
@@ -121,6 +122,7 @@ class ToolManager:
         # Supplied by the owning session; the tool layer never reads config.
         self._user_skills_dir = user_skills_dir
         self._mcp_manager = mcp_manager
+        self._sensitive_paths = sensitive_paths
         # The session passes the configured mode; backend selection and the
         # platform sandbox stay inside this package, so nothing above the tool
         # layer imports the shell machinery. An explicit backend overrides the
@@ -129,7 +131,9 @@ class ToolManager:
             self._shell_backend: ShellBackend | None = shell_backend
         elif shell_backend_mode is not None:
             self._shell_backend = make_shell_backend(
-                self.workspace, shell_backend_mode
+                self.workspace,
+                shell_backend_mode,
+                sensitive_paths=sensitive_paths,
             )
         else:
             self._shell_backend = None
@@ -171,7 +175,9 @@ class ToolManager:
         platform probing stay in ``_shell.executor`` so no code above the tool
         layer needs to know about backends.
         """
-        self._shell_backend = make_shell_backend(self.workspace, mode)
+        self._shell_backend = make_shell_backend(
+            self.workspace, mode, sensitive_paths=self._sensitive_paths
+        )
 
     async def warm_shell_environment(self) -> None:
         """Read the login-shell environment once, before the first command.
@@ -195,9 +201,9 @@ class ToolManager:
     def schemas(self) -> list[dict[str, object]]:
         """Return the tools parameter for the LLM.
 
-        Read-only tools (risk LOW) get a "Read-only." description prefix so
-        the model can tell which tools plan mode allows from the schemas
-        alone; risk stays the single source of truth.
+        Plan-allowed read-only tools get a "Read-only." description prefix so
+        the model can tell which tools plan mode allows from the schemas alone;
+        ``PLAN_ALLOWED_CAPABILITIES`` stays the single source of truth.
         """
         return [
             {
@@ -206,7 +212,7 @@ class ToolManager:
                     "name": tool.name,
                     "description": (
                         f"Read-only. {tool.description}"
-                        if tool.risk is ToolRisk.LOW
+                        if tool.capability in PLAN_ALLOWED_CAPABILITIES
                         else tool.description
                     ),
                     "parameters": tool.parameters,

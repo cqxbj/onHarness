@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..agent import ToolRisk
+from ..agent import ToolCapability
 from ._base import Tool, ToolSchedule
 from ._web.search import MAX_RESULTS, search
 
@@ -56,6 +56,6 @@ WEB_SEARCH_TOOL = Tool(
         "required": ["query"],
     },
     func=search_web,
-    risk=ToolRisk.LOW,
+    capability=ToolCapability.WEB,
     schedule=ToolSchedule.PARALLEL,
 )

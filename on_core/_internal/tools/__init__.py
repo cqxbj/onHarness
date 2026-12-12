@@ -16,7 +16,7 @@ login-shell environment; ``ToolManager`` is the only entry point into it.
 constants.
 
 This package root re-exports the layer's public surface (Tool, ToolManager,
-PathRule, ToolSchedule, the tool-name constants, and shared constants). Tool
+ToolSchedule, the tool-name constants, and shared constants). Tool
 functions and per-tool constants are imported from their own modules.
 
 read / write / edit / shell / glob / grep / web_search / web_fetch. ``read``
@@ -27,8 +27,6 @@ Names, parameters, and output style follow OpenCode's core tool set.
 
 from ._base import (
     MAX_OUTPUT_CHARS,
-    PROTECTED_PATH_PARTS,
-    PathRule,
     Tool,
     ToolSchedule,
 )
@@ -45,8 +43,6 @@ __all__ = [
     "MCP_CALL_TOOL_NAME",
     "MCP_LIST_TOOL",
     "MCP_LIST_TOOL_NAME",
-    "PROTECTED_PATH_PARTS",
-    "PathRule",
     "SHELL_TOOL_NAME",
     "SKILL_TOOL_NAME",
     "SUBAGENT_TOOL_NAME",

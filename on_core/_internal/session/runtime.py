@@ -36,26 +36,21 @@ from ..context import (
 )
 from ..input import CommandInfo, CommandSpec, InputInterpreter, InputOutcome
 from ..llm import LLMClient, build_llm_client
-from ..policy.context import ToolCallContext
 from ..policy.hook import (
     HookDispatcher,
     PreToolUseEvent,
     SessionStartEvent,
     SessionStopEvent,
 )
-from ..policy.tool_policy import (
-    check_tool_exists,
-    check_tool_paths,
-    check_tool_permission,
-    check_web_enabled,
-)
+from ..policy.rules import EMPTY_RULES, PolicyRuleSet
+from ..policy.tool_policy import enforce_tool_policy, validate_tool_call
 from ..prompts import COMPACTION_PROMPT, INIT_PROMPT, render_system_prompt
 from ..skills import SkillInfo, SkillMeta
 from ..tools import ToolManager
 from .archive import (
-    SessionState,
+    SessionArchive,
     encode_archive,
-    new_session_state,
+    new_session_archive,
 )
 from .turn import run_turn
 
@@ -71,7 +66,7 @@ class ChildSessionFactory(Protocol):
     def __call__(
         self,
         core_config: CoreConfig,
-        state: SessionState,
+        archive: SessionArchive,
         *,
         parent_id: str | None = None,
         agents: dict[str, AgentProfile] | None = None,
@@ -102,7 +97,7 @@ class SessionRuntime:
         self,
         *,
         core_config: CoreConfig,
-        state: SessionState,
+        archive: SessionArchive,
         llm_client: LLMClient,
         tool_manager: ToolManager,
         input_interpreter: InputInterpreter,
@@ -113,22 +108,23 @@ class SessionRuntime:
         subagent_profiles: dict[str, AgentProfile] | None = None,
         child_factory: ChildSessionFactory | None = None,
         mcp_status: Callable[[], str] | None = None,
+        rule_overrides: PolicyRuleSet = EMPTY_RULES,
     ):
-        self.session_id = state.session_id
+        self.session_id = archive.session_id
         self.parent_id = parent_id
 
         # Independent roster; profiles are frozen, so only the mapping is copied.
         self._agents = copy_agent_profiles(agents)
-        if state.agent and state.agent in self._agents:
-            self._agent_name = state.agent
+        if archive.agent and archive.agent in self._agents:
+            self._agent_name = archive.agent
         else:
             self._agent_name = next(iter(self._agents))
         self._core_config = core_config
         # A restored effort may no longer be valid after an upgrade; fall back
         # instead of discarding the conversation.
         self._reasoning_effort = (
-            state.reasoning_effort
-            if state.reasoning_effort in EFFORT_CHOICES
+            archive.reasoning_effort
+            if archive.reasoning_effort in EFFORT_CHOICES
             else EFFORT_DEFAULT
         )
 
@@ -136,7 +132,7 @@ class SessionRuntime:
         self._llm_client = llm_client
         self._tool_manager = tool_manager
         # Web search is opt-in per session; the pre_tool_use hook gates calls.
-        self._web_search_enabled = bool(state.web_search_enabled)
+        self._web_search_enabled = bool(archive.web_search_enabled)
         self._input = input_interpreter
         self._skills = skills
         self._project_instructions = project_instructions
@@ -150,16 +146,16 @@ class SessionRuntime:
 
         # The context owns the final prompt text; switching agents re-renders it
         # from the same skills/instructions, so the provider prefix stays stable.
-        if state.messages:
+        if archive.messages:
             # Restored: decode_archive already rebuilt fresh message objects
             # (including the archived system prompt verbatim, even when empty);
-            # the context takes ownership of them and the state is discarded.
+            # the context takes ownership of them and the archive is discarded.
             self._context = restore_context(
-                state.messages,
+                archive.messages,
                 core_config.context_window,
                 core_config.compact_at_percent,
                 CONTEXT_STOP_PERCENT,
-                **state.usage,
+                **archive.usage,
             )
         else:
             self._context = new_context(
@@ -171,6 +167,8 @@ class SessionRuntime:
 
         self._ui_bridge = silent_ui()
         self._ui_bound = False
+        self._session_allows: PolicyRuleSet = EMPTY_RULES
+        self._rule_overrides: PolicyRuleSet = rule_overrides
         self.hooks = HookDispatcher()
         self._register_hooks()
         self._opened = False
@@ -240,9 +238,9 @@ class SessionRuntime:
             raise RuntimeError(
                 "session is busy; export after the current operation completes"
             )
-        # Project the live runtime onto SessionState; encode_archive owns the
+        # Project the live runtime onto SessionArchive; encode_archive owns the
         # deep copy that makes the returned archive safe to mutate.
-        state = SessionState(
+        archive = SessionArchive(
             session_id=self.session_id,
             workspace=self._tool_manager.workspace,
             agent=self._agent_name,
@@ -257,7 +255,7 @@ class SessionRuntime:
                 "total_cache_prompt_tokens": self._context.total_cache_prompt_tokens,
             },
         )
-        return encode_archive(state)
+        return encode_archive(archive)
 
     @contextmanager
     def _operation(self) -> Iterator[None]:
@@ -279,18 +277,12 @@ class SessionRuntime:
                 "SessionRuntime UI bridge is not bound; "
                 "call bind_ui_bridge() first"
             )
-        tool_context = ToolCallContext(
-            tool_manager=self._tool_manager,
-            approval=self._agent.approval,
-            confirm=self._ui_bridge.on_confirm,
-            web_search_enabled=self._web_search_enabled,
-        )
         with self._operation():
             return await run_turn(
                 text,
                 context=self._context,
                 llm_client=self._llm_client,
-                tool_context=tool_context,
+                tool_manager=self._tool_manager,
                 hooks=self.hooks,
                 ui_bridge=self._ui_bridge,
                 agent=self._agent,
@@ -371,6 +363,8 @@ class SessionRuntime:
             self._tool_manager.set_shell_backend_mode(
                 core_config.shell_backend_mode
             )
+        # Clear session-scoped temporary allows whenever core config changes.
+        self._session_allows = EMPTY_RULES
 
     # ------------------------------------------------------------------
     # Runtime: queries
@@ -577,11 +571,33 @@ class SessionRuntime:
     # ------------------------------------------------------------------
 
     def _register_hooks(self) -> None:
-        """Register the built-in tool policy handlers."""
-        self.hooks.on(PreToolUseEvent, check_tool_exists)
-        self.hooks.on(PreToolUseEvent, check_web_enabled)
-        self.hooks.on(PreToolUseEvent, check_tool_paths)
-        self.hooks.on(PreToolUseEvent, check_tool_permission)
+        """Register the built-in validation and policy hooks."""
+        self.hooks.on(PreToolUseEvent, self._validate_tool_call)
+        self.hooks.on(PreToolUseEvent, self._enforce_tool_policy)
+
+    def _validate_tool_call(self, event: PreToolUseEvent) -> str | None:
+        return validate_tool_call(
+            self._tool_manager.get(event.name),
+            event.name,
+            event.args,
+            self._tool_manager.workspace,
+        )
+
+    async def _enforce_tool_policy(self, event: PreToolUseEvent) -> str | None:
+        tool = self._tool_manager.get(event.name)
+        if tool is None:
+            return None  # _validate_tool_call already rejected unknown tools
+        return await enforce_tool_policy(
+            tool,
+            event.args,
+            workspace=self._tool_manager.workspace,
+            approval=self._agent.approval,
+            confirm=self._ui_bridge.on_confirm,
+            web_search_enabled=self._web_search_enabled,
+            session_allows=self._session_allows,
+            rule_overrides=self._rule_overrides,
+            mcp_auto_approve=self._tool_manager.mcp_auto_approve,
+        )
 
     async def _run_subagent(
         self,
@@ -599,7 +615,7 @@ class SessionRuntime:
             raise ValueError(
                 f"unknown subagent '{name}'; available: {available}"
             )
-        child_state = new_session_state(
+        child_archive = new_session_archive(
             self._tool_manager.workspace,
             agent=name,
             reasoning_effort=self._reasoning_effort,
@@ -607,7 +623,7 @@ class SessionRuntime:
         )
         child = self._child_factory(
             self._core_config,
-            child_state,
+            child_archive,
             parent_id=self.session_id,
             agents={name: profile},
         )

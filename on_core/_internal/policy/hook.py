@@ -4,7 +4,7 @@ Handlers are registered by payload class on one HookDispatcher per SessionRuntim
 
 - SessionStartEvent(workspace)
 - SessionStopEvent(reason)
-- PreToolUseEvent(name, args, tool_call_id, tool_context)
+- PreToolUseEvent(name, args, tool_call_id)
 - PostToolUseEvent(name, args, tool_call_id, result, executed)
 - PreCompactEvent(context)
 - StopEvent(steps, answer, error)
@@ -24,11 +24,10 @@ remaining handlers still run. Hooks must never break the agent.
 from __future__ import annotations
 
 import inspect
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Awaitable, Callable
 
 from ..context import Context
-from .context import ToolCallContext
 
 Handler = Callable[..., Awaitable[object] | object]
 
@@ -48,7 +47,6 @@ class PreToolUseEvent:
     name: str
     args: dict[str, object]
     tool_call_id: str | None
-    tool_context: ToolCallContext
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,9 +24,14 @@ CONTENT_MAX_WIDTH = 1120
 DEFAULT_CONTENT_WIDTH = 800
 
 
-def content_width_for(viewport_width: float) -> int:
+def content_width_for(
+    viewport_width: float,
+    *,
+    sidebar_open: bool = True,
+) -> int:
     """Resolve the shared column width from the current window width."""
-    main_width = max(0.0, float(viewport_width) - SIDEBAR_WIDTH)
+    sidebar_w = SIDEBAR_WIDTH if sidebar_open else 0
+    main_width = max(0.0, float(viewport_width) - sidebar_w)
     if main_width <= 0:
         return DEFAULT_CONTENT_WIDTH
     return round(

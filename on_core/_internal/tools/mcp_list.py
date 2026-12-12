@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..agent import ToolRisk
+from ..agent import ToolCapability
 from ._base import Tool, ToolSchedule
 
 if TYPE_CHECKING:
@@ -61,7 +61,7 @@ MCP_LIST_TOOL = Tool(
     },
     func=list_mcp_tools,
     # Plan mode forbids MCP entirely.
-    risk=ToolRisk.HIGH,
+    capability=ToolCapability.MCP_READ,
     inject=("mcp_manager",),
     schedule=ToolSchedule.SERIAL,
 )

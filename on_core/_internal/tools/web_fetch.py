@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..agent import ToolRisk
+from ..agent import ToolCapability
 from ._base import Tool, ToolSchedule
 from ._web.fetch import fetch_page
 
@@ -83,6 +83,6 @@ WEB_FETCH_TOOL = Tool(
         "required": ["url"],
     },
     func=fetch_web_page,
-    risk=ToolRisk.LOW,
+    capability=ToolCapability.WEB,
     schedule=ToolSchedule.PARALLEL,
 )

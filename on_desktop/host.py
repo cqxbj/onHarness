@@ -144,6 +144,7 @@ class DesktopHost:
 
         self._closing = False
         self._page: Page = "chat"
+        self._sidebar_open = True
         self._activity_ticker: TaskFuture | None = None
         self._picker: ft.FilePicker | None = None
 
@@ -314,6 +315,7 @@ class DesktopHost:
         return UiState(
             busy=entry.busy,
             page=self._page,
+            sidebar_open=self._sidebar_open,
             configured=self.configured,
             viewport_width=float(getattr(self.page, "width", 0) or 0),
             viewport_height=float(getattr(self.page, "height", 0) or 0),
@@ -657,13 +659,17 @@ class DesktopHost:
             self._save_entry(entry)
             self._refresh()
 
-    async def new_chat(self) -> None:
+    async def new_chat(self, workspace: str | Path | None = None) -> None:
         if self._closing:
             return
         if self._page != "chat":
             self.close_page()
-        workspace = Path(str(self.active.session.snapshot()["workspace"]))
-        await self._open_session(workspace)
+        target = (
+            Path(workspace).expanduser()
+            if workspace is not None
+            else Path(str(self.active.session.snapshot()["workspace"]))
+        )
+        await self._open_session(target)
 
     async def pick_workspace(self) -> None:
         if self._closing or self._picker is None:
@@ -705,15 +711,11 @@ class DesktopHost:
         session: Session | None = None
         entry: _SessionEntry | None = None
         try:
+            session = self.engine.create_session(workspace)
             if self._entries:
-                session = self.engine.create_session(
-                    workspace,
-                    reasoning_effort=str(
-                        self.active.session.snapshot()["reasoning_effort"]
-                    ),
+                session.set_reasoning_effort(
+                    str(self.active.session.snapshot()["reasoning_effort"])
                 )
-            else:
-                session = self.engine.create_session(workspace)
             entry = self._register_entry(session)
             self._active_id = session.session_id
             await self._start_session(entry)
@@ -947,9 +949,21 @@ class DesktopHost:
         if suggestions.mode == "command" and not item.executable:
             self.on_composer_change(completed)
 
+    def toggle_sidebar(self) -> None:
+        """Collapse or expand the navigation sidebar."""
+        if self._closing:
+            return
+        self._sidebar_open = not self._sidebar_open
+        self._push(sidebar_open=self._sidebar_open)
+        if self._suggestions is not None and self._suggestions.items:
+            self._render_dropdown()
+
     def _on_keyboard(self, e: KeyboardEvent) -> None:
         """Global shortcuts plus autocomplete highlight movement."""
         command = getattr(e, "meta", False) or getattr(e, "ctrl", False)
+        if command and e.key.lower() == "b":
+            self.toggle_sidebar()
+            return
         if command and e.key.lower() == "n":
             self.page.run_task(self.new_chat)
             return
@@ -992,13 +1006,16 @@ class DesktopHost:
             # Sit exactly above the composer's reading column. The composer
             # grows upward with the input, so the dropdown rises with it.
             page_width = float(getattr(self.page, "width", 0) or 0)
-            if page_width > SIDEBAR_WIDTH:
-                main_width = page_width - SIDEBAR_WIDTH
-                column = content_width_for(page_width)
+            sidebar_w = SIDEBAR_WIDTH if self._sidebar_open else 0
+            if page_width > sidebar_w:
+                main_width = page_width - sidebar_w
+                column = content_width_for(
+                    page_width, sidebar_open=self._sidebar_open
+                )
                 side = max(24.0, (main_width - column) / 2)
-                left, right = SIDEBAR_WIDTH + side, side
+                left, right = sidebar_w + side, side
             else:
-                left, right = SIDEBAR_WIDTH + 24, 24
+                left, right = sidebar_w + 24, 24
             lines = min(8, max(1, self._composer_text.count("\n") + 1))
             bottom = 110 + (lines - 1) * 21
             rows = [

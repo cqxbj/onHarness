@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .tools import PROTECTED_PATH_PARTS
+from .policy.rules import EMPTY_RULES, PolicyRuleSet, is_protected_path
 
 # ===========================================================================
 # Commands
@@ -74,7 +74,11 @@ def _parse_mentions(text: str) -> list[str]:
     return [match.group(1) for match in _MENTION_RE.finditer(text)]
 
 
-def _resolve_mention(path: str, workspace: Path) -> str:
+def _resolve_mention(
+    path: str,
+    workspace: Path,
+    rule_overrides: PolicyRuleSet = EMPTY_RULES,
+) -> str:
     """Validate one workspace file and return its relative path.
 
     This is a reminder, not content: the model reads the referenced file itself
@@ -85,7 +89,7 @@ def _resolve_mention(path: str, workspace: Path) -> str:
     target = (root / path).resolve()
     if not target.is_relative_to(root):
         raise ValueError(f"@{path} is outside the workspace")
-    if any(part.casefold() in PROTECTED_PATH_PARTS for part in target.parts):
+    if is_protected_path(target, rule_overrides):
         raise ValueError(f"@{path} targets a protected path")
     if not target.is_file():
         raise ValueError(f"@{path} is not a file")
@@ -104,24 +108,30 @@ def _render_prompt(text: str, refs: list[str]) -> str:
     )
 
 
-def _build_file_index(workspace: Path) -> list[str]:
+def _build_file_index(
+    workspace: Path,
+    rule_overrides: PolicyRuleSet = EMPTY_RULES,
+) -> list[str]:
     """Walk the workspace once, returning a bounded relative-path index.
 
-    Hidden and protected directories are skipped. InputInterpreter caches the
+    Hidden and protected paths are skipped. InputInterpreter caches the
     result so per-keystroke completion filters memory instead of walking disk.
     """
     root = workspace.resolve()
     index: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
+        current_dir = Path(dirpath)
         dirnames[:] = sorted(
             name
             for name in dirnames
             if not name.startswith(".")
-            and name.casefold() not in PROTECTED_PATH_PARTS
+            and not is_protected_path(current_dir / name, rule_overrides)
         )
-        rel_dir = Path(dirpath).relative_to(root)
+        rel_dir = current_dir.relative_to(root)
         for name in sorted(filenames):
-            if name.startswith("."):
+            if name.startswith(".") or is_protected_path(
+                current_dir / name, rule_overrides
+            ):
                 continue
             index.append(name if str(rel_dir) == "." else str(rel_dir / name))
             if len(index) >= _FILE_INDEX_LIMIT:
@@ -141,8 +151,14 @@ class InputInterpreter:
     session itself, keeping the dependency one-way.
     """
 
-    def __init__(self, workspace: Path) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        *,
+        rule_overrides: PolicyRuleSet = EMPTY_RULES,
+    ) -> None:
         self._workspace = workspace
+        self._rule_overrides = rule_overrides
         self._commands: dict[str, CommandSpec] = {}
         self._file_index: list[str] | None = None
 
@@ -169,7 +185,9 @@ class InputInterpreter:
     def suggest_files(self, partial: str) -> tuple[str, ...]:
         # Build the workspace index once, then filter in memory per keystroke.
         if self._file_index is None:
-            self._file_index = _build_file_index(self._workspace)
+            self._file_index = _build_file_index(
+                self._workspace, self._rule_overrides
+            )
         needle = partial.lstrip("@")
         matches = [path for path in self._file_index if needle in path]
         return tuple(matches[:_SUGGEST_LIMIT])
@@ -205,7 +223,7 @@ class InputInterpreter:
 
         try:
             refs = [
-                _resolve_mention(path, self._workspace)
+                _resolve_mention(path, self._workspace, self._rule_overrides)
                 for path in _parse_mentions(text)
             ]
         except ValueError as exc:

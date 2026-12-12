@@ -28,6 +28,7 @@ from ._internal import factory as _factory
 from ._internal import mcp as _mcp
 from ._internal import store as _store
 from ._internal.callbacks import UIBridge as _UIBridge
+from ._internal.policy import rules as _policy_rules
 from ._internal.session import SessionRuntime as _SessionRuntime
 from ._internal.session import archive as _archive
 
@@ -39,7 +40,7 @@ class Engine:
 
     Owns configuration, user paths, session creation/persistence, and MCP
     lifecycle. Every frontend creates one ``Engine`` instance at startup, awaits
-    :meth:`open` (or uses ``async with Engine(...) as engine:``), and awaits
+    :meth:`open` (or uses ``async with Engine() as engine:``), and awaits
     :meth:`close` on exit (which automatically closes any remaining active
     sessions before shutting down shared services).
     """
@@ -51,29 +52,11 @@ class Engine:
     mcp_transport_choices: Final[tuple[str, ...]] = _mcp.MCP_TRANSPORT_CHOICES
     compact_percent_max: Final[int] = _config.COMPACT_PERCENT_MAX
 
-    def __init__(self, root: Path | str | None = None) -> None:
-        """Initialize the engine.
-
-        Args:
-            root: Optional data directory holding ``config.json``, ``mcp.json``,
-                ``sessions/``, and ``skills/``. Defaults to the platform user
-                config directory (``~/.config/on-harness``).
-        """
-        if root is not None:
-            base = Path(root).expanduser()
-            self._config_path = base / "config.json"
-            self._mcp_path = base / "mcp.json"
-            self._sessions_dir = base / "sessions"
-            self._skills_dir = base / "skills"
-        else:
-            self._config_path = _config.user_config_path()
-            self._mcp_path = _config.user_mcp_path()
-            self._sessions_dir = _config.user_sessions_dir()
-            self._skills_dir = _config.user_skills_dir()
-
-        self._config = _config.load_core_config(self._config_path)
-        self._store = _store.SessionStore(self._sessions_dir)
-        self._mcp = _mcp.McpManager(self._mcp_path)
+    def __init__(self) -> None:
+        """Initialize the engine using the platform user config directory."""
+        self._config = _config.load_core_config(_config.user_config_path())
+        self._store = _store.SessionStore(_config.user_sessions_dir())
+        self._mcp = _mcp.McpManager(_config.user_mcp_path())
         self._sessions: dict[str, Session] = {}
         self._closed = False
 
@@ -96,7 +79,13 @@ class Engine:
             ``tuple[str, ...]`` of non-fatal startup warnings (empty when clean).
         """
         self._require_open()
-        return await self._mcp.start()
+        perm_warnings: list[str] = []
+        _policy_rules.load_permissions_config(
+            _config.user_permissions_path(),
+            perm_warnings,
+        )
+        mcp_warnings = await self._mcp.start()
+        return (*perm_warnings, *mcp_warnings)
 
     async def close(self) -> None:
         """Close every remaining active session owned by this Engine, then shut down MCP.
@@ -145,17 +134,17 @@ class Engine:
     @property
     def config_dir(self) -> Path:
         """Directory holding ``config.json`` and sibling frontend configs."""
-        return self._config_path.parent
+        return _config.user_dir()
 
     @property
     def skills_dir(self) -> Path:
         """User-level skills directory."""
-        return self._skills_dir
+        return _config.user_skills_dir()
 
     @property
     def mcp_path(self) -> Path:
         """Path to ``mcp.json``."""
-        return self._mcp_path
+        return _config.user_mcp_path()
 
     def update_config(
         self,
@@ -180,31 +169,16 @@ class Engine:
         """
         self._require_open()
         self._require_idle("update configuration")
-        updates: dict[str, object] = {}
-        if model is not None:
-            updates["model"] = model.strip()
-        if base_url is not None:
-            updates["base_url"] = base_url.strip()
-        if api_key is not None:
-            updates["api_key"] = api_key.strip()
-        if context_window is not None:
-            if isinstance(context_window, bool) or context_window <= 0:
-                raise ValueError("context_window must be a positive integer")
-            updates["context_window"] = int(context_window)
-        if compact_at_percent is not None:
-            if (
-                isinstance(compact_at_percent, bool)
-                or not (1 <= compact_at_percent <= _config.COMPACT_PERCENT_MAX)
-            ):
-                raise ValueError(
-                    f"compact_at_percent must be between 1 and {_config.COMPACT_PERCENT_MAX}"
-                )
-            updates["compact_at_percent"] = int(compact_at_percent)
-        if shell_backend_mode is not None:
-            updates["shell_backend_mode"] = shell_backend_mode
-
-        updated = replace(self._config, **updates)  # type: ignore[arg-type]
-        _config.save_core_config(self._config_path, updated)
+        updated = _config.update_core_config(
+            self._config,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            context_window=context_window,
+            compact_at_percent=compact_at_percent,
+            shell_backend_mode=shell_backend_mode,
+        )
+        _config.save_core_config(_config.user_config_path(), updated)
         self._config = updated
         for session in list(self._sessions.values()):
             session._runtime.apply_config(updated)
@@ -221,37 +195,20 @@ class Engine:
         self._sessions[session.session_id] = session
         return session
 
-    def create_session(
-        self,
-        workspace: Path | str,
-        *,
-        reasoning_effort: str = _config.EFFORT_DEFAULT,
-        web_search_enabled: bool = _config.WEB_SEARCH_DEFAULT_ENABLED,
-    ) -> Session:
+    def create_session(self, workspace: Path | str) -> Session:
         """Create a new ``created`` primary :class:`Session`.
 
         Args:
             workspace: Working directory for file and shell tools.
-            reasoning_effort: Initial effort level (one of ``Engine.effort_choices``).
-            web_search_enabled: Initial opt-in state for web tools.
 
         Returns:
             A fresh :class:`Session` wired to this ``Engine``'s config and MCP.
             Call ``await session.open(...)`` before running turns.
         """
         self._require_open()
-        state = _archive.new_session_state(
-            workspace,
-            reasoning_effort=reasoning_effort,
-            web_search_enabled=web_search_enabled,
-        )
+        archive = _archive.new_session_archive(workspace)
         return self._wrap(
-            _factory.assemble_session(
-                self._config,
-                state,
-                mcp=self._mcp,
-                user_skills_dir=self._skills_dir,
-            )
+            _factory.assemble_session(self._config, archive, mcp=self._mcp)
         )
 
     def restore_sessions(
@@ -306,14 +263,13 @@ class Engine:
                 workspace = fallback
 
             try:
-                state = _archive.decode_archive(archive)
-                state = replace(state, workspace=Path(workspace).expanduser())
+                session_archive = _archive.decode_archive(archive)
+                session_archive = replace(
+                    session_archive, workspace=Path(workspace).expanduser()
+                )
                 session = self._wrap(
                     _factory.assemble_session(
-                        self._config,
-                        state,
-                        mcp=self._mcp,
-                        user_skills_dir=self._skills_dir,
+                        self._config, session_archive, mcp=self._mcp
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - skip one bad archive
@@ -355,15 +311,12 @@ class Engine:
         session = self._sessions.get(session_id)
         if session is None:
             raise ValueError(f"Unknown session: {session_id!r}")
-        self._store.write_record(
+        self._store.save(
             session.session_id,
             session._runtime.snapshot().workspace,
             session._runtime.export_archive(),
-            {} if extra is None else extra,
+            extra,
         )
-        order = self._store.read_index([])
-        if session.session_id not in order:
-            self._store.write_index((*order, session.session_id))
 
     def delete_session(self, session_id: str) -> None:
         """Delete one persisted session and remove it from the saved index.
@@ -374,17 +327,10 @@ class Engine:
         index pointing at a deleted record. Missing record files are ignored.
         """
         self._require_open()
-        if not _archive.is_valid_session_id(session_id):
-            raise _store.SessionStoreError(f"invalid session id: {session_id!r}")
         live = self._sessions.get(session_id)
         if live is not None and live.busy:
             raise RuntimeError("Cannot delete a session while a turn is running")
-        order = self._store.read_index([])
-        if session_id in order:
-            self._store.write_index(
-                tuple(sid for sid in order if sid != session_id)
-            )
-        self._store.delete(session_id)
+        self._store.remove(session_id)
 
     # -- MCP -------------------------------------------------------------
 
@@ -411,25 +357,7 @@ class Engine:
                     "error": str,                       # Last error message ("" when ok)
                 }
         """
-        configs = self._mcp.configs()
-        status_by_name = {st.name: st for st in self._mcp.statuses()}
-        result: list[dict[str, object]] = []
-        for cfg in configs:
-            st = status_by_name.get(cfg.name)
-            state: Literal["disabled", "connecting", "connected", "error"] = (
-                st.state
-                if st is not None
-                else ("disabled" if not cfg.enabled else "connecting")
-            )
-            item = asdict(cfg)
-            item.pop("connect_timeout_s", None)
-            item["state"] = state
-            item["tools"] = (
-                tuple(t.tool_name for t in st.tools) if st is not None else ()
-            )
-            item["error"] = st.error if st is not None else ""
-            result.append(item)
-        return tuple(result)
+        return self._mcp.server_views()
 
     async def save_mcp_server(
         self,

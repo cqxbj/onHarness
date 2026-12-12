@@ -5,9 +5,9 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from ..agent import ToolPermission, ToolRisk
+from ..agent import ToolCapability
 from ..config import READ_DEFAULT_LIMIT
-from ._base import MAX_OUTPUT_CHARS, PathRule, Tool, absolute_path
+from ._base import MAX_OUTPUT_CHARS, Tool, absolute_path
 from ._lines import READ_MAX_LINE_CHARS, BinaryFile, ScanCancelled, iter_file_lines
 
 # Shared by `read` and the skill tool's file mode: one page of lines/entries.
@@ -198,7 +198,7 @@ READ_TOOL = Tool(
         "required": ["path"],
     },
     func=read_file,
-    risk=ToolRisk.LOW,
-    path_rule=PathRule(("path",), outside_action=ToolPermission.CONFIRM),
+    capability=ToolCapability.READ_FS,
+    path_args=("path",),
     inject=("scan_cancel",),
 )

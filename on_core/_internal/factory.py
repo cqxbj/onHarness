@@ -14,8 +14,9 @@ from .config import (
 from .input import InputInterpreter
 from .llm import build_llm_client
 from .mcp import McpManager
+from .policy.rules import load_permissions_config, sandbox_denied_paths
 from .prompts import AGENTS_FILENAME, EXPLORE_SUBAGENT_SYSTEM_PROMPT, SYSTEM_PROMPT
-from .session.archive import SessionState
+from .session.archive import SessionArchive
 from .session.runtime import SessionRuntime
 from .skills import discover_prompt_skills
 from .tools import (
@@ -76,21 +77,20 @@ def load_project_instructions(workspace: Path) -> str:
 
 def assemble_session(
     core_config: CoreConfig,
-    state: SessionState,
+    archive: SessionArchive,
     *,
     parent_id: str | None = None,
     agents: dict[str, AgentProfile] | None = None,
     mcp: McpManager | None = None,
-    user_skills_dir: Path | None = None,
 ) -> SessionRuntime:
-    """Build a runtime from one ``SessionState``.
+    """Build a runtime from one ``SessionArchive``.
 
-    The state is the single source for the workspace, session ID, agent,
-    reasoning effort, web-search flag, and (when present) archived history.
+    The archive is the single source for the workspace, session ID, agent,
+    reasoning effort, web-search flag, and (when present) persisted history.
     A primary session also gets the subagent roster and a child factory for
     isolated subagent runs.
     """
-    workspace = state.workspace
+    workspace = archive.workspace
     llm_client = build_llm_client(core_config)
     tools = default_tools()
     if parent_id is None:
@@ -100,24 +100,24 @@ def assemble_session(
             )
         )
         tools.extend((MCP_LIST_TOOL, MCP_CALL_TOOL))
-    user_root = (
-        user_skills_dir
-        if user_skills_dir is not None
-        else _config.user_skills_dir()
-    )
+    user_root = _config.user_skills_dir()
+    overrides = load_permissions_config(_config.user_permissions_path())
     tool_manager = ToolManager(
         workspace,
         tools,
         user_skills_dir=user_root,
         shell_backend_mode=core_config.shell_backend_mode,
         mcp_manager=mcp if parent_id is None else None,
+        sensitive_paths=sandbox_denied_paths(overrides=overrides),
     )
     skills = discover_prompt_skills(tool_manager.workspace, user_root)
     project_instructions = load_project_instructions(tool_manager.workspace)
-    input_interpreter = InputInterpreter(tool_manager.workspace)
+    input_interpreter = InputInterpreter(
+        tool_manager.workspace, rule_overrides=overrides
+    )
     return SessionRuntime(
         core_config=core_config,
-        state=state,
+        archive=archive,
         llm_client=llm_client,
         tool_manager=tool_manager,
         input_interpreter=input_interpreter,
@@ -130,4 +130,5 @@ def assemble_session(
         mcp_status=(
             mcp.status_summary if parent_id is None and mcp is not None else None
         ),
+        rule_overrides=overrides,
     )

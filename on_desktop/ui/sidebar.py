@@ -22,6 +22,65 @@ def _hover_on(event: object) -> bool:
     return str(data).lower() == "true"
 
 
+@ft.component
+def SidebarToggleButton(
+    palette: Palette,
+    *,
+    sidebar_open: bool,
+    on_click: Callable[[], None],
+):
+    """Refined 28x28 left-sidebar glyph button (macOS / Linear style)."""
+    hovered, set_hovered = ft.use_state(False)
+
+    def hover(event: object) -> None:
+        value = _hover_on(event)
+        if value != hovered:
+            set_hovered(value)
+
+    stroke = palette.text if hovered else palette.text_secondary
+    left_fill = (
+        ft.Colors.with_opacity(0.22 if hovered else 0.16, stroke)
+        if sidebar_open
+        else "transparent"
+    )
+    # Crisp 16x13 rounded frame with a 5px left pane + 1.3px vertical divider.
+    glyph = ft.Container(
+        width=16,
+        height=13,
+        border=ft.Border.all(1.35, stroke),
+        border_radius=3.5,
+        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+        content=ft.Row(
+            [
+                ft.Container(
+                    width=5,
+                    bgcolor=left_fill,
+                    border=ft.Border.only(
+                        right=ft.BorderSide(1.25, stroke)
+                    ),
+                ),
+                ft.Container(expand=True),
+            ],
+            spacing=0,
+            vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+        ),
+    )
+    return ft.Container(
+        data="collapse-sidebar" if sidebar_open else "expand-sidebar",
+        width=28,
+        height=28,
+        border_radius=7,
+        alignment=ft.Alignment.CENTER,
+        bgcolor=palette.surface_hover if hovered else "transparent",
+        border=ft.Border.all(1, palette.border) if hovered else None,
+        content=glyph,
+        tooltip="Hide sidebar · ⌘B" if sidebar_open else "Show sidebar · ⌘B",
+        ink=True,
+        on_hover=hover,
+        on_click=lambda _e: on_click(),
+    )
+
+
 def _status_indicator(tab: SessionTab, palette: Palette) -> ft.Control:
     # A fixed 13px slot keeps titles aligned whether the row shows a spinner
     # or a status dot.
@@ -139,13 +198,40 @@ def SessionRow(
     )
 
 
-def _group_header(
+@ft.component
+def ProjectHeader(
     name: str,
     path: str,
     count: int,
     active: bool,
     palette: Palette,
-) -> ft.Container:
+    on_new_chat: Callable[[str], None],
+):
+    """Workspace group header with a per-project '+' button to start a new chat."""
+    hovered, set_hovered = ft.use_state(False)
+
+    def hover(event: object) -> None:
+        value = _hover_on(event)
+        if value != hovered:
+            set_hovered(value)
+
+    accent_plus = active or hovered
+    add_button = ft.Container(
+        data=f"new-chat:{path}",
+        width=24,
+        height=24,
+        border_radius=6,
+        alignment=ft.Alignment.CENTER,
+        bgcolor=palette.accent_soft if accent_plus else "transparent",
+        content=ft.Icon(
+            ft.Icons.ADD,
+            size=15,
+            color=palette.accent if accent_plus else palette.text_tertiary,
+        ),
+        tooltip=f"New chat in {name} · ⌘N" if active else f"New chat in {name}",
+        ink=True,
+        on_click=lambda _e, target=path: on_new_chat(target),
+    )
     return ft.Container(
         content=ft.Row(
             [
@@ -156,20 +242,76 @@ def _group_header(
                 ),
                 ft.Text(
                     name,
-                    size=11,
+                    size=11.5,
                     weight=ft.FontWeight.W_600,
-                    color=palette.text_secondary,
+                    color=palette.text if active else palette.text_secondary,
                     max_lines=1,
                     overflow=ft.TextOverflow.ELLIPSIS,
                     expand=True,
                 ),
                 ft.Text(str(count), size=11, color=palette.text_tertiary),
+                add_button,
             ],
             spacing=6,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        padding=ft.Padding.only(left=8, right=8, top=10, bottom=3),
+        bgcolor=palette.surface_hover if hovered else "transparent",
+        border_radius=8,
+        padding=ft.Padding.only(left=8, right=4, top=4, bottom=4),
+        margin=ft.Margin.only(top=6),
         tooltip=path,
+        on_hover=hover,
+    )
+
+
+@ft.component
+def _OpenProjectButton(
+    palette: Palette,
+    on_click: Callable[[], None],
+):
+    """Top sidebar action for opening or adding another project directory."""
+    hovered, set_hovered = ft.use_state(False)
+
+    def hover(event: object) -> None:
+        value = _hover_on(event)
+        if value != hovered:
+            set_hovered(value)
+
+    return ft.Container(
+        data="open-project",
+        content=ft.Row(
+            [
+                ft.Icon(
+                    ft.Icons.CREATE_NEW_FOLDER_OUTLINED,
+                    size=16,
+                    color=palette.accent,
+                ),
+                ft.Text(
+                    "Open project",
+                    size=12.5,
+                    weight=ft.FontWeight.W_500,
+                    color=palette.text,
+                    expand=True,
+                ),
+                ft.Text(
+                    "⌘O",
+                    size=11,
+                    color=palette.text_tertiary,
+                ),
+            ],
+            spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        bgcolor=palette.surface_hover if hovered else palette.surface,
+        border=ft.Border.all(
+            1, palette.border_strong if hovered else palette.border
+        ),
+        border_radius=10,
+        padding=ft.Padding.symmetric(horizontal=11, vertical=9),
+        tooltip="Open project · ⌘O",
+        ink=True,
+        on_hover=hover,
+        on_click=lambda _e: on_click(),
     )
 
 
@@ -178,16 +320,15 @@ def SidebarView(
     palette: Palette,
     *,
     version: str = "",
-    workspace_name: str,
-    workspace_path: str,
     busy: bool,
     settings_selected: bool,
     sessions: tuple[SessionTab, ...],
-    on_new_chat: Callable[[], None],
+    on_new_chat: Callable[[str], None],
     on_workspace: Callable[[], None],
     on_settings: Callable[[], None],
     on_select_session: Callable[[str], None],
     on_close_session: Callable[[str], None],
+    on_toggle_sidebar: Callable[[], None] | None = None,
 ):
     query, set_query = ft.use_state("")
     needle = query.strip().lower()
@@ -207,12 +348,14 @@ def SidebarView(
     group_controls: list[ft.Control] = []
     for path, tabs in grouped.items():
         group_controls.append(
-            _group_header(
+            ProjectHeader(
                 tabs[0].workspace_name,
                 path,
                 len(tabs),
                 any(tab.active for tab in tabs),
                 palette,
+                on_new_chat,
+                key=f"project-{path}",  # pyright: ignore[reportCallIssue]
             )
         )
         group_controls.extend(
@@ -295,24 +438,24 @@ def SidebarView(
                             ],
                             spacing=0,
                             tight=True,
+                            expand=True,
+                        ),
+                        *(
+                            [
+                                SidebarToggleButton(
+                                    palette,
+                                    sidebar_open=True,
+                                    on_click=on_toggle_sidebar,
+                                )
+                            ]
+                            if on_toggle_sidebar is not None
+                            else []
                         ),
                     ],
                     spacing=8,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                ft.FilledButton(
-                    "New chat",
-                    icon=ft.Icons.ADD_COMMENT,
-                    height=40,
-                    tooltip="New chat · ⌘N",
-                    bgcolor=palette.accent,
-                    color=palette.accent_text,
-                    style=ft.ButtonStyle(
-                        shape=ft.RoundedRectangleBorder(radius=10),
-                        padding=ft.Padding.symmetric(horizontal=12),
-                    ),
-                    on_click=lambda _e: on_new_chat(),
-                ),
+                _OpenProjectButton(palette, on_workspace),
                 *search_row,
                 ft.Column(
                     group_controls,
@@ -320,60 +463,7 @@ def SidebarView(
                     scroll=ft.ScrollMode.AUTO,
                     expand=True,
                 ),
-                ft.Container(
-                    content=ft.Row(
-                        [
-                            ft.Container(
-                                width=30,
-                                height=30,
-                                bgcolor=palette.accent_soft,
-                                border_radius=8,
-                                alignment=ft.Alignment.CENTER,
-                                content=ft.Icon(
-                                    ft.Icons.FOLDER_OPEN,
-                                    size=16,
-                                    color=palette.accent,
-                                ),
-                            ),
-                            ft.Column(
-                                [
-                                    ft.Text(
-                                        workspace_name,
-                                        size=12,
-                                        weight=ft.FontWeight.W_600,
-                                        color=palette.text,
-                                        max_lines=1,
-                                        overflow=ft.TextOverflow.ELLIPSIS,
-                                    ),
-                                    ft.Text(
-                                        workspace_path,
-                                        size=11,
-                                        color=palette.text_tertiary,
-                                        max_lines=1,
-                                        overflow=ft.TextOverflow.ELLIPSIS,
-                                    ),
-                                ],
-                                spacing=0,
-                                tight=True,
-                                expand=True,
-                            ),
-                            ft.Icon(
-                                ft.Icons.SWAP_HORIZ,
-                                size=15,
-                                color=palette.text_tertiary,
-                            ),
-                        ],
-                        spacing=8,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    bgcolor=palette.surface,
-                    border=ft.Border.all(1, palette.border),
-                    border_radius=10,
-                    padding=ft.Padding.symmetric(horizontal=10, vertical=7),
-                    tooltip="Switch workspace · ⌘O",
-                    on_click=lambda _e: on_workspace(),
-                    ink=True,
-                ),
+                ft.Divider(height=1, color=palette.border),
                 ft.Container(
                     content=ft.Row(
                         [

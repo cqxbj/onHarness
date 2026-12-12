@@ -11,6 +11,7 @@ from typing import TypedDict
 
 APP_DIR = "on-harness"
 CONFIG_NAME = "config.json"
+PERMISSIONS_NAME = "permissions.json"
 
 # ---------------------------------------------------------------------------
 # Context window & compaction policy
@@ -139,6 +140,48 @@ def _positive_int(value: object) -> int | None:
     return value
 
 
+def update_core_config(
+    current: CoreConfig,
+    *,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    context_window: int | None = None,
+    compact_at_percent: int | None = None,
+    shell_backend_mode: str | None = None,
+) -> CoreConfig:
+    """Validate and apply partial updates onto ``current``."""
+    next_window = current.context_window
+    if context_window is not None:
+        if isinstance(context_window, bool) or context_window <= 0:
+            raise ValueError("context_window must be a positive integer")
+        next_window = int(context_window)
+
+    next_compact = current.compact_at_percent
+    if compact_at_percent is not None:
+        if (
+            isinstance(compact_at_percent, bool)
+            or not (1 <= compact_at_percent <= COMPACT_PERCENT_MAX)
+        ):
+            raise ValueError(
+                f"compact_at_percent must be between 1 and {COMPACT_PERCENT_MAX}"
+            )
+        next_compact = int(compact_at_percent)
+
+    return CoreConfig(
+        api_key=current.api_key if api_key is None else api_key.strip(),
+        base_url=current.base_url if base_url is None else base_url.strip(),
+        model=current.model if model is None else model.strip(),
+        context_window=next_window,
+        compact_at_percent=next_compact,
+        shell_backend_mode=(
+            current.shell_backend_mode
+            if shell_backend_mode is None
+            else shell_backend_mode
+        ),
+    )
+
+
 def load_core_config(path: Path) -> CoreConfig:
     """Load core config from the user JSON file, falling back to defaults."""
     try:
@@ -195,6 +238,10 @@ def user_config_path() -> Path:
 
 def user_mcp_path() -> Path:
     return user_dir() / "mcp.json"
+
+
+def user_permissions_path() -> Path:
+    return user_dir() / PERMISSIONS_NAME
 
 
 def user_skills_dir() -> Path:

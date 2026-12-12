@@ -133,6 +133,30 @@ class SessionStore:
         }
         self._write_json(self.index_path, payload)
 
+    def save(
+        self,
+        session_id: str,
+        workspace: Path,
+        archive: Mapping[str, object],
+        extra: Mapping[str, object] | None = None,
+    ) -> None:
+        """Write record first, then append to index if not yet tracked."""
+        self.write_record(
+            session_id, workspace, archive, {} if extra is None else extra
+        )
+        order = self.read_index([])
+        if session_id not in order:
+            self.write_index((*order, session_id))
+
+    def remove(self, session_id: str) -> None:
+        """Remove from index first, then delete the record file."""
+        if not is_valid_session_id(session_id):
+            raise SessionStoreError(f"invalid session id: {session_id!r}")
+        order = self.read_index([])
+        if session_id in order:
+            self.write_index(tuple(sid for sid in order if sid != session_id))
+        self.delete(session_id)
+
     def delete(self, session_id: str) -> None:
         if not is_valid_session_id(session_id):
             raise SessionStoreError(f"invalid session id: {session_id!r}")

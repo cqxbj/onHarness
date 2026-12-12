@@ -54,8 +54,10 @@ def App(host: DesktopHost):
         [desktop.appearance, desktop.accent, brightness],
     )
     content_width = ft.use_memo(
-        lambda: content_width_for(ui.viewport_width),
-        [ui.viewport_width],
+        lambda: content_width_for(
+            ui.viewport_width, sidebar_open=ui.sidebar_open
+        ),
+        [ui.viewport_width, ui.sidebar_open],
     )
     input_lines = ft.use_memo(
         lambda: input_max_lines_for(ui.viewport_height),
@@ -84,8 +86,8 @@ def App(host: DesktopHost):
     def pick_workspace() -> None:
         host.page.run_task(host.pick_workspace)
 
-    def new_chat() -> None:
-        host.page.run_task(host.new_chat)
+    def new_chat(workspace: str | None = None) -> None:
+        host.page.run_task(host.new_chat, workspace)
 
     page = ui.page
     if page == "settings":
@@ -155,6 +157,8 @@ def App(host: DesktopHost):
             subtitle=subtitle,
             show_back=page != "chat",
             on_back=host.close_page,
+            sidebar_open=ui.sidebar_open,
+            on_toggle_sidebar=host.toggle_sidebar,
         ),
         ft.Container(content=content, expand=True),
         # Hidden, not unmounted: the composer draft survives a trip through
@@ -198,19 +202,21 @@ def App(host: DesktopHost):
         ),
     ]
     root_controls: list[ft.Control] = [
-        SidebarView(
-            palette,
-            version=host.engine.display_version,
-            workspace_name=ui.workspace_name,
-            workspace_path=ui.workspace_path,
-            busy=ui.busy,
-            settings_selected=page == "settings",
-            sessions=ui.sessions,
-            on_new_chat=new_chat,
-            on_workspace=pick_workspace,
-            on_settings=host.open_settings,
-            on_select_session=host.switch_session,
-            on_close_session=host.request_close_session,
+        ft.Container(
+            content=SidebarView(
+                palette,
+                version=host.engine.display_version,
+                busy=ui.busy,
+                settings_selected=page == "settings",
+                sessions=ui.sessions,
+                on_new_chat=new_chat,
+                on_workspace=pick_workspace,
+                on_settings=host.open_settings,
+                on_select_session=host.switch_session,
+                on_close_session=host.request_close_session,
+                on_toggle_sidebar=host.toggle_sidebar,
+            ),
+            visible=ui.sidebar_open,
         ),
         ft.Column(
             main_controls,

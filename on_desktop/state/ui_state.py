@@ -43,6 +43,7 @@ class UiState:
 
     busy: bool = False
     page: Page = "chat"
+    sidebar_open: bool = True
     configured: bool = False
     viewport_width: float = 0.0
     viewport_height: float = 0.0

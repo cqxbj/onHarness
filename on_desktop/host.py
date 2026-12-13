@@ -57,9 +57,11 @@ from .ui.approval import approval_content, approval_title
 from .ui.theme import (
     SIDEBAR_WIDTH,
     Palette,
+    build_flet_theme,
     content_width_for,
     normalize_accent,
     normalize_appearance,
+    popover_shadow,
     resolve_palette,
 )
 
@@ -100,6 +102,10 @@ class _SessionEntry:
     activity_model_calls: int = 0
     # Avoid repeating the same storage failure on every save point.
     save_warning_shown: bool = False
+    # Draft sessions stay memory-only and hidden from the sidebar until the
+    # user sends a message; persisted tracks whether a record exists on disk.
+    draft: bool = False
+    persisted: bool = False
 
 
 class DesktopHost:
@@ -117,7 +123,7 @@ class DesktopHost:
         persist: bool = True,
         fallback_workspace: Path,
     ) -> None:
-        """Seed from restored entries; mount() always opens a fresh blank chat.
+        """Seed from restored entries; mount() opens a fresh in-memory draft.
 
         ``fallback_workspace`` is where that fresh conversation is created
         (and where restoration falls back when a saved workspace vanished).
@@ -132,6 +138,7 @@ class DesktopHost:
                 transcript=item.transcript,
                 title=item.title,
                 last_active_at=item.last_active_at,
+                persisted=True,
             )
         self.desktop_config = desktop_config
         self.desktop_path = desktop_path
@@ -185,6 +192,8 @@ class DesktopHost:
         transcript: Transcript | None = None,
         title: str | None = None,
         last_active_at: float | None = None,
+        draft: bool = False,
+        persisted: bool = False,
     ) -> _SessionEntry:
         entry = _SessionEntry(
             session=session,
@@ -195,6 +204,8 @@ class DesktopHost:
                 if last_active_at is not None
                 else time.time()
             ),
+            draft=draft,
+            persisted=persisted,
         )
         entry.stream = TranscriptStream(
             lambda mutator: self._apply_transcript(entry, mutator)
@@ -221,10 +232,11 @@ class DesktopHost:
     def _save_entry(self, entry: _SessionEntry) -> None:
         """Persist one idle entry through Engine.
 
+        Untouched blank drafts stay in memory until the user sends a message.
         Storage failures never change a turn's outcome: they add one visible
         note and leave the previous record untouched.
         """
-        if not self._persist:
+        if not self._persist or entry.draft:
             return
         try:
             self.engine.save_session(
@@ -238,6 +250,7 @@ class DesktopHost:
         except Exception as exc:  # noqa: BLE001 - keep the turn alive
             self._mark_save_failure(entry, exc)
         else:
+            entry.persisted = True
             entry.save_warning_shown = False
 
     def _mark_save_failure(
@@ -283,7 +296,10 @@ class DesktopHost:
     @property
     def configured(self) -> bool:
         """Derived from the live config, so it can never go stale."""
-        return bool(self.core_config["api_key"] and self.core_config["model"])
+        return any(
+            bool(item.get("has_api_key") and item.get("model"))
+            for item in self.engine.connections()
+        )
 
     def _palette(self) -> Palette:
         return resolve_palette(
@@ -298,6 +314,10 @@ class DesktopHost:
         workspace = Path(str(view["workspace"]))
         tabs: list[SessionTab] = []
         for item in self._entries.values():
+            # Uncommitted blank drafts live in the main area only and do not
+            # appear in the sidebar until the user sends a message.
+            if item.draft:
+                continue
             item_view = item.session.snapshot()
             item_workspace = Path(str(item_view["workspace"]))
             tabs.append(
@@ -317,11 +337,14 @@ class DesktopHost:
             page=self._page,
             sidebar_open=self._sidebar_open,
             configured=self.configured,
+            active_session_id=self._active_id,
+            is_draft=entry.draft,
             viewport_width=float(getattr(self.page, "width", 0) or 0),
             viewport_height=float(getattr(self.page, "height", 0) or 0),
             workspace_name=workspace.name or str(workspace),
             workspace_path=format_workspace(workspace),
-            model_name=str(view["model_name"]),
+            connection_name=str(view["connection_name"]),
+            connections=self.engine.connections(),
             agent_names=tuple(view["agent_names"]),  # type: ignore[arg-type]
             agent_name=str(view["agent_name"]),
             effort=str(view["reasoning_effort"]),
@@ -529,8 +552,9 @@ class DesktopHost:
                 self._entries.pop(session_id, None)
                 await self._close_quietly(entry.session)
 
-        # Always open a fresh blank conversation on launch; restored entries
-        # remain in the sidebar and are never rewritten on mount.
+        # Always open a fresh in-memory blank conversation on launch; restored
+        # entries remain in the sidebar and are never rewritten on mount, and
+        # the blank draft is not persisted until the user sends a message.
         await self._open_session(self._fallback_workspace)
         if not self._entries:
             raise RuntimeError("could not open any session")
@@ -565,10 +589,7 @@ class DesktopHost:
             "light": ft.ThemeMode.LIGHT,
             "dark": ft.ThemeMode.DARK,
         }.get(mode, ft.ThemeMode.SYSTEM)
-        self.page.theme = ft.Theme(
-            color_scheme_seed=palette.accent,
-            use_material3=True,
-        )
+        self.page.theme = build_flet_theme(palette)
         self.page.bgcolor = palette.bg
         if self.page.window is not None:
             self.page.window.bgcolor = palette.bg
@@ -612,6 +633,9 @@ class DesktopHost:
 
         session = entry.session
         self._seed_composer("")
+        # Sending the first message promotes a blank draft into a real session
+        # so it immediately appears in the sidebar and persists at turn end.
+        entry.draft = False
         self._set_busy(entry, True)
         self._event(entry, add_user, text)
         if entry.title is None:
@@ -703,8 +727,19 @@ class DesktopHost:
             self._set_desktop(self.desktop_config)
         self._refresh()
 
+    async def _discard_drafts(self, *, keep: str = "") -> None:
+        """Close and drop any unused blank drafts other than ``keep``."""
+        stale = [
+            (sid, item)
+            for sid, item in list(self._entries.items())
+            if sid != keep and item.draft and not item.busy
+        ]
+        for sid, item in stale:
+            self._entries.pop(sid, None)
+            await self._close_quietly(item.session)
+
     async def _open_session(self, workspace: Path) -> None:
-        """Create, bind, start, and activate a conversation in ``workspace``."""
+        """Create, bind, start, and activate an in-memory draft in ``workspace``."""
         if self._closing:
             return
         previous_active = self._active_id
@@ -712,10 +747,10 @@ class DesktopHost:
         entry: _SessionEntry | None = None
         try:
             session = self.engine.create_session(workspace)
-            entry = self._register_entry(session)
+            entry = self._register_entry(session, draft=True)
             self._active_id = session.session_id
             await self._start_session(entry)
-            self._save_entry(entry)
+            await self._discard_drafts(keep=session.session_id)
             if self._set_transcript is not None:
                 self._set_transcript(lambda _t: entry.transcript)
             self._page = "chat"
@@ -747,6 +782,10 @@ class DesktopHost:
         entry = self._entries.get(session_id)
         if entry is None or session_id == self._active_id:
             return
+        previous = self._entries.get(self._active_id)
+        if previous is not None and previous.draft and not previous.busy:
+            self._entries.pop(self._active_id, None)
+            self.page.run_task(self._close_quietly, previous.session)
         entry.unseen = False
         entry.last_active_at = time.time()
         self._active_id = session_id
@@ -783,7 +822,7 @@ class DesktopHost:
         # points at the session being deleted.
         if was_active and self._entries:
             self._active_id = next(reversed(self._entries))
-        if self._persist:
+        if self._persist and entry.persisted:
             try:
                 self.engine.delete_session(session_id)
             except Exception as exc:  # noqa: BLE001 - record is orphaned
@@ -825,6 +864,26 @@ class DesktopHost:
         try:
             self.session.set_web_search_enabled(bool(enabled))
         except ValueError:
+            return
+        self._save_entry(self.active)
+        self._refresh()
+
+    def set_session_connection(self, name: str) -> None:
+        """Switch the active conversation to one saved connection."""
+        if self.active.busy or self._closing:
+            return
+        if name == str(self.session.snapshot()["connection_name"]):
+            # Already using this endpoint; keep the session following the
+            # default rather than pinning it for no visible change.
+            return
+        try:
+            self.session.set_connection(name)
+        except (RuntimeError, ValueError) as exc:
+            self._event(
+                self.active,
+                add_note,
+                f"Could not switch connection: {exc}",
+            )
             return
         self._save_entry(self.active)
         self._refresh()
@@ -967,7 +1026,11 @@ class DesktopHost:
             self.page.run_task(self.pick_workspace)
             return
         if command and e.key.isdigit() and e.key != "0":
-            ids = list(self._entries)
+            ids = [
+                sid
+                for sid, item in self._entries.items()
+                if not item.draft
+            ]
             index = int(e.key) - 1
             if 0 <= index < len(ids):
                 self.switch_session(ids[index])
@@ -1013,42 +1076,76 @@ class DesktopHost:
             else:
                 left, right = sidebar_w + 24, 24
             lines = min(8, max(1, self._composer_text.count("\n") + 1))
-            bottom = 110 + (lines - 1) * 21
-            rows = [
-                ft.Container(
-                    content=ft.Text(item.label, size=12, color=palette.text),
-                    padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-                    border_radius=6,
-                    ink=True,
-                    bgcolor=(
-                        palette.code_bg if index == self._highlight else None
-                    ),
-                    on_click=lambda _e, v=item.value: self.pick_suggestion(v),
+            bottom = 144 + (lines - 1) * 21
+            mode_icon = (
+                ft.Icons.BOLT_ROUNDED
+                if suggestions.mode == "command"
+                else ft.Icons.INSERT_DRIVE_FILE_OUTLINED
+            )
+            rows = []
+            for index, item in enumerate(suggestions.items):
+                selected = index == self._highlight
+                rows.append(
+                    ft.Container(
+                        content=ft.Row(
+                            [
+                                ft.Icon(
+                                    mode_icon,
+                                    size=14,
+                                    color=(
+                                        palette.accent
+                                        if selected
+                                        else palette.text_tertiary
+                                    ),
+                                ),
+                                ft.Text(
+                                    item.label,
+                                    size=12,
+                                    weight=(
+                                        ft.FontWeight.W_600
+                                        if selected
+                                        else ft.FontWeight.W_400
+                                    ),
+                                    color=(
+                                        palette.text
+                                        if selected
+                                        else palette.text_secondary
+                                    ),
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                    expand=True,
+                                ),
+                            ],
+                            spacing=8,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+                        border_radius=6,
+                        ink=True,
+                        bgcolor=(palette.accent_soft if selected else None),
+                        on_click=lambda _e, v=item.value: self.pick_suggestion(v),
+                    )
                 )
-                for index, item in enumerate(suggestions.items)
-            ]
             self._dropdown = ft.Container(
                 content=ft.Column(
                     rows,
-                    spacing=0,
+                    spacing=2,
                     tight=True,
                     scroll=ft.ScrollMode.AUTO,
                     # Grow with content, cap so a long list scrolls instead of
                     # overflowing the window.
-                    height=min(len(rows) * 30 + 8, 340),
+                    height=min(len(rows) * 34 + 6, 340),
                 ),
                 left=left,
                 right=right,
                 bottom=bottom,
-                padding=ft.Padding.symmetric(vertical=4),
-                bgcolor=palette.surface_raised,
-                border=ft.Border.all(1, palette.border),
-                border_radius=12,
-                shadow=ft.BoxShadow(
-                    blur_radius=16,
-                    color=palette.shadow,
-                    offset=ft.Offset(0, 4),
-                ),
+                padding=ft.Padding.all(5),
+                bgcolor=palette.surface_raised
+                if palette.is_dark
+                else palette.surface,
+                border=ft.Border.all(1, palette.border_strong),
+                border_radius=10,
+                shadow=popover_shadow(palette),
             )
             overlay.append(self._dropdown)
         self.page.update()
@@ -1100,11 +1197,22 @@ class DesktopHost:
         view = entry.session.snapshot()
         dialog = ft.AlertDialog(
             modal=True,
+            bgcolor=palette.surface,
+            elevation=4,
+            shape=ft.RoundedRectangleBorder(
+                radius=12, side=ft.BorderSide(1, palette.border_strong)
+            ),
+            title_padding=ft.Padding.only(left=22, right=22, top=20, bottom=8),
+            content_padding=ft.Padding.symmetric(horizontal=22, vertical=8),
+            actions_padding=ft.Padding.only(
+                left=22, right=22, top=12, bottom=18
+            ),
             title=ft.Text(
                 approval_title(name),
                 color=palette.text,
-                size=18,
+                size=17,
                 weight=ft.FontWeight.W_600,
+                style=ft.TextStyle(letter_spacing=-0.2),
             ),
             content=approval_content(
                 palette,
@@ -1114,11 +1222,32 @@ class DesktopHost:
                 str(view["shell_backend"]),
             ),
             actions=[
-                ft.TextButton("Deny", on_click=lambda _e: resolve(False)),
+                ft.OutlinedButton(
+                    "Deny",
+                    style=ft.ButtonStyle(
+                        color=palette.text_secondary,
+                        side=ft.BorderSide(1, palette.border),
+                        shape=ft.RoundedRectangleBorder(radius=8),
+                        padding=ft.Padding.symmetric(
+                            horizontal=16, vertical=10
+                        ),
+                    ),
+                    on_click=lambda _e: resolve(False),
+                ),
                 ft.FilledButton(
                     "Allow once",
                     bgcolor=palette.accent,
                     color=palette.accent_text,
+                    style=ft.ButtonStyle(
+                        elevation=0,
+                        shape=ft.RoundedRectangleBorder(radius=8),
+                        padding=ft.Padding.symmetric(
+                            horizontal=18, vertical=10
+                        ),
+                        text_style=ft.TextStyle(
+                            size=12.5, weight=ft.FontWeight.W_600
+                        ),
+                    ),
                     on_click=lambda _e: resolve(True),
                 ),
             ],
@@ -1167,15 +1296,55 @@ class DesktopHost:
         )
         self._refresh()
 
-    def save_connection(self, changes: Mapping[str, object]) -> None:
-        kwargs: dict[str, object] = {
-            "model": changes["model"],
-            "base_url": changes["base_url"],
-        }
-        if "api_key" in changes:
-            kwargs["api_key"] = changes["api_key"]
-        self._update_core(**kwargs)
+    def _run_connection_action(
+        self,
+        action: Callable[[], object],
+        *,
+        success: str,
+        failure: str,
+    ) -> tuple[str, bool]:
+        """Run one synchronous Engine connection mutation and refresh the UI."""
+        if self._closing:
+            return ("Settings are not available", True)
+        try:
+            action()
+        except Exception as exc:  # noqa: BLE001 - surface validation/save errors
+            return (f"{failure}: {exc}", True)
         self._refresh()
+        return (success, False)
+
+    def save_connection(
+        self,
+        spec: Mapping[str, object],
+        previous_name: str | None = None,
+        set_default: bool = False,
+    ) -> tuple[str, bool]:
+        """Add or update one saved connection; returns a (message, error) status."""
+        return self._run_connection_action(
+            lambda: self.engine.save_connection(
+                spec,
+                previous_name=previous_name,
+                set_default=set_default,
+            ),
+            success="Saved",
+            failure="Save failed",
+        )
+
+    def delete_connection(self, name: str) -> tuple[str, bool]:
+        """Delete one saved connection; returns a (message, error) status."""
+        return self._run_connection_action(
+            lambda: self.engine.delete_connection(name),
+            success="Deleted",
+            failure="Delete failed",
+        )
+
+    def set_default_connection(self, name: str) -> tuple[str, bool]:
+        """Mark one saved connection as the default; returns a status tuple."""
+        return self._run_connection_action(
+            lambda: self.engine.set_default_connection(name),
+            success="Saved",
+            failure="Update failed",
+        )
 
     def save_shell(self, shell_backend_mode: str) -> str:
         """Persist sandbox mode, apply it to the live session, return the backend."""

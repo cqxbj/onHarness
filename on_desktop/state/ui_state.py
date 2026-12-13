@@ -45,11 +45,14 @@ class UiState:
     page: Page = "chat"
     sidebar_open: bool = True
     configured: bool = False
+    active_session_id: str = ""
+    is_draft: bool = False
     viewport_width: float = 0.0
     viewport_height: float = 0.0
     workspace_name: str = ""
     workspace_path: str = ""
-    model_name: str = ""
+    connection_name: str = ""
+    connections: tuple[Mapping[str, object], ...] = ()
     agent_names: tuple[str, ...] = ()
     agent_name: str = ""
     effort: str = ""

@@ -1,13 +1,13 @@
 """Live status cluster for the composer's control row.
 
-Visible surface is the model name and the context percentage; the activity line
-and the detailed numbers live in the tooltip. The telemetry belongs to the
-input box, not the conversation stream.
+Visible surface is context usage (tokens + percentage); the activity line and
+the detailed numbers live in the tooltip. The telemetry belongs to the input
+box, not the conversation stream.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 
 import flet as ft
 
@@ -51,8 +51,10 @@ def _percent(ratio: float) -> str:
     return "<1%" if 0 < ratio < 0.01 else f"{ratio * 100:.0f}%"
 
 
-def _model_label(model: str) -> str:
-    return model if len(model) <= 28 else f"{model[:27]}…"
+def _token_range(usage: Mapping[str, object]) -> str:
+    used = int(usage.get("context_tokens", 0))
+    window = int(usage.get("window", 0))
+    return f"{compact_tokens(used)} / {compact_tokens(window)}"
 
 
 def _details(
@@ -63,10 +65,8 @@ def _details(
     # The activity line is no longer visible, so the tooltip always carries it.
     parts: list[str] = [_activity_text(activity)]
     if usage is not None:
-        used = int(usage.get("context_tokens", 0))
-        window = int(usage.get("window", 0))
         parts.append(
-            f"Context {compact_tokens(used)} / {compact_tokens(window)} "
+            f"Context {_token_range(usage)} "
             f"tokens ({_percent(_ratio(usage))})"
         )
         hit = usage.get("cache_hit_ratio")
@@ -102,55 +102,49 @@ def status_pill(
     usage: Mapping[str, object] | None,
     activity: ActivitySnapshot,
     shell_backend: str,
-    model_name: str = "",
-    on_model: Callable[[], None] | None = None,
 ) -> ft.Container:
-    """Compose the composer-row status cluster (model + context percent)."""
+    """Compose the composer-row context cluster (tokens + percentage)."""
     details = _details(usage, activity, shell_backend) or None
+    controls: list[ft.Control] = []
     if usage is not None:
         ratio = _ratio(usage)
-        label = _percent(ratio)
-        color = _percent_color(ratio, palette)
-    else:
-        # No conversation yet: no percentage to show, but keep the hover target.
-        label = "—"
-        color = palette.text_tertiary
-
-    controls: list[ft.Control] = []
-    if model_name:
-        model_text = ft.Text(
-            _model_label(model_name),
-            size=11,
-            color=palette.text_tertiary,
-            max_lines=1,
-            overflow=ft.TextOverflow.ELLIPSIS,
-        )
-        if on_model is not None:
-            controls.append(
-                ft.Container(
-                    content=model_text,
-                    tooltip="Model settings",
-                    on_click=lambda _e: on_model(),
-                    ink=True,
-                    border_radius=4,
-                )
+        # The model name lives on the connection chip; this slot now carries
+        # the raw context budget so the percentage has a scale.
+        if int(usage.get("window", 0)) > 0:
+            controls.extend(
+                [
+                    ft.Text(
+                        _token_range(usage),
+                        size=11,
+                        font_family="monospace",
+                        color=palette.text_tertiary,
+                    ),
+                    ft.Text("·", size=11, color=palette.text_tertiary),
+                ]
             )
-        else:
-            controls.append(model_text)
-        controls.append(ft.Text("·", size=11, color=palette.text_tertiary))
-    controls.append(ft.Text(label, size=11, color=color))
+        controls.append(
+            ft.Text(
+                _percent(ratio),
+                size=11,
+                weight=ft.FontWeight.W_600,
+                font_family="monospace",
+                color=_percent_color(ratio, palette),
+            )
+        )
+    else:
+        # No conversation yet: no usage to show, but keep the hover target.
+        controls.append(ft.Text("—", size=11, color=palette.text_tertiary))
 
     return ft.Container(
         content=ft.Row(
             controls,
-            spacing=6,
+            spacing=5,
             tight=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        # Same fill as the composer card: no outline, no visible block, but
-        # still one painted hit target for the single tooltip.
+        # Flat borderless readout blended into the composer toolbar.
         bgcolor=palette.surface,
-        border_radius=999,
-        padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+        border_radius=6,
+        padding=ft.Padding.symmetric(horizontal=8, vertical=4),
         tooltip=details,
     )

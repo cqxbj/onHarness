@@ -1,17 +1,27 @@
-"""Public core coordinator (``Engine``) and per-conversation handle (``Session``).
+"""Public core facade: Engine (app coordinator) and Session (one conversation).
 
-``Engine`` is the single application-level coordinator over ``on_core._internal``;
-``Session`` is the handle for one active conversation.
+All data crossing this boundary is plain Python built-in types (dict / tuple /
+primitives); frontends never import on_core._internal.
 
-Design rules for this boundary:
-- Frontends depend on only two classes: ``Engine`` and ``Session``.
-- All data crossing the boundary (config, info, snapshots, usage, skills,
-  commands, MCP servers) is plain Python built-in data (``dict`` / ``tuple`` /
-  primitives).
-- Every public method documents its exact input shape and return format.
-- ``Engine`` and ``Session`` enforce their own lifecycle, concurrency (busy), and
-  crash-safe persistence invariants rather than relying on frontends to uphold
-  them.
+Engine()
+  lifecycle:   open(), close(), async with Engine()
+  config:      config, config_dir, skills_dir, mcp_path, update_config(...)
+  connections: provider_presets(), connections(), save_connection(...),
+               delete_connection(name), set_default_connection(name)
+  sessions:    create_session(workspace), restore_sessions(fallback_workspace),
+               save_session(session_id, extra=...), delete_session(session_id)
+  mcp:         mcp_servers(), save_mcp_server(...), toggle_mcp_server(...),
+               delete_mcp_server(name), reload_mcp()
+  constants:   display_version, effort_choices, shell_mode_choices,
+               mcp_transport_choices, compact_percent_max
+
+Session (created via Engine)
+  lifecycle:   open(...), close()
+  turns:       submit(text), compact()
+  settings:    switch_agent(name), set_reasoning_effort(effort),
+               set_web_search_enabled(enabled), set_connection(name)
+  views:       session_id, busy, snapshot(), context_usage(),
+               commands(), suggest_files(partial), skills()
 """
 
 from __future__ import annotations
@@ -119,21 +129,24 @@ class Engine:
 
     @property
     def config(self) -> dict[str, object]:
-        """Return a copy of the active core configuration.
+        """Return a copy of the active core runtime configuration.
 
         Returns:
             ``dict`` with keys::
 
                 {
-                    "model": str,                # Model identifier ("" if unset)
-                    "base_url": str,             # Custom base URL ("" for OpenAI default)
-                    "api_key": str,              # Provider API key ("" if unset)
-                    "context_window": int,       # Context token budget
+                    "default_connection": str,   # Name of the default connection ("" if none)
+                    "context_window": int,       # Global context token budget
                     "compact_at_percent": int,   # Compaction threshold (1..compact_percent_max)
                     "shell_backend_mode": str,   # One of Engine.shell_mode_choices
                 }
         """
-        return asdict(self._config)
+        return {
+            "default_connection": self._config.default_connection,
+            "context_window": self._config.context_window,
+            "compact_at_percent": self._config.compact_at_percent,
+            "shell_backend_mode": self._config.shell_backend_mode,
+        }
 
     @property
     def config_dir(self) -> Path:
@@ -157,19 +170,15 @@ class Engine:
     def update_config(
         self,
         *,
-        model: str | None = None,
-        base_url: str | None = None,
-        api_key: str | None = None,
         context_window: int | None = None,
         compact_at_percent: int | None = None,
         shell_backend_mode: str | None = None,
     ) -> dict[str, object]:
-        """Update selected configuration fields, persist to disk, and sync live sessions.
+        """Update selected runtime configuration fields, persist to disk, and sync live sessions.
 
         Refuses updates while any owned session is actively running a turn.
         Only passed keyword arguments are modified; omitted arguments (or
-        ``None``) stay unchanged. Passing ``base_url=""`` clears the custom
-        base URL. Raises ``ValueError`` for invalid values and
+        ``None``) stay unchanged. Raises ``ValueError`` for invalid values and
         ``RuntimeError`` if the engine is closed or a conversation is busy.
 
         Returns:
@@ -179,18 +188,156 @@ class Engine:
         self._require_idle("update configuration")
         updated = _config.update_core_config(
             self._config,
-            model=model,
-            base_url=base_url,
-            api_key=api_key,
             context_window=context_window,
             compact_at_percent=compact_at_percent,
             shell_backend_mode=shell_backend_mode,
         )
+        self._apply_config_update(updated)
+        return self.config
+
+    def _apply_config_update(
+        self,
+        updated: _config.CoreConfig,
+        *,
+        renamed_connection: tuple[str, str] | None = None,
+    ) -> None:
         _config.save_core_config(_config.user_config_path(), updated)
         self._config = updated
         for session in list(self._sessions.values()):
-            session._runtime.apply_config(updated)
-        return asdict(updated)
+            session._runtime.apply_config(
+                updated,
+                renamed_connection=renamed_connection,
+            )
+
+    # -- connections -----------------------------------------------------
+
+    def provider_presets(self) -> tuple[dict[str, str], ...]:
+        """Return built-in LLM provider presets for connection setup.
+
+        Returns:
+            ``tuple[dict[str, str], ...]`` where each item has keys::
+
+                {
+                    "id": str,          # "opencode" | "deepseek" | "openai" | "custom"
+                    "label": str,       # Display label, e.g. "OpenCode Go"
+                    "base_url": str,    # Pre-filled base URL ("" for OpenAI default / Custom)
+                    "model_hint": str,  # Example model placeholder
+                }
+        """
+        return tuple(
+            {
+                "id": preset.id,
+                "label": preset.label,
+                "base_url": preset.base_url,
+                "model_hint": preset.model_hint,
+            }
+            for preset in _config.PROVIDER_PRESETS
+        )
+
+    def connections(self) -> tuple[dict[str, object], ...]:
+        """Return all saved LLM connections in config order.
+
+        Secrets are never exposed in list views; ``has_api_key`` reports
+        whether a key is stored.
+
+        Returns:
+            ``tuple[dict, ...]`` where each item has keys::
+
+                {
+                    "name": str,            # Unique connection name
+                    "provider": str,        # Preset id ("opencode"|"deepseek"|"openai"|"custom")
+                    "provider_label": str,  # Display label, e.g. "OpenCode Go"
+                    "base_url": str,        # Endpoint base URL ("" for OpenAI default)
+                    "model": str,           # Model identifier
+                    "has_api_key": bool,    # Whether an API key is configured
+                    "is_default": bool,     # True for the default connection
+                }
+        """
+        default = _config.resolve_connection(self._config)
+        default_name = default.name if default is not None else ""
+        return tuple(
+            {
+                "name": conn.name,
+                "provider": conn.provider,
+                "provider_label": _config.PROVIDER_LABELS[conn.provider],
+                "base_url": conn.base_url,
+                "model": conn.model,
+                "has_api_key": bool(conn.api_key),
+                "is_default": conn.name == default_name,
+            }
+            for conn in self._config.connections
+        )
+
+    def save_connection(
+        self,
+        spec: Mapping[str, object],
+        *,
+        previous_name: str | None = None,
+        set_default: bool = False,
+    ) -> tuple[dict[str, object], ...]:
+        """Add or update one saved connection, persist, and sync live sessions.
+
+        Refuses updates while any owned session is actively running a turn.
+        When editing an existing connection (``previous_name`` set), omitting
+        ``api_key`` or passing ``""`` preserves the stored key (if one exists).
+
+        Args:
+            spec: Dict describing the connection::
+
+                {
+                    "name": str,       # Required, unique
+                    "provider": str,   # Optional; "opencode"|"deepseek"|"openai"|"custom"
+                    "base_url": str,   # Optional ("" for OpenAI default)
+                    "model": str,      # Required
+                    "api_key": str,    # Required for new/keyless; optional on edit to keep existing
+                }
+
+            previous_name: Existing connection name when editing or renaming
+                (``None`` to add).
+            set_default: Also mark this connection as the default.
+
+        Returns:
+            Updated :meth:`connections` tuple.
+        """
+        self._require_open()
+        self._require_idle("update connections")
+        updated, renamed = _config.save_connection_config(
+            self._config,
+            spec,
+            previous_name=previous_name,
+            set_default=set_default,
+        )
+        self._apply_config_update(updated, renamed_connection=renamed)
+        return self.connections()
+
+    def delete_connection(self, name: str) -> tuple[dict[str, object], ...]:
+        """Delete one saved connection, persist, and sync live sessions.
+
+        Sessions pinned to the deleted connection fall back to the new default.
+        Refuses updates while any owned session is actively running a turn.
+
+        Returns:
+            Updated :meth:`connections` tuple.
+        """
+        self._require_open()
+        self._require_idle("delete connections")
+        updated = _config.delete_connection_config(self._config, name)
+        self._apply_config_update(updated)
+        return self.connections()
+
+    def set_default_connection(self, name: str) -> tuple[dict[str, object], ...]:
+        """Set one saved connection as the default for new conversations.
+
+        Refuses updates while any owned session is actively running a turn.
+
+        Returns:
+            Updated :meth:`connections` tuple.
+        """
+        self._require_open()
+        self._require_idle("change default connection")
+        updated = _config.set_default_connection_config(self._config, name)
+        self._apply_config_update(updated)
+        return self.connections()
 
     # -- sessions & persistence ------------------------------------------
 
@@ -199,7 +346,7 @@ class Engine:
             if self._sessions.get(closed.session_id) is closed:
                 self._sessions.pop(closed.session_id, None)
 
-        session = Session(runtime, on_close=_detach)
+        session = Session(runtime, _detach=_detach)
         self._sessions[session.session_id] = session
         return session
 
@@ -216,7 +363,7 @@ class Engine:
         self._require_open()
         archive = _archive.new_session_archive(workspace)
         return self._wrap(
-            _factory.assemble_session(self._config, archive, mcp=self._mcp)
+            _factory.build_session_runtime(self._config, archive, mcp=self._mcp)
         )
 
     def restore_sessions(
@@ -276,7 +423,7 @@ class Engine:
                     session_archive, workspace=Path(workspace).expanduser()
                 )
                 session = self._wrap(
-                    _factory.assemble_session(
+                    _factory.build_session_runtime(
                         self._config, session_archive, mcp=self._mcp
                     )
                 )
@@ -460,11 +607,11 @@ class Session:
         self,
         runtime: _SessionRuntime,
         *,
-        on_close: Callable[[Session], None] | None = None,
+        _detach: Callable[[Session], None] | None = None,
     ) -> None:
         self._runtime = runtime
         self._state: Literal["created", "open", "closed"] = "created"
-        self._on_close = on_close
+        self._detach = _detach
 
     @property
     def session_id(self) -> str:
@@ -547,10 +694,10 @@ class Session:
         if self._state == "closed":
             return
         self._state = "closed"
-        on_close = self._on_close
-        self._on_close = None
-        if on_close is not None:
-            on_close(self)
+        detach = self._detach
+        self._detach = None
+        if detach is not None:
+            detach(self)
         await self._runtime.close()
 
     # -- turns -----------------------------------------------------------
@@ -605,6 +752,15 @@ class Session:
         self._require_mutable()
         self._runtime.set_web_search_enabled(enabled)
 
+    def set_connection(self, name: str) -> None:
+        """Switch this conversation's saved LLM connection while idle.
+
+        ``name`` must match one entry from :meth:`Engine.connections`. The
+        selection is stored in the session archive when saved.
+        """
+        self._require_mutable()
+        self._runtime.set_connection(name)
+
     # -- views -----------------------------------------------------------
 
     def snapshot(self) -> dict[str, object]:
@@ -617,6 +773,7 @@ class Session:
                     "agent_names": tuple[str, ...],   # Available profiles, e.g. ("build", "plan")
                     "agent_name": str,                # Active profile name
                     "model_name": str,                # Active model identifier
+                    "connection_name": str,           # Active saved connection name ("" if unset)
                     "reasoning_effort": str,          # One of Engine.effort_choices
                     "workspace": str,                 # Resolved workspace directory
                     "shell_backend": str,             # Active shell backend label

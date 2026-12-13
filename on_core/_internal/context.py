@@ -139,8 +139,8 @@ def clear_context(context: Context) -> None:
     context.messages[:] = context.messages[:1]
     clear_usage(context)
     # /clear starts a fresh conversation; session-cumulative cache stats reset
-    # with it. Compaction and connection switches call clear_usage directly and
-    # deliberately keep them.
+    # with it. Compaction calls clear_usage directly and deliberately keeps
+    # them; connection switches do not touch usage at all.
     context.total_cached_tokens = 0
     context.total_cache_prompt_tokens = 0
 
@@ -303,7 +303,7 @@ def record_usage(context: Context, usage: dict[str, int] | None) -> None:
 
 
 def clear_usage(context: Context) -> None:
-    """Forget the latest measurement (e.g. after a connection change)."""
+    """Forget the latest measurement after the history itself changed."""
     context.last_prompt_tokens = 0
     context.last_completion_tokens = 0
     context.last_usage_available = False
@@ -331,9 +331,9 @@ def _effective_context_tokens(context: Context) -> int:
     """The token count policy and UI act on: measured usage, else the estimate.
 
     Measured always wins (input + output of the latest request). Without it
-    (an endpoint that omits usage, or the state right after a connection
-    change or compaction), fall back to a message-length estimate so
-    compaction and the hard stop stay alive. Each message contributes its
+    (an endpoint that omits usage, or the state right after compaction or
+    /clear), fall back to a message-length estimate so compaction and the
+    hard stop stay alive. Each message contributes its
     content, tool-call name/arguments, and reasoning, plus a fixed protocol
     overhead; _estimate_tokens is the shared string heuristic.
     """

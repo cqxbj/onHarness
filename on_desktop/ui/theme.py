@@ -1,19 +1,23 @@
-"""App-style palettes: light/dark surfaces plus a small accent palette.
+"""Flat, crisp desktop palettes and global Flet theme builder.
 
-Each palette has a neutral canvas, sidebar, raised surfaces, hairline borders,
-and three text levels, so the shell reads like a desktop app rather than a
-terminal color scheme.
+Visual hierarchy comes from tonal surface contrast, disciplined typography,
+and 1px hairline borders rather than drop shadows or gradients.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+import flet as ft
+
 APPEARANCE_CHOICES: tuple[str, ...] = ("system", "light", "dark")
 DEFAULT_APPEARANCE = "system"
 DEFAULT_ACCENT = "violet"
 
 SIDEBAR_WIDTH = 248
+
+# Shared micro-interaction timing for flat hover/active transitions.
+HOVER_ANIM = ft.Animation(120, ft.AnimationCurve.EASE_OUT)
 
 # The content column scales with the window: about 80% of the area beside the
 # sidebar, clamped so small windows stay usable and very wide windows keep a
@@ -67,32 +71,32 @@ ACCENTS: dict[str, Accent] = {
         label="Violet",
         light="#6d4aff",
         dark="#a78bfa",
-        light_soft="#ede9ff",
-        dark_soft="#241d3d",
+        light_soft="#f0ecff",
+        dark_soft="#221c3b",
     ),
     "blue": Accent(
         key="blue",
         label="Blue",
         light="#2563eb",
         dark="#60a5fa",
-        light_soft="#e8f0fe",
-        dark_soft="#16263d",
+        light_soft="#eaf1ff",
+        dark_soft="#16253c",
     ),
     "teal": Accent(
         key="teal",
         label="Teal",
         light="#0d9488",
         dark="#2dd4bf",
-        light_soft="#e0f5f2",
-        dark_soft="#11302e",
+        light_soft="#e4f6f4",
+        dark_soft="#112e2c",
     ),
     "green": Accent(
         key="green",
         label="Green",
         light="#16a34a",
         dark="#4ade80",
-        light_soft="#e6f6ea",
-        dark_soft="#132b1b",
+        light_soft="#e7f7ec",
+        dark_soft="#132b1c",
     ),
     "orange": Accent(
         key="orange",
@@ -107,8 +111,8 @@ ACCENTS: dict[str, Accent] = {
         label="Rose",
         light="#db2777",
         dark="#f472b6",
-        light_soft="#fdebf3",
-        dark_soft="#3a1828",
+        light_soft="#fcecf3",
+        dark_soft="#381828",
     ),
 }
 
@@ -155,44 +159,167 @@ class Palette:
 
 
 _LIGHT_BASE = {
-    "bg": "#f6f7f9",
-    "sidebar": "#eef1f4",
+    "bg": "#fafafa",
+    "sidebar": "#f3f4f6",
     "surface": "#ffffff",
-    "surface_raised": "#ffffff",
-    "surface_hover": "#e7ebf0",
-    "border": "#dfe3e8",
-    "border_strong": "#c9d0d8",
-    "text": "#1c2128",
-    "text_secondary": "#57606a",
+    "surface_raised": "#f4f5f7",
+    "surface_hover": "#ebedf0",
+    "border": "#e5e7eb",
+    "border_strong": "#d1d5db",
+    "text": "#111418",
+    "text_secondary": "#525a66",
     # Tertiary text carries 11px labels, so it must clear WCAG AA (4.5:1)
     # against bg, surface, and the sidebar alike.
-    "text_tertiary": "#636c78",
-    "code_bg": "#f3f5f7",
-    "green": "#166b2f",
-    "yellow": "#855a00",
-    "red": "#c01c28",
-    "shadow": "#0000001f",
+    "text_tertiary": "#646d7a",
+    "code_bg": "#f4f5f7",
+    "green": "#157347",
+    "yellow": "#8a5a00",
+    "red": "#c82333",
+    "shadow": "#00000014",
 }
 
 _DARK_BASE = {
-    "bg": "#0e1116",
-    "sidebar": "#13161c",
-    "surface": "#171b22",
-    "surface_raised": "#1d222b",
-    "surface_hover": "#242a34",
-    "border": "#272d37",
-    "border_strong": "#39414e",
-    "text": "#e8ecf2",
-    "text_secondary": "#a0aab8",
-    "text_tertiary": "#7d8796",
+    "bg": "#0e1015",
+    "sidebar": "#13161d",
+    "surface": "#171b23",
+    "surface_raised": "#1e232d",
+    "surface_hover": "#252b37",
+    "border": "#242a36",
+    "border_strong": "#374051",
+    "text": "#eef1f6",
+    "text_secondary": "#9da6b6",
+    "text_tertiary": "#848e9f",
     "code_bg": "#0a0c10",
     "green": "#3fb950",
-    "yellow": "#d29922",
+    "yellow": "#d8a12a",
     # Doubles as the Stop button fill, so it must read both as text on
     # surface_hover and under accent_text.
     "red": "#ff6b63",
-    "shadow": "#00000066",
+    "shadow": "#00000055",
 }
+
+
+def popover_shadow(palette: Palette) -> ft.BoxShadow:
+    """Minimal Z-layer separation reserved strictly for floating overlays."""
+    return ft.BoxShadow(
+        blur_radius=14,
+        spread_radius=-2,
+        color=palette.shadow,
+        offset=ft.Offset(0, 4),
+    )
+
+
+def segmented_button_style(palette: Palette) -> ft.ButtonStyle:
+    """Flat, crisp segmented button style aligned with hairline cards."""
+    return ft.ButtonStyle(
+        shape=ft.RoundedRectangleBorder(radius=8),
+        side=ft.BorderSide(1, palette.border),
+        elevation=0,
+        padding=ft.Padding.symmetric(horizontal=14, vertical=9),
+        bgcolor={
+            ft.ControlState.SELECTED: palette.accent_soft,
+            ft.ControlState.HOVERED: palette.surface_hover,
+            ft.ControlState.DEFAULT: palette.surface,
+        },
+        color={
+            ft.ControlState.SELECTED: palette.accent,
+            ft.ControlState.DEFAULT: palette.text_secondary,
+        },
+        icon_color={
+            ft.ControlState.SELECTED: palette.accent,
+            ft.ControlState.DEFAULT: palette.text_tertiary,
+        },
+        text_style={
+            ft.ControlState.SELECTED: ft.TextStyle(
+                size=12.5, weight=ft.FontWeight.W_600
+            ),
+            ft.ControlState.DEFAULT: ft.TextStyle(
+                size=12.5, weight=ft.FontWeight.W_500
+            ),
+        },
+        overlay_color=ft.Colors.with_opacity(0.05, palette.accent),
+    )
+
+
+def build_flet_theme(palette: Palette) -> ft.Theme:
+    """Build a flat Material 3 theme aligned with ``palette``."""
+    tooltip_bg = "#1e232d" if palette.is_dark else "#181c23"
+    tooltip_border = "#323a48" if palette.is_dark else "#2b323e"
+    return ft.Theme(
+        color_scheme_seed=palette.accent,
+        use_material3=True,
+        scaffold_bgcolor=palette.bg,
+        canvas_color=palette.bg,
+        divider_color=palette.border,
+        hover_color=palette.surface_hover,
+        splash_color=ft.Colors.with_opacity(0.06, palette.accent),
+        highlight_color=ft.Colors.with_opacity(0.04, palette.accent),
+        popup_menu_theme=ft.PopupMenuTheme(
+            color=palette.surface_raised if palette.is_dark else palette.surface,
+            shadow_color=palette.shadow,
+            elevation=2,
+            shape=ft.RoundedRectangleBorder(
+                radius=10, side=ft.BorderSide(1, palette.border_strong)
+            ),
+            menu_padding=ft.Padding.symmetric(vertical=4),
+        ),
+        dialog_theme=ft.DialogTheme(
+            bgcolor=palette.surface,
+            shadow_color=palette.shadow,
+            elevation=4,
+            shape=ft.RoundedRectangleBorder(
+                radius=12, side=ft.BorderSide(1, palette.border_strong)
+            ),
+            barrier_color=ft.Colors.with_opacity(
+                0.45 if palette.is_dark else 0.24, "#000000"
+            ),
+            actions_padding=ft.Padding.only(left=20, right=20, bottom=16, top=6),
+        ),
+        scrollbar_theme=ft.ScrollbarTheme(
+            thickness=5,
+            radius=999,
+            cross_axis_margin=2,
+            thumb_color={
+                ft.ControlState.HOVERED: ft.Colors.with_opacity(
+                    0.45, palette.text_tertiary
+                ),
+                ft.ControlState.DEFAULT: ft.Colors.with_opacity(
+                    0.22, palette.text_tertiary
+                ),
+            },
+            track_color=ft.Colors.TRANSPARENT,
+            track_border_color=ft.Colors.TRANSPARENT,
+        ),
+        tooltip_theme=ft.TooltipTheme(
+            text_style=ft.TextStyle(
+                size=11.5, color="#eef1f6", weight=ft.FontWeight.W_400
+            ),
+            padding=ft.Padding.symmetric(horizontal=9, vertical=5),
+            decoration=ft.BoxDecoration(
+                bgcolor=tooltip_bg,
+                border=ft.Border.all(1, tooltip_border),
+                border_radius=ft.BorderRadius.all(6),
+            ),
+            wait_duration=350,
+        ),
+        segmented_button_theme=ft.SegmentedButtonTheme(
+            style=segmented_button_style(palette),
+        ),
+        switch_theme=ft.SwitchTheme(
+            track_outline_color={
+                ft.ControlState.SELECTED: ft.Colors.TRANSPARENT,
+                ft.ControlState.DEFAULT: palette.border_strong,
+            },
+            track_color={
+                ft.ControlState.SELECTED: palette.accent,
+                ft.ControlState.DEFAULT: palette.surface_hover,
+            },
+            thumb_color={
+                ft.ControlState.SELECTED: palette.accent_text,
+                ft.ControlState.DEFAULT: palette.text_secondary,
+            },
+        ),
+    )
 
 
 def resolve_brightness(appearance: str, platform_brightness: object = None) -> str:

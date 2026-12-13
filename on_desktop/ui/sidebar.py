@@ -12,7 +12,7 @@ import flet as ft
 
 from ..formatting import format_age
 from ..state.ui_state import SessionTab
-from .theme import SIDEBAR_WIDTH, Palette
+from .theme import HOVER_ANIM, SIDEBAR_WIDTH, Palette
 
 
 def _hover_on(event: object) -> bool:
@@ -22,6 +22,18 @@ def _hover_on(event: object) -> bool:
     return str(data).lower() == "true"
 
 
+def _use_hover() -> tuple[bool, Callable[[object], None]]:
+    """Track pointer hover for one component; returns (hovered, on_hover)."""
+    hovered, set_hovered = ft.use_state(False)
+
+    def on_hover(event: object) -> None:
+        value = _hover_on(event)
+        if value != hovered:
+            set_hovered(value)
+
+    return hovered, on_hover
+
+
 @ft.component
 def SidebarToggleButton(
     palette: Palette,
@@ -29,17 +41,12 @@ def SidebarToggleButton(
     sidebar_open: bool,
     on_click: Callable[[], None],
 ):
-    """Refined 28x28 left-sidebar glyph button (macOS / Linear style)."""
-    hovered, set_hovered = ft.use_state(False)
-
-    def hover(event: object) -> None:
-        value = _hover_on(event)
-        if value != hovered:
-            set_hovered(value)
+    """Flat 28x28 left-sidebar glyph button (macOS / Linear style)."""
+    hovered, hover = _use_hover()
 
     stroke = palette.text if hovered else palette.text_secondary
     left_fill = (
-        ft.Colors.with_opacity(0.22 if hovered else 0.16, stroke)
+        ft.Colors.with_opacity(0.24 if hovered else 0.16, stroke)
         if sidebar_open
         else "transparent"
     )
@@ -72,7 +79,7 @@ def SidebarToggleButton(
         border_radius=7,
         alignment=ft.Alignment.CENTER,
         bgcolor=palette.surface_hover if hovered else "transparent",
-        border=ft.Border.all(1, palette.border) if hovered else None,
+        animate=HOVER_ANIM,
         content=glyph,
         tooltip="Hide sidebar · ⌘B" if sidebar_open else "Show sidebar · ⌘B",
         ink=True,
@@ -81,28 +88,42 @@ def SidebarToggleButton(
     )
 
 
+_INDICATOR_SIZE = 14
+# Fixed trailing slot: shows the age, and swaps to the delete button on hover.
+_TRAILING_WIDTH = 34
+
+
 def _status_indicator(tab: SessionTab, palette: Palette) -> ft.Control:
-    # A fixed 13px slot keeps titles aligned whether the row shows a spinner
-    # or a status dot.
+    # A fixed slot keeps titles aligned whether the row shows a spinner, a
+    # status dot, or the idle chat glyph.
     if tab.busy:
         content: ft.Control = ft.ProgressRing(
-            width=13,
-            height=13,
-            stroke_width=2,
+            width=12,
+            height=12,
+            stroke_width=1.8,
             color=palette.accent,
         )
         tooltip = "Running"
-    else:
+    elif tab.unseen:
         content = ft.Container(
-            width=7,
-            height=7,
-            bgcolor=palette.green if tab.unseen else palette.text_tertiary,
-            border_radius=4,
+            width=7, height=7, bgcolor=palette.green, border_radius=4
         )
-        tooltip = "Finished" if tab.unseen else "Idle"
+        tooltip = "Finished"
+    elif tab.active:
+        content = ft.Container(
+            width=6, height=6, bgcolor=palette.accent, border_radius=3
+        )
+        tooltip = None
+    else:
+        content = ft.Icon(
+            ft.Icons.CHAT_BUBBLE_OUTLINE_ROUNDED,
+            size=12.5,
+            color=palette.text_tertiary,
+        )
+        tooltip = None
     return ft.Container(
-        width=13,
-        height=13,
+        width=_INDICATOR_SIZE,
+        height=_INDICATOR_SIZE,
         alignment=ft.Alignment.CENTER,
         content=content,
         tooltip=tooltip,
@@ -116,63 +137,47 @@ def SessionRow(
     on_select: Callable[[str], None],
     on_close: Callable[[str], None],
 ):
-    hovered, set_hovered = ft.use_state(False)
+    """One single-line conversation row: status, title, age / delete."""
+    hovered, hover = _use_hover()
 
-    def hover(event: object) -> None:
-        value = _hover_on(event)
-        if value != hovered:
-            set_hovered(value)
-
-    meta = (
-        "Running"
-        if tab.busy
-        else "Finished"
-        if tab.unseen
-        else "New"
-        if tab.title == "New conversation"
-        else format_age(tab.last_active_at) or "New"
-    )
-    meta_color = (
-        palette.accent
-        if tab.busy
-        else palette.green
-        if tab.unseen
-        else palette.text_tertiary
+    show_close = hovered or tab.active
+    trailing: ft.Control = (
+        ft.IconButton(
+            ft.Icons.CLOSE_ROUNDED,
+            icon_size=13,
+            icon_color=palette.text_secondary,
+            hover_color=ft.Colors.with_opacity(0.10, palette.text_secondary),
+            width=22,
+            height=22,
+            padding=0,
+            tooltip="Delete conversation",
+            on_click=lambda _e, sid=tab.id: on_close(sid),
+        )
+        if show_close
+        else ft.Text(
+            format_age(tab.last_active_at),
+            size=10.5,
+            color=palette.text_tertiary,
+            max_lines=1,
+        )
     )
     return ft.Container(
         content=ft.Row(
             [
                 _status_indicator(tab, palette),
-                ft.Column(
-                    [
-                        ft.Text(
-                            tab.title,
-                            size=12,
-                            weight=ft.FontWeight.W_500,
-                            color=palette.text,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                        ),
-                        ft.Text(
-                            meta,
-                            size=11,
-                            color=meta_color,
-                            max_lines=1,
-                        ),
-                    ],
-                    spacing=1,
-                    tight=True,
+                ft.Text(
+                    tab.title,
+                    size=12.5,
+                    weight=ft.FontWeight.W_600 if tab.active else ft.FontWeight.W_400,
+                    color=palette.text if tab.active else palette.text_secondary,
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
                     expand=True,
                 ),
-                ft.IconButton(
-                    ft.Icons.CLOSE,
-                    icon_size=12,
-                    icon_color=palette.text_tertiary,
-                    tooltip="Delete conversation",
-                    # Reserve the slot so titles do not shift on hover.
-                    opacity=1 if hovered or tab.active else 0,
-                    disabled=not (hovered or tab.active),
-                    on_click=lambda _e, sid=tab.id: on_close(sid),
+                ft.Container(
+                    width=_TRAILING_WIDTH,
+                    alignment=ft.Alignment.CENTER_RIGHT,
+                    content=trailing,
                 ),
             ],
             spacing=8,
@@ -185,16 +190,90 @@ def SessionRow(
             if hovered
             else "transparent"
         ),
-        border=(
-            ft.Border.only(left=ft.BorderSide(2, palette.accent))
-            if tab.active
-            else None
-        ),
-        border_radius=8,
-        padding=ft.Padding.only(left=8, right=2, top=6, bottom=6),
+        border_radius=7,
+        padding=ft.Padding.only(left=8, right=4, top=6, bottom=6),
+        animate=HOVER_ANIM,
+        tooltip=tab.title,
         on_click=lambda _e, sid=tab.id: on_select(sid),
         on_hover=hover,
         ink=True,
+    )
+
+
+@ft.component
+def _NewSessionRow(
+    name: str,
+    path: str,
+    active: bool,
+    palette: Palette,
+    on_new_chat: Callable[[str], None],
+):
+    """Seamless flat 'New session' action row aligned with project sessions."""
+    hovered, hover = _use_hover()
+
+    fg = (
+        palette.accent
+        if (active or hovered)
+        else palette.text_secondary
+    )
+    row_controls: list[ft.Control] = [
+        ft.Container(
+            width=_INDICATOR_SIZE,
+            height=_INDICATOR_SIZE,
+            alignment=ft.Alignment.CENTER,
+            content=ft.Icon(
+                ft.Icons.ADD_ROUNDED,
+                size=15.5,
+                color=fg,
+            ),
+        ),
+        ft.Text(
+            "New session",
+            size=12.5,
+            weight=ft.FontWeight.W_500,
+            color=fg,
+            expand=True,
+        ),
+    ]
+    if active:
+        row_controls.append(
+            ft.Container(
+                width=_TRAILING_WIDTH,
+                alignment=ft.Alignment.CENTER_RIGHT,
+                content=ft.Text(
+                    "⌘N",
+                    size=10.5,
+                    font_family="monospace",
+                    color=(
+                        palette.accent if hovered else palette.text_tertiary
+                    ),
+                ),
+            )
+        )
+
+    return ft.Container(
+        data=f"new-chat:{path}",
+        content=ft.Row(
+            row_controls,
+            spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        bgcolor=(
+            palette.accent_soft
+            if hovered and active
+            else palette.surface_hover
+            if hovered
+            else "transparent"
+        ),
+        border_radius=7,
+        padding=ft.Padding.only(left=8, right=4, top=6, bottom=6),
+        animate=HOVER_ANIM,
+        tooltip=f"New session in {name} · ⌘N"
+        if active
+        else f"New session in {name}",
+        ink=True,
+        on_hover=hover,
+        on_click=lambda _e, target=path: on_new_chat(target),
     )
 
 
@@ -204,114 +283,210 @@ def ProjectHeader(
     path: str,
     count: int,
     active: bool,
+    collapsed: bool,
     palette: Palette,
-    on_new_chat: Callable[[str], None],
+    on_toggle: Callable[[str], None],
 ):
-    """Workspace group header with a per-project '+' button to start a new chat."""
-    hovered, set_hovered = ft.use_state(False)
+    """Collapsible workspace header."""
+    hovered, hover = _use_hover()
 
-    def hover(event: object) -> None:
-        value = _hover_on(event)
-        if value != hovered:
-            set_hovered(value)
-
-    accent_plus = active or hovered
-    add_button = ft.Container(
-        data=f"new-chat:{path}",
-        width=24,
-        height=24,
-        border_radius=6,
-        alignment=ft.Alignment.CENTER,
-        bgcolor=palette.accent_soft if accent_plus else "transparent",
-        content=ft.Icon(
-            ft.Icons.ADD,
-            size=15,
-            color=palette.accent if accent_plus else palette.text_tertiary,
-        ),
-        tooltip=f"New chat in {name} · ⌘N" if active else f"New chat in {name}",
-        ink=True,
-        on_click=lambda _e, target=path: on_new_chat(target),
-    )
     return ft.Container(
         content=ft.Row(
             [
                 ft.Icon(
+                    ft.Icons.KEYBOARD_ARROW_RIGHT_ROUNDED
+                    if collapsed
+                    else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED,
+                    size=15,
+                    color=palette.text_tertiary,
+                ),
+                ft.Icon(
                     ft.Icons.FOLDER_OUTLINED,
-                    size=13,
+                    size=13.5,
                     color=palette.accent if active else palette.text_tertiary,
                 ),
                 ft.Text(
                     name,
-                    size=11.5,
+                    size=12,
                     weight=ft.FontWeight.W_600,
                     color=palette.text if active else palette.text_secondary,
                     max_lines=1,
                     overflow=ft.TextOverflow.ELLIPSIS,
                     expand=True,
                 ),
-                ft.Text(str(count), size=11, color=palette.text_tertiary),
-                add_button,
+                ft.Text(
+                    str(count),
+                    size=10.5,
+                    weight=ft.FontWeight.W_500,
+                    color=palette.text_tertiary,
+                ),
             ],
             spacing=6,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
         bgcolor=palette.surface_hover if hovered else "transparent",
-        border_radius=8,
-        padding=ft.Padding.only(left=8, right=4, top=4, bottom=4),
+        border_radius=7,
+        padding=ft.Padding.only(left=4, right=8, top=5, bottom=5),
         margin=ft.Margin.only(top=6),
+        animate=HOVER_ANIM,
         tooltip=path,
+        ink=True,
         on_hover=hover,
+        on_click=lambda _e, target=path: on_toggle(target),
     )
 
 
 @ft.component
-def _OpenProjectButton(
+def _ProjectsHeader(
     palette: Palette,
+    on_open_project: Callable[[], None],
+):
+    """'Projects' section label; its trailing button opens another project."""
+    hovered, hover = _use_hover()
+
+    return ft.Row(
+        [
+            ft.Container(
+                content=ft.Text(
+                    "PROJECTS",
+                    size=10,
+                    weight=ft.FontWeight.W_600,
+                    color=palette.text_tertiary,
+                    style=ft.TextStyle(letter_spacing=1.0),
+                ),
+                padding=ft.Padding.only(left=5),
+                expand=True,
+            ),
+            ft.Container(
+                data="open-project",
+                width=26,
+                height=26,
+                border_radius=7,
+                alignment=ft.Alignment.CENTER,
+                bgcolor=palette.surface_hover if hovered else "transparent",
+                animate=HOVER_ANIM,
+                content=ft.Icon(
+                    ft.Icons.CREATE_NEW_FOLDER_OUTLINED,
+                    size=15,
+                    color=palette.accent if hovered else palette.text_secondary,
+                ),
+                tooltip="Open project · ⌘O",
+                ink=True,
+                on_hover=hover,
+                on_click=lambda _e: on_open_project(),
+            ),
+        ],
+        spacing=4,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+
+
+def _brand_header(
+    palette: Palette,
+    on_toggle_sidebar: Callable[[], None] | None,
+) -> ft.Control:
+    """Compact logo + app name row, with the collapse button on the right."""
+    return ft.Row(
+        [
+            ft.Container(
+                width=26,
+                height=26,
+                border_radius=7,
+                bgcolor=palette.accent,
+                alignment=ft.Alignment.CENTER,
+                content=ft.Icon(
+                    ft.Icons.AUTO_AWESOME_ROUNDED,
+                    size=14.5,
+                    color=palette.accent_text,
+                ),
+            ),
+            ft.Text(
+                "On Harness",
+                size=14.5,
+                weight=ft.FontWeight.W_700,
+                color=palette.text,
+                style=ft.TextStyle(letter_spacing=-0.3),
+                expand=True,
+            ),
+            *(
+                [
+                    SidebarToggleButton(
+                        palette,
+                        sidebar_open=True,
+                        on_click=on_toggle_sidebar,
+                    )
+                ]
+                if on_toggle_sidebar is not None
+                else []
+            ),
+        ],
+        spacing=9,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+
+
+@ft.component
+def _SettingsFooter(
+    palette: Palette,
+    *,
+    version: str,
+    selected: bool,
+    disabled: bool,
     on_click: Callable[[], None],
 ):
-    """Top sidebar action for opening or adding another project directory."""
-    hovered, set_hovered = ft.use_state(False)
+    """Settings entry pinned to the bottom, with the app version at its right."""
+    hovered, hover = _use_hover()
 
-    def hover(event: object) -> None:
-        value = _hover_on(event)
-        if value != hovered:
-            set_hovered(value)
+    row_controls: list[ft.Control] = [
+        ft.Icon(
+            ft.Icons.SETTINGS_OUTLINED,
+            size=16,
+            color=palette.accent if selected else palette.text_secondary,
+        ),
+        ft.Text(
+            "Settings",
+            size=12.5,
+            weight=ft.FontWeight.W_600 if selected else ft.FontWeight.W_500,
+            color=palette.text if selected else palette.text_secondary,
+            expand=True,
+        ),
+    ]
+    if version:
+        row_controls.append(
+            ft.Text(
+                version,
+                size=10.5,
+                font_family="monospace",
+                color=palette.text_tertiary,
+            )
+        )
 
     return ft.Container(
-        data="open-project",
         content=ft.Row(
-            [
-                ft.Icon(
-                    ft.Icons.CREATE_NEW_FOLDER_OUTLINED,
-                    size=16,
-                    color=palette.accent,
-                ),
-                ft.Text(
-                    "Open project",
-                    size=12.5,
-                    weight=ft.FontWeight.W_500,
-                    color=palette.text,
-                    expand=True,
-                ),
-                ft.Text(
-                    "⌘O",
-                    size=11,
-                    color=palette.text_tertiary,
-                ),
-            ],
-            spacing=8,
+            row_controls,
+            spacing=9,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        bgcolor=palette.surface_hover if hovered else palette.surface,
-        border=ft.Border.all(
-            1, palette.border_strong if hovered else palette.border
+        bgcolor=(
+            palette.accent_soft
+            if selected
+            else palette.surface_hover
+            if hovered and not disabled
+            else "transparent"
         ),
-        border_radius=10,
-        padding=ft.Padding.symmetric(horizontal=11, vertical=9),
-        tooltip="Open project · ⌘O",
-        ink=True,
+        border_radius=7,
+        padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        animate=HOVER_ANIM,
+        opacity=0.55 if disabled else 1.0,
+        disabled=disabled,
+        tooltip=(
+            "Settings are locked while a conversation is running"
+            if disabled
+            else None
+        ),
         on_hover=hover,
         on_click=lambda _e: on_click(),
+        ink=True,
     )
 
 
@@ -323,6 +498,7 @@ def SidebarView(
     busy: bool,
     settings_selected: bool,
     sessions: tuple[SessionTab, ...],
+    active_workspace_path: str = "",
     on_new_chat: Callable[[str], None],
     on_workspace: Callable[[], None],
     on_settings: Callable[[], None],
@@ -330,133 +506,98 @@ def SidebarView(
     on_close_session: Callable[[str], None],
     on_toggle_sidebar: Callable[[], None] | None = None,
 ):
-    query, set_query = ft.use_state("")
-    needle = query.strip().lower()
-    filtered = [
-        tab
-        for tab in sessions
-        if not needle
-        or needle in tab.title.lower()
-        or needle in tab.workspace_name.lower()
-    ]
+    collapsed, set_collapsed = ft.use_state(frozenset[str]())
+
+    def toggle_group(path: str) -> None:
+        set_collapsed(collapsed ^ {path})
+
     grouped: dict[str, list[SessionTab]] = {}
-    for tab in filtered:
+    for tab in sessions:
         grouped.setdefault(tab.workspace_path or tab.workspace_name, []).append(
             tab
         )
 
     group_controls: list[ft.Control] = []
     for path, tabs in grouped.items():
+        is_collapsed = path in collapsed
+        is_active = any(tab.active for tab in tabs) or (
+            bool(active_workspace_path) and path == active_workspace_path
+        )
+        workspace_name = tabs[0].workspace_name
         group_controls.append(
             ProjectHeader(
-                tabs[0].workspace_name,
+                workspace_name,
                 path,
                 len(tabs),
-                any(tab.active for tab in tabs),
+                is_active,
+                is_collapsed,
                 palette,
-                on_new_chat,
+                toggle_group,
                 key=f"project-{path}",  # pyright: ignore[reportCallIssue]
             )
         )
-        group_controls.extend(
-            SessionRow(
-                tab,
+        if is_collapsed:
+            continue
+        nested_items: list[ft.Control] = [
+            _NewSessionRow(
+                workspace_name,
+                path,
+                is_active,
                 palette,
-                on_select_session,
-                on_close_session,
-                key=tab.id,  # pyright: ignore[reportCallIssue]
+                on_new_chat,
+                key=f"new-session-{path}",  # pyright: ignore[reportCallIssue]
+            ),
+            *(
+                SessionRow(
+                    tab,
+                    palette,
+                    on_select_session,
+                    on_close_session,
+                    key=tab.id,  # pyright: ignore[reportCallIssue]
+                )
+                for tab in tabs
+            ),
+        ]
+        # Subtle vertical tree rail ties both the project's "New session" row
+        # and its conversations directly to the workspace header above.
+        group_controls.append(
+            ft.Container(
+                content=ft.Column(nested_items, spacing=2, tight=True),
+                border=ft.Border.only(
+                    left=ft.BorderSide(
+                        1,
+                        palette.border_strong if is_active else palette.border,
+                    )
+                ),
+                padding=ft.Padding.only(left=8, top=2, bottom=2),
+                margin=ft.Margin.only(left=10),
+                key=f"project-items-{path}",
             )
-            for tab in tabs
         )
     if not group_controls:
         group_controls.append(
             ft.Container(
                 content=ft.Text(
-                    "No matches" if needle else "No conversations yet",
-                    size=11,
+                    "No conversations yet",
+                    size=11.5,
                     color=palette.text_tertiary,
                 ),
                 padding=ft.Padding.only(left=8, top=8),
             )
         )
 
-    search = ft.TextField(
-        hint_text="Search conversations",
-        value="",
-        dense=True,
-        height=36,
-        text_size=12,
-        filled=True,
-        fill_color=palette.surface,
-        border_color=palette.border,
-        focused_border_color=palette.accent,
-        border_radius=8,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-        prefix_icon=ft.Icons.SEARCH,
-        hint_style=ft.TextStyle(size=12, color=palette.text_tertiary),
-        on_change=lambda e: set_query(e.control.value or ""),
-    )
-
     settings_disabled = busy or any(tab.busy for tab in sessions)
-    search_row = [search] if len(sessions) > 2 or needle else []
     return ft.Container(
         width=SIDEBAR_WIDTH,
         bgcolor=palette.sidebar,
         border=ft.Border.only(
             right=ft.BorderSide(width=1, color=palette.border)
         ),
-        padding=ft.Padding.only(left=14, right=14, top=18, bottom=14),
+        padding=ft.Padding.only(left=12, right=12, top=14, bottom=12),
         content=ft.Column(
             [
-                ft.Row(
-                    [
-                        ft.Container(
-                            width=30,
-                            height=30,
-                            bgcolor=palette.accent,
-                            border_radius=9,
-                            alignment=ft.Alignment.CENTER,
-                            content=ft.Icon(
-                                ft.Icons.AUTO_AWESOME,
-                                size=17,
-                                color=palette.accent_text,
-                            ),
-                        ),
-                        ft.Column(
-                            [
-                                ft.Text(
-                                    "On Harness",
-                                    size=16,
-                                    weight=ft.FontWeight.W_700,
-                                    color=palette.text,
-                                ),
-                                ft.Text(
-                                    version,
-                                    size=11,
-                                    color=palette.text_tertiary,
-                                ),
-                            ],
-                            spacing=0,
-                            tight=True,
-                            expand=True,
-                        ),
-                        *(
-                            [
-                                SidebarToggleButton(
-                                    palette,
-                                    sidebar_open=True,
-                                    on_click=on_toggle_sidebar,
-                                )
-                            ]
-                            if on_toggle_sidebar is not None
-                            else []
-                        ),
-                    ],
-                    spacing=8,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-                _OpenProjectButton(palette, on_workspace),
-                *search_row,
+                _brand_header(palette, on_toggle_sidebar),
+                _ProjectsHeader(palette, on_workspace),
                 ft.Column(
                     group_controls,
                     spacing=2,
@@ -464,44 +605,15 @@ def SidebarView(
                     expand=True,
                 ),
                 ft.Divider(height=1, color=palette.border),
-                ft.Container(
-                    content=ft.Row(
-                        [
-                            ft.Icon(
-                                ft.Icons.SETTINGS,
-                                size=18,
-                                color=(
-                                    palette.accent
-                                    if settings_selected
-                                    else palette.text_secondary
-                                ),
-                            ),
-                            ft.Text(
-                                "Settings",
-                                size=13,
-                                color=palette.text_secondary,
-                            ),
-                        ],
-                        spacing=10,
-                    ),
-                    bgcolor=(
-                        palette.accent_soft
-                        if settings_selected
-                        else "transparent"
-                    ),
-                    border_radius=9,
-                    padding=ft.Padding.symmetric(horizontal=10, vertical=9),
+                _SettingsFooter(
+                    palette,
+                    version=version,
+                    selected=settings_selected,
                     disabled=settings_disabled,
-                    tooltip=(
-                        "Settings are locked while a conversation is running"
-                        if settings_disabled
-                        else None
-                    ),
-                    on_click=lambda _e: on_settings(),
-                    ink=True,
+                    on_click=on_settings,
                 ),
             ],
-            spacing=12,
+            spacing=10,
             expand=True,
         ),
     )

@@ -10,6 +10,7 @@ from .config import (
     DEFAULT_MAX_STEPS,
     SUBAGENT_MAX_PARALLEL,
     CoreConfig,
+    resolve_connection,
 )
 from .input import InputInterpreter
 from .llm import build_llm_client
@@ -75,7 +76,7 @@ def load_project_instructions(workspace: Path) -> str:
     return text.strip()
 
 
-def assemble_session(
+def build_session_runtime(
     core_config: CoreConfig,
     archive: SessionArchive,
     *,
@@ -91,7 +92,9 @@ def assemble_session(
     isolated subagent runs.
     """
     workspace = archive.workspace
-    llm_client = build_llm_client(core_config)
+    llm_client = build_llm_client(
+        resolve_connection(core_config, archive.connection)
+    )
     tools = default_tools()
     if parent_id is None:
         tools.append(
@@ -126,7 +129,7 @@ def assemble_session(
         agents=DEFAULT_AGENT_PROFILES if agents is None else agents,
         parent_id=parent_id,
         subagent_profiles=DEFAULT_SUBAGENT_PROFILES if parent_id is None else None,
-        child_factory=assemble_session if parent_id is None else None,
+        child_factory=build_session_runtime if parent_id is None else None,
         mcp_status=(
             mcp.status_summary if parent_id is None and mcp is not None else None
         ),

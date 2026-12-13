@@ -7,6 +7,15 @@ from collections.abc import Awaitable, Callable, Mapping
 import flet as ft
 
 from .theme import Palette
+from .widgets import (
+    action_button,
+    compact_input,
+    compact_toggle,
+    empty_status,
+    labeled_field,
+    pill_tabs,
+    tag,
+)
 
 _DEFAULT_TIMEOUT_S = 60.0
 _DEFAULT_TRANSPORTS: tuple[str, ...] = ("stdio", "streamable_http", "sse")
@@ -35,152 +44,9 @@ def _parse_pairs(text: str, sep: str, label: str) -> tuple[tuple[str, str], ...]
     return tuple(pairs)
 
 
-def _input(
-    palette: Palette,
-    name: str,
-    value: str,
-    *,
-    hint: str = "",
-    multiline: bool = False,
-    mono: bool = False,
-) -> ft.TextField:
-    """Compact full-width input without oversized Material floating labels."""
-    return ft.TextField(
-        data=name,
-        value=value,
-        hint_text=hint,
-        hint_style=ft.TextStyle(size=11.5, color=palette.text_tertiary),
-        dense=True,
-        multiline=multiline,
-        min_lines=2 if multiline else 1,
-        max_lines=4 if multiline else 1,
-        text_size=12,
-        text_style=(
-            ft.TextStyle(font_family="monospace", size=11.5, color=palette.text)
-            if (mono or multiline)
-            else ft.TextStyle(size=12, color=palette.text)
-        ),
-        filled=True,
-        fill_color=palette.bg,
-        border_radius=8,
-        border_color=palette.border,
-        border_width=1,
-        focused_border_color=palette.accent,
-        focused_border_width=1.2,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-        on_change=lambda _e: None,
-    )
-
-
-def _labeled(
-    palette: Palette,
-    label: str,
-    control: ft.Control,
-    *,
-    hint: str = "",
-    expand: int | bool = True,
-) -> ft.Column:
-    header: list[ft.Control] = [
-        ft.Text(label, size=11, weight=ft.FontWeight.W_500, color=palette.text_secondary)
-    ]
-    if hint:
-        header.append(ft.Text(hint, size=10.5, color=palette.text_tertiary))
-    return ft.Column(
-        [
-            ft.Row(header, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            control,
-        ],
-        spacing=4,
-        tight=True,
-        expand=expand,
-        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-    )
-
-
-def _action_button(
-    palette: Palette,
-    label: str,
-    *,
-    icon: ft.IconData | None = None,
-    primary: bool = False,
-    disabled: bool = False,
-    on_click: Callable[..., object] | None = None,
-) -> ft.Container:
-    fg = palette.accent_text if primary else palette.text_secondary
-    bg = palette.accent if primary else palette.surface_raised
-    controls: list[ft.Control] = []
-    if icon is not None:
-        controls.append(ft.Icon(icon, size=14, color=fg))
-    controls.append(
-        ft.Text(
-            label,
-            size=12,
-            weight=ft.FontWeight.W_500 if primary else ft.FontWeight.W_400,
-            color=fg,
-        )
-    )
-    return ft.Container(
-        data=label,
-        content=ft.Row(
-            controls,
-            spacing=5,
-            tight=True,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        bgcolor=bg,
-        border=None if primary else ft.Border.all(1, palette.border),
-        border_radius=8,
-        padding=ft.Padding.symmetric(horizontal=11, vertical=6),
-        opacity=0.45 if disabled else 1.0,
-        ink=not disabled,
-        on_click=None if disabled else on_click,
-    )
-
-
-def _transport_tabs(
-    palette: Palette,
-    selected: str,
-    choices: tuple[str, ...],
-    on_select: Callable[[str], None],
-) -> ft.Container:
-    items: list[ft.Control] = []
-    for key in choices:
-        active = key == selected
-        items.append(
-            ft.Container(
-                content=ft.Text(
-                    _TRANSPORT_LABELS.get(key, key),
-                    size=11.5,
-                    weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_400,
-                    color=palette.text if active else palette.text_tertiary,
-                ),
-                bgcolor=palette.surface if active else "transparent",
-                border=ft.Border.all(1, palette.border) if active else None,
-                border_radius=6,
-                padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                ink=not active,
-                on_click=lambda _e, k=key: on_select(k),
-            )
-        )
-    return ft.Container(
-        content=ft.Row(items, spacing=2, tight=True),
-        bgcolor=palette.surface_raised,
-        border=ft.Border.all(1, palette.border),
-        border_radius=8,
-        padding=ft.Padding.all(2),
-    )
-
-
-def _tag(text: str, color: str, bg: str) -> ft.Container:
-    return ft.Container(
-        content=ft.Text(text, size=10.5, weight=ft.FontWeight.W_500, color=color),
-        bgcolor=bg,
-        border_radius=6,
-        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-    )
-
-
-def _status_dot_and_label(status: Mapping[str, object], palette: Palette) -> ft.Row:
+def _status_dot_and_label(
+    status: Mapping[str, object], palette: Palette
+) -> ft.Row:
     state = str(status.get("state", ""))
     if state == "connected":
         tools = status.get("tools", ())
@@ -199,38 +65,12 @@ def _status_dot_and_label(status: Mapping[str, object], palette: Palette) -> ft.
     return ft.Row(
         [
             ft.Container(width=7, height=7, bgcolor=color, border_radius=999),
-            ft.Text(label, size=11, color=color),
+            ft.Text(label, size=11, weight=ft.FontWeight.W_500, color=color),
         ],
         spacing=5,
         tight=True,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
-
-
-def _compact_toggle(
-    palette: Palette,
-    label: str,
-    value: bool,
-    on_change: Callable[[bool], None],
-) -> ft.Row:
-    return ft.Row(
-        [
-            ft.Switch(
-                value=value,
-                scale=0.72,
-                active_color=palette.accent,
-                on_change=lambda e: on_change(bool(e.control.value)),
-            ),
-            ft.Text(label, size=11.5, color=palette.text_secondary),
-        ],
-        spacing=2,
-        tight=True,
-        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-    )
-
-
-def _no_status() -> tuple[str, bool]:
-    return "", False
 
 
 @ft.component
@@ -254,7 +94,7 @@ def McpPanel(
     enabled_val, set_enabled_val = ft.use_state(True)
     auto_approve_val, set_auto_approve_val = ft.use_state(False)
     working, set_working = ft.use_state(False)
-    status, set_status = ft.use_state(_no_status)
+    status, set_status = ft.use_state(empty_status)
 
     fields_init: dict[str, ft.TextField] = {}
     fields_ref = ft.use_ref(fields_init)
@@ -269,7 +109,7 @@ def McpPanel(
         set_enabled_val(True)
         set_auto_approve_val(False)
         set_form_nonce(lambda n: n + 1)
-        set_status(_no_status())
+        set_status(empty_status())
 
     def open_edit(srv: Mapping[str, object]) -> None:
         set_editing_target(str(srv["name"]))
@@ -277,11 +117,11 @@ def McpPanel(
         set_enabled_val(bool(srv.get("enabled", True)))
         set_auto_approve_val(bool(srv.get("auto_approve", False)))
         set_form_nonce(lambda n: n + 1)
-        set_status(_no_status())
+        set_status(empty_status())
 
     def cancel_edit(_e: object = None) -> None:
         set_editing_target(None)
-        set_status(_no_status())
+        set_status(empty_status())
 
     async def handle_reload(_e: object = None) -> None:
         if on_reload is None or working:
@@ -391,7 +231,7 @@ def McpPanel(
 
     # Top bar: title + compact actions + subtle config path line.
     top_actions: list[ft.Control] = [
-        _action_button(
+        action_button(
             palette,
             "Add server",
             icon=ft.Icons.ADD,
@@ -399,7 +239,7 @@ def McpPanel(
             disabled=working or any_busy,
             on_click=open_new,
         ),
-        _action_button(
+        action_button(
             palette,
             "Reload",
             icon=ft.Icons.REFRESH,
@@ -409,7 +249,7 @@ def McpPanel(
     ]
     if on_open_config_folder is not None:
         top_actions.append(
-            _action_button(
+            action_button(
                 palette,
                 "Folder",
                 icon=ft.Icons.FOLDER_OPEN,
@@ -515,25 +355,25 @@ def McpPanel(
         seed_env = seed.get("env", ()) if seed else ()
         seed_headers = seed.get("headers", ()) if seed else ()
 
-        name_field = _input(
+        name_field = compact_input(
             palette, "name", str(seed["name"]) if seed else "", hint="filesystem"
         )
-        timeout_field = _input(palette, "timeout", timeout_default, hint="60", mono=True)
-        command_field = _input(
+        timeout_field = compact_input(palette, "timeout", timeout_default, hint="60", mono=True)
+        command_field = compact_input(
             palette,
             "command",
             str(seed.get("command", "")) if seed else "",
             hint="npx / uvx",
             mono=True,
         )
-        cwd_field = _input(
+        cwd_field = compact_input(
             palette,
             "cwd",
             str(seed.get("cwd") or "") if seed else "",
             hint="/optional/working/dir",
             mono=True,
         )
-        args_field = _input(
+        args_field = compact_input(
             palette,
             "args",
             "\n".join(str(a) for a in seed_args)
@@ -542,7 +382,7 @@ def McpPanel(
             hint="-y\n@modelcontextprotocol/server-filesystem",
             multiline=True,
         )
-        env_field = _input(
+        env_field = compact_input(
             palette,
             "env",
             "\n".join(f"{k}={v}" for k, v in seed_env)
@@ -551,14 +391,14 @@ def McpPanel(
             hint="API_KEY=...",
             multiline=True,
         )
-        url_field = _input(
+        url_field = compact_input(
             palette,
             "url",
             str(seed.get("url", "")) if seed else "",
             hint="https://example.com/mcp",
             mono=True,
         )
-        headers_field = _input(
+        headers_field = compact_input(
             palette,
             "headers",
             "\n".join(f"{k}: {v}" for k, v in seed_headers)
@@ -587,7 +427,15 @@ def McpPanel(
                         weight=ft.FontWeight.W_600,
                         color=palette.text,
                     ),
-                    _transport_tabs(palette, transport, transport_choices, set_transport),
+                    pill_tabs(
+                        palette,
+                        transport,
+                        [
+                            (choice, _TRANSPORT_LABELS.get(choice, choice))
+                            for choice in transport_choices
+                        ],
+                        set_transport,
+                    ),
                 ],
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -595,8 +443,8 @@ def McpPanel(
             ft.Divider(height=1, thickness=1, color=palette.border),
             ft.Row(
                 [
-                    _labeled(palette, "Name", name_field, expand=3),
-                    _labeled(palette, "Timeout", timeout_field, hint="sec", expand=1),
+                    labeled_field(palette, "Name", name_field, expand=3),
+                    labeled_field(palette, "Timeout", timeout_field, hint="sec", expand=1),
                 ],
                 spacing=10,
                 vertical_alignment=ft.CrossAxisAlignment.START,
@@ -608,18 +456,24 @@ def McpPanel(
                 [
                     ft.Row(
                         [
-                            _labeled(palette, "Command", command_field, expand=2),
-                            _labeled(palette, "Working dir", cwd_field, hint="optional", expand=2),
+                            labeled_field(palette, "Command", command_field, expand=2),
+                            labeled_field(
+                                palette,
+                                "Working dir",
+                                cwd_field,
+                                hint="optional",
+                                expand=2,
+                            ),
                         ],
                         spacing=10,
                         vertical_alignment=ft.CrossAxisAlignment.START,
                     ),
                     ft.Row(
                         [
-                            _labeled(
+                            labeled_field(
                                 palette, "Arguments", args_field, hint="one per line", expand=1
                             ),
-                            _labeled(
+                            labeled_field(
                                 palette, "Environment", env_field, hint="KEY=VALUE", expand=1
                             ),
                         ],
@@ -631,8 +485,8 @@ def McpPanel(
         else:
             form_rows.extend(
                 [
-                    _labeled(palette, "Server URL", url_field, expand=False),
-                    _labeled(
+                    labeled_field(palette, "Server URL", url_field, expand=False),
+                    labeled_field(
                         palette,
                         "Headers",
                         headers_field,
@@ -649,8 +503,8 @@ def McpPanel(
                     [
                         ft.Row(
                             [
-                                _compact_toggle(palette, "Enabled", enabled_val, set_enabled_val),
-                                _compact_toggle(
+                                compact_toggle(palette, "Enabled", enabled_val, set_enabled_val),
+                                compact_toggle(
                                     palette,
                                     "Auto-approve",
                                     auto_approve_val,
@@ -662,13 +516,13 @@ def McpPanel(
                         ),
                         ft.Row(
                             [
-                                _action_button(
+                                action_button(
                                     palette,
                                     "Cancel",
                                     disabled=working,
                                     on_click=cancel_edit,
                                 ),
-                                _action_button(
+                                action_button(
                                     palette,
                                     "Save",
                                     primary=True,
@@ -696,7 +550,7 @@ def McpPanel(
                     horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                 ),
                 bgcolor=palette.surface,
-                border=ft.Border.all(1, palette.border),
+                border=ft.Border.all(1, palette.border_strong),
                 border_radius=12,
                 padding=ft.Padding.all(16),
             )
@@ -708,7 +562,7 @@ def McpPanel(
             ft.Container(
                 content=ft.Text(
                     "No MCP servers configured yet. Click 'Add server' to connect one.",
-                    size=11.5,
+                    size=12,
                     color=palette.text_tertiary,
                 ),
                 bgcolor=palette.surface,
@@ -728,7 +582,7 @@ def McpPanel(
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
                 ),
-                _tag(
+                tag(
                     _TRANSPORT_LABELS.get(st_transport, st_transport),
                     palette.accent,
                     palette.accent_soft,
@@ -737,7 +591,7 @@ def McpPanel(
             ]
             if st.get("auto_approve"):
                 meta.append(
-                    _tag(
+                    tag(
                         "auto-approve",
                         palette.yellow,
                         ft.Colors.with_opacity(0.12, palette.yellow),
@@ -842,14 +696,14 @@ def McpPanel(
                 ft.Container(
                     content=ft.Column(
                         card_lines,
-                        spacing=4,
+                        spacing=5,
                         tight=True,
                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                     ),
                     bgcolor=palette.surface,
                     border=ft.Border.all(1, palette.border),
                     border_radius=12,
-                    padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+                    padding=ft.Padding.symmetric(horizontal=16, vertical=12),
                 )
             )
 

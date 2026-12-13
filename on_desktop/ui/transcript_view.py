@@ -21,7 +21,8 @@ from ..state.transcript import (
     ToolGroup,
     UserItem,
 )
-from .theme import DEFAULT_CONTENT_WIDTH, Palette
+from .sidebar import _hover_on, _use_hover
+from .theme import DEFAULT_CONTENT_WIDTH, HOVER_ANIM, Palette
 
 # Transcript rhythm: turns breathe. A tool run lives inside the merged
 # assistant block, so it needs no transcript gap of its own.
@@ -40,18 +41,18 @@ DETAIL_PREVIEW_HEIGHT = 96
 
 def _icon_for_tool(name: str) -> ft.IconData:
     if name == "shell":
-        return ft.Icons.TERMINAL
+        return ft.Icons.TERMINAL_ROUNDED
     if name in ("read", "list"):
-        return ft.Icons.DESCRIPTION
+        return ft.Icons.DESCRIPTION_OUTLINED
     if name in ("glob", "grep"):
-        return ft.Icons.SEARCH
+        return ft.Icons.SEARCH_ROUNDED
     if name in ("write", "edit"):
-        return ft.Icons.EDIT_NOTE
+        return ft.Icons.EDIT_NOTE_ROUNDED
     if name == "skill":
-        return ft.Icons.AUTO_AWESOME
+        return ft.Icons.AUTO_AWESOME_ROUNDED
     if name == "subagent":
-        return ft.Icons.ACCOUNT_TREE
-    return ft.Icons.BUILD
+        return ft.Icons.ACCOUNT_TREE_ROUNDED
+    return ft.Icons.BUILD_ROUNDED
 
 
 def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
@@ -60,38 +61,86 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
         p_text_style=ft.TextStyle(
             color=palette.text,
             size=14,
-            height=1.55,
+            height=1.6,
         ),
         h1_text_style=ft.TextStyle(
             color=palette.text,
-            size=24,
+            size=22,
             weight=ft.FontWeight.W_700,
+            letter_spacing=-0.4,
+            height=1.3,
         ),
+        h1_padding=ft.Padding.only(top=10, bottom=4),
         h2_text_style=ft.TextStyle(
             color=palette.text,
-            size=19,
+            size=18,
             weight=ft.FontWeight.W_600,
+            letter_spacing=-0.25,
+            height=1.35,
         ),
+        h2_padding=ft.Padding.only(top=10, bottom=4),
         h3_text_style=ft.TextStyle(
             color=palette.text,
-            size=16,
+            size=15.5,
+            weight=ft.FontWeight.W_600,
+            height=1.4,
+        ),
+        h3_padding=ft.Padding.only(top=8, bottom=2),
+        strong_text_style=ft.TextStyle(
+            color=palette.text,
             weight=ft.FontWeight.W_600,
         ),
-        a_text_style=ft.TextStyle(color=palette.accent),
+        em_text_style=ft.TextStyle(italic=True),
+        a_text_style=ft.TextStyle(
+            color=palette.accent,
+            decoration=ft.TextDecoration.UNDERLINE,
+            decoration_color=ft.Colors.with_opacity(0.45, palette.accent),
+        ),
+        list_bullet_text_style=ft.TextStyle(
+            color=palette.text_tertiary,
+            size=14,
+        ),
+        block_spacing=12,
         code_text_style=ft.TextStyle(
             color=palette.text,
             bgcolor=palette.code_bg,
+            font_family="monospace",
+            size=12.5,
         ),
         codeblock_decoration=ft.BoxDecoration(
             bgcolor=palette.code_bg,
             border=ft.Border.all(1, palette.border),
-            border_radius=ft.BorderRadius.all(8),
+            border_radius=ft.BorderRadius.all(10),
         ),
-        codeblock_padding=12,
+        codeblock_padding=14,
         blockquote_text_style=ft.TextStyle(
             color=palette.text_secondary,
-            italic=True,
+            size=13.5,
+            height=1.55,
         ),
+        blockquote_padding=ft.Padding.only(left=14, right=12, top=8, bottom=8),
+        blockquote_decoration=ft.BoxDecoration(
+            bgcolor=ft.Colors.with_opacity(
+                0.55 if palette.is_dark else 0.75, palette.code_bg
+            ),
+            border=ft.Border.only(
+                left=ft.BorderSide(3, ft.Colors.with_opacity(0.65, palette.accent))
+            ),
+            border_radius=ft.BorderRadius.only(top_right=8, bottom_right=8),
+        ),
+        horizontal_rule_decoration=ft.BoxDecoration(
+            border=ft.Border.only(top=ft.BorderSide(1, palette.border)),
+        ),
+        table_head_text_style=ft.TextStyle(
+            color=palette.text,
+            size=13,
+            weight=ft.FontWeight.W_600,
+        ),
+        table_body_text_style=ft.TextStyle(
+            color=palette.text,
+            size=13,
+        ),
+        table_cells_padding=ft.Padding.symmetric(horizontal=10, vertical=6),
     )
     return ft.Markdown(
         text,
@@ -113,18 +162,22 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
 @ft.component
 def ReasoningPane(text: str, palette: Palette):
     open_, set_open = ft.use_state(True)
+    hovered, hover = _use_hover()
     return ft.Column(
         [
             ft.Container(
                 content=ft.Row(
                     [
                         ft.Icon(
-                            ft.Icons.PSYCHOLOGY,
+                            ft.Icons.PSYCHOLOGY_ROUNDED,
                             size=14,
-                            color=palette.text_tertiary,
+                            color=palette.accent if hovered else palette.text_tertiary,
                         ),
                         ft.Text(
-                            "Reasoning", size=11, color=palette.text_secondary
+                            "Reasoning",
+                            size=11.5,
+                            weight=ft.FontWeight.W_500,
+                            color=palette.text if hovered else palette.text_secondary,
                         ),
                         ft.Icon(
                             ft.Icons.EXPAND_LESS
@@ -136,18 +189,31 @@ def ReasoningPane(text: str, palette: Palette):
                     ],
                     spacing=5,
                     tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
+                bgcolor=palette.surface_hover if hovered else "transparent",
+                on_hover=hover,
                 on_click=lambda _e: set_open(not open_),
-                padding=ft.Padding.symmetric(vertical=2),
-                border_radius=6,
+                padding=ft.Padding.symmetric(horizontal=7, vertical=3),
+                border_radius=7,
+                animate=HOVER_ANIM,
                 ink=True,
             ),
-            ft.Text(
-                text,
-                size=12,
-                color=palette.text_secondary,
-                italic=True,
-                selectable=True,
+            ft.Container(
+                content=ft.Text(
+                    text,
+                    size=12.5,
+                    color=palette.text_secondary,
+                    style=ft.TextStyle(height=1.55),
+                    selectable=True,
+                ),
+                border=ft.Border.only(
+                    left=ft.BorderSide(
+                        2, ft.Colors.with_opacity(0.65, palette.border_strong)
+                    )
+                ),
+                padding=ft.Padding.only(left=12, top=2, bottom=2),
+                margin=ft.Margin.only(left=6),
                 visible=open_,
             ),
         ],
@@ -167,10 +233,16 @@ def SegmentView(seg: Segment, palette: Palette, markdown: bool):
         body = (
             _markdown_control(seg.answer, palette)
             if seg.done and markdown
-            else ft.Text(seg.answer, size=14, color=palette.text, selectable=True)
+            else ft.Text(
+                seg.answer,
+                size=14,
+                color=palette.text,
+                style=ft.TextStyle(height=1.6),
+                selectable=True,
+            )
         )
         controls.append(body)
-    return ft.Column(controls, spacing=6, tight=True)
+    return ft.Column(controls, spacing=8, tight=True)
 
 
 def _tool_failed(output: str | None) -> bool:
@@ -216,6 +288,7 @@ def _diff_pane(
             size=11,
             color=color,
             font_family="monospace",
+            style=ft.TextStyle(height=1.45),
             selectable=True,
         )
         if expanded:
@@ -240,7 +313,7 @@ def _diff_pane(
     children: list[ft.Control] = [
         ft.Text(
             f"{label} · {count}" if lines else f"{label} · none",
-            size=10,
+            size=10.5,
             weight=ft.FontWeight.W_600,
             color=palette.text_tertiary if empty else color,
         ),
@@ -250,7 +323,7 @@ def _diff_pane(
         children.append(
             ft.Text(
                 f"… {hidden} more lines",
-                size=10,
+                size=10.5,
                 color=palette.text_tertiary,
             )
         )
@@ -260,19 +333,20 @@ def _diff_pane(
         children.append(
             ft.Text(
                 "… expand to see the rest",
-                size=10,
+                size=10.5,
                 color=palette.text_tertiary,
             )
         )
+    tint_alpha = 0.09 if palette.is_dark else 0.06
     return ft.Container(
-        content=ft.Column(children, spacing=4, tight=True),
+        content=ft.Column(children, spacing=5, tight=True),
         bgcolor=(
             palette.code_bg
             if empty
-            else ft.Colors.with_opacity(0.06, color)
+            else ft.Colors.with_opacity(tint_alpha, color)
         ),
         border_radius=6,
-        padding=ft.Padding.all(8),
+        padding=ft.Padding.symmetric(horizontal=10, vertical=8),
         expand=True,
     )
 
@@ -330,7 +404,7 @@ def _change_preview(
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.START,
         ),
-        margin=ft.Margin.only(left=26, top=2),
+        margin=ft.Margin.only(left=32, top=2),
     )
 
 
@@ -340,19 +414,31 @@ def _tool_status(call: ToolCall, palette: Palette) -> ft.Row:
     if call.output is None:
         controls = [
             ft.ProgressRing(
-                width=13, height=13, stroke_width=2, color=palette.accent
+                width=12, height=12, stroke_width=1.8, color=palette.accent
             ),
-            ft.Text("Running", size=11, color=palette.accent),
+            ft.Text(
+                "Running",
+                size=11,
+                weight=ft.FontWeight.W_500,
+                color=palette.accent,
+            ),
         ]
     elif _tool_failed(call.output):
         controls = [
-            ft.Icon(ft.Icons.ERROR_OUTLINE, size=15, color=palette.red),
-            ft.Text("Failed", size=11, color=palette.red),
+            ft.Icon(ft.Icons.ERROR_OUTLINE, size=14.5, color=palette.red),
+            ft.Text(
+                "Failed",
+                size=11,
+                weight=ft.FontWeight.W_500,
+                color=palette.red,
+            ),
         ]
     else:
         controls = [
             ft.Icon(
-                ft.Icons.CHECK_CIRCLE_OUTLINE, size=15, color=palette.green
+                ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED,
+                size=15,
+                color=palette.green,
             )
         ]
     return ft.Row(
@@ -373,7 +459,12 @@ def _detail_toggle(
     return ft.Container(
         content=ft.Row(
             [
-                ft.Text(label, size=11, color=palette.text_tertiary),
+                ft.Text(
+                    label,
+                    size=11,
+                    weight=ft.FontWeight.W_500,
+                    color=palette.text_tertiary,
+                ),
                 ft.Container(expand=True),
                 ft.Icon(
                     ft.Icons.EXPAND_LESS if open_ else ft.Icons.EXPAND_MORE,
@@ -385,7 +476,7 @@ def _detail_toggle(
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
         on_click=lambda _e: on_click(),
-        padding=ft.Padding.symmetric(vertical=2),
+        padding=ft.Padding.symmetric(horizontal=4, vertical=3),
         border_radius=6,
         ink=True,
     )
@@ -419,6 +510,7 @@ def _detail_block(
         size=11,
         color=palette.text_secondary,
         font_family="monospace",
+        style=ft.TextStyle(height=1.45),
         selectable=True,
     )
     if scroll:
@@ -440,8 +532,8 @@ def _detail_block(
     return ft.Container(
         content=body,
         bgcolor=palette.code_bg,
-        border_radius=8,
-        padding=ft.Padding.all(10),
+        border_radius=6,
+        padding=ft.Padding.symmetric(horizontal=12, vertical=10),
     )
 
 
@@ -451,6 +543,7 @@ def ToolCallView(
 ):
     expanded, set_expanded = ft.use_state(False)
     show_arguments, set_show_arguments = ft.use_state(False)
+    hovered, hover = _use_hover()
     details: list[ft.Control] = []
     if expanded:
         # Arguments opens as a short preview so the diff keeps the space;
@@ -478,7 +571,12 @@ def ToolCallView(
         if call.output is not None:
             details.extend(
                 [
-                    ft.Text("Result", size=11, color=palette.text_tertiary),
+                    ft.Text(
+                        "Result",
+                        size=11,
+                        weight=ft.FontWeight.W_500,
+                        color=palette.text_tertiary,
+                    ),
                     _detail_block(
                         preview(call.output, preview_chars),
                         palette,
@@ -489,7 +587,16 @@ def ToolCallView(
             )
 
     header: list[ft.Control] = [
-        ft.Icon(_icon_for_tool(call.name), size=16, color=palette.accent)
+        ft.Container(
+            width=22,
+            height=22,
+            border_radius=6,
+            bgcolor=palette.accent_soft,
+            alignment=ft.Alignment.CENTER,
+            content=ft.Icon(
+                _icon_for_tool(call.name), size=13, color=palette.accent
+            ),
+        )
     ]
     if call.name == "subagent":
         description = str(call.args.get("description") or "Delegated task")
@@ -498,7 +605,7 @@ def ToolCallView(
             [
                 ft.Text(
                     description,
-                    size=13,
+                    size=12.5,
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
                     max_lines=1,
@@ -506,10 +613,15 @@ def ToolCallView(
                     expand=True,
                 ),
                 ft.Container(
-                    content=ft.Text(agent, size=11, color=palette.accent),
+                    content=ft.Text(
+                        agent,
+                        size=10.5,
+                        weight=ft.FontWeight.W_500,
+                        color=palette.accent,
+                    ),
                     bgcolor=palette.accent_soft,
                     border_radius=999,
-                    padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+                    padding=ft.Padding.symmetric(horizontal=8, vertical=2),
                 ),
             ]
         )
@@ -518,7 +630,7 @@ def ToolCallView(
             [
                 ft.Text(
                     call.name,
-                    size=13,
+                    size=12.5,
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
                 ),
@@ -537,7 +649,7 @@ def ToolCallView(
     header.append(
         ft.Icon(
             ft.Icons.EXPAND_LESS if expanded else ft.Icons.EXPAND_MORE,
-            size=16,
+            size=15,
             color=palette.text_tertiary,
         )
     )
@@ -548,9 +660,14 @@ def ToolCallView(
                 spacing=10,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
+            bgcolor=ft.Colors.with_opacity(0.55, palette.surface_hover)
+            if hovered
+            else "transparent",
+            on_hover=hover,
             on_click=lambda _e: set_expanded(not expanded),
-            padding=ft.Padding.symmetric(vertical=2),
+            padding=ft.Padding.symmetric(horizontal=4, vertical=3),
             border_radius=8,
+            animate=HOVER_ANIM,
             ink=True,
         )
     ]
@@ -577,8 +694,8 @@ def ToolCallView(
                 ),
                 bgcolor=ft.Colors.with_opacity(0.08, palette.red),
                 border_radius=6,
-                padding=ft.Padding.symmetric(horizontal=8, vertical=6),
-                margin=ft.Margin.only(left=26, top=2),
+                padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+                margin=ft.Margin.only(left=32, top=2),
             )
         )
     body.append(
@@ -591,7 +708,7 @@ def ToolCallView(
     )
     return ft.Container(
         content=ft.Column(body, spacing=8, tight=True),
-        padding=ft.Padding.symmetric(horizontal=14, vertical=6),
+        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
         border=(
             ft.Border.only(top=ft.BorderSide(width=1, color=palette.border))
             if divided
@@ -631,22 +748,34 @@ def _group_status(calls: list[ToolCall], palette: Palette) -> ft.Row:
         controls.extend(
             [
                 ft.ProgressRing(
-                    width=13, height=13, stroke_width=2, color=palette.accent
+                    width=12, height=12, stroke_width=1.8, color=palette.accent
                 ),
-                ft.Text(label, size=11, color=palette.accent),
+                ft.Text(
+                    label,
+                    size=11,
+                    weight=ft.FontWeight.W_500,
+                    color=palette.accent,
+                ),
             ]
         )
     if failed:
         controls.extend(
             [
-                ft.Icon(ft.Icons.ERROR_OUTLINE, size=15, color=palette.red),
-                ft.Text(f"{len(failed)} failed", size=11, color=palette.red),
+                ft.Icon(ft.Icons.ERROR_OUTLINE, size=14.5, color=palette.red),
+                ft.Text(
+                    f"{len(failed)} failed",
+                    size=11,
+                    weight=ft.FontWeight.W_500,
+                    color=palette.red,
+                ),
             ]
         )
     if not controls:
         controls.append(
             ft.Icon(
-                ft.Icons.CHECK_CIRCLE_OUTLINE, size=15, color=palette.green
+                ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED,
+                size=15,
+                color=palette.green,
             )
         )
     return ft.Row(
@@ -662,8 +791,20 @@ def ToolGroupView(group: ToolGroup, palette: Palette, preview_chars: int):
     # A run is a summary by default: one live overview line, every call one
     # click away. Expanding is sticky, so it survives streaming updates.
     expanded, set_expanded = ft.use_state(False)
+    hovered, hover = _use_hover()
     multiple = len(group.calls) > 1
     subagents_only = all(call.name == "subagent" for call in group.calls)
+    header_bg = (
+        ft.Colors.with_opacity(0.65, palette.surface_hover)
+        if hovered
+        else (
+            palette.surface_raised
+            if expanded and palette.is_dark
+            else ft.Colors.with_opacity(0.65, palette.bg)
+            if expanded
+            else "transparent"
+        )
+    )
     return ft.Container(
         content=ft.Column(
             [
@@ -672,12 +813,14 @@ def ToolGroupView(group: ToolGroup, palette: Palette, preview_chars: int):
                         [
                             ft.Icon(
                                 (
-                                    ft.Icons.ACCOUNT_TREE
+                                    ft.Icons.ACCOUNT_TREE_ROUNDED
                                     if subagents_only
-                                    else ft.Icons.BUILD
+                                    else ft.Icons.BUILD_ROUNDED
                                 ),
                                 size=14,
-                                color=palette.text_tertiary,
+                                color=palette.accent
+                                if expanded or hovered
+                                else palette.text_tertiary,
                             ),
                             ft.Text(
                                 (
@@ -686,7 +829,7 @@ def ToolGroupView(group: ToolGroup, palette: Palette, preview_chars: int):
                                     else f"{len(group.calls)} tools"
                                 ),
                                 size=12,
-                                weight=ft.FontWeight.W_500,
+                                weight=ft.FontWeight.W_600,
                                 color=palette.text,
                             ),
                             ft.Text(
@@ -709,11 +852,13 @@ def ToolGroupView(group: ToolGroup, palette: Palette, preview_chars: int):
                         spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
+                    bgcolor=header_bg,
+                    on_hover=hover,
                     on_click=lambda _e: set_expanded(not expanded),
-                    padding=ft.Padding.symmetric(horizontal=14, vertical=7),
+                    padding=ft.Padding.symmetric(horizontal=14, vertical=8),
                     visible=multiple,
+                    animate=HOVER_ANIM,
                     ink=True,
-                    border_radius=12,
                 ),
                 ft.Column(
                     [
@@ -736,7 +881,8 @@ def ToolGroupView(group: ToolGroup, palette: Palette, preview_chars: int):
         ),
         bgcolor=palette.surface,
         border=ft.Border.all(1, palette.border),
-        border_radius=12,
+        border_radius=10,
+        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
     )
 
 
@@ -782,13 +928,15 @@ def AssistantTurnView(
     return ft.Row(
         [
             ft.Container(
-                width=30,
-                height=30,
+                width=26,
+                height=26,
                 bgcolor=palette.accent_soft,
-                border_radius=10,
+                border_radius=7,
                 alignment=ft.Alignment.CENTER,
                 content=ft.Icon(
-                    ft.Icons.AUTO_AWESOME, size=17, color=palette.accent
+                    ft.Icons.AUTO_AWESOME_ROUNDED,
+                    size=14.5,
+                    color=palette.accent,
                 ),
             ),
             ft.Column(
@@ -798,6 +946,7 @@ def AssistantTurnView(
                         size=13,
                         weight=ft.FontWeight.W_600,
                         color=palette.text,
+                        style=ft.TextStyle(letter_spacing=-0.15),
                     ),
                     *body,
                 ],
@@ -818,12 +967,20 @@ def ItemView(item: UserItem | NoteItem, palette: Palette):
             [
                 ft.Container(
                     content=ft.Text(
-                        item.text, size=14, color=palette.text, selectable=True
+                        item.text,
+                        size=14,
+                        color=palette.text,
+                        style=ft.TextStyle(height=1.5),
+                        selectable=True,
                     ),
                     bgcolor=palette.accent_soft,
-                    border=ft.Border.all(1, palette.border),
-                    border_radius=18,
-                    padding=ft.Padding.symmetric(horizontal=18, vertical=12),
+                    border_radius=ft.BorderRadius.only(
+                        top_left=16,
+                        top_right=16,
+                        bottom_left=16,
+                        bottom_right=5,
+                    ),
+                    padding=ft.Padding.symmetric(horizontal=16, vertical=11),
                     max_width=560,
                 )
             ],
@@ -834,23 +991,32 @@ def ItemView(item: UserItem | NoteItem, palette: Palette):
     # a left-aligned block; short notices stay a small centered pill.
     if "\n" in item.text or len(item.text) > 100:
         return ft.Container(
-            content=ft.Text(item.text, size=12, color=palette.text_secondary),
+            content=ft.Text(
+                item.text,
+                size=12,
+                color=palette.text_secondary,
+                style=ft.TextStyle(height=1.5),
+                selectable=True,
+            ),
             bgcolor=palette.surface,
             border=ft.Border.all(1, palette.border),
-            border_radius=9,
-            padding=ft.Padding.all(12),
-            margin=ft.Margin.symmetric(vertical=6),
+            border_radius=8,
+            padding=ft.Padding.symmetric(horizontal=14, vertical=11),
+            margin=ft.Margin.symmetric(vertical=4),
         )
     return ft.Row(
         [
             ft.Container(
                 content=ft.Text(
-                    item.text, size=11, color=palette.text_secondary
+                    item.text,
+                    size=11,
+                    weight=ft.FontWeight.W_500,
+                    color=palette.text_secondary,
                 ),
                 bgcolor=palette.surface,
                 border=ft.Border.all(1, palette.border),
                 border_radius=999,
-                padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+                padding=ft.Padding.symmetric(horizontal=12, vertical=5),
             )
         ],
         alignment=ft.MainAxisAlignment.CENTER,
@@ -893,14 +1059,16 @@ def EmptyStateView(
     on_connect: Callable[[], None] | None = None,
     content_width: int = DEFAULT_CONTENT_WIDTH,
 ):
+    hovered_idx, set_hovered_idx = ft.use_state(-1)
+
     hero = ft.Container(
-        width=58,
-        height=58,
+        width=52,
+        height=52,
         bgcolor=palette.accent_soft,
-        border_radius=18,
+        border_radius=14,
         alignment=ft.Alignment.CENTER,
         content=ft.Icon(
-            ft.Icons.AUTO_AWESOME, size=30, color=palette.accent
+            ft.Icons.AUTO_AWESOME_ROUNDED, size=26, color=palette.accent
         ),
     )
     if not configured:
@@ -911,6 +1079,11 @@ def EmptyStateView(
                 icon=ft.Icons.KEY,
                 bgcolor=palette.accent,
                 color=palette.accent_text,
+                style=ft.ButtonStyle(
+                    elevation=0,
+                    shape=ft.RoundedRectangleBorder(radius=8),
+                    padding=ft.Padding.symmetric(horizontal=20, vertical=12),
+                ),
                 on_click=lambda _e, open_settings=on_connect: open_settings(),
             )
         return ft.Container(
@@ -922,17 +1095,21 @@ def EmptyStateView(
                         [
                             ft.Text(
                                 "Connect a model to get started",
-                                size=28,
+                                size=26,
                                 weight=ft.FontWeight.W_700,
                                 color=palette.text,
+                                style=ft.TextStyle(
+                                    letter_spacing=-0.6, height=1.2
+                                ),
                                 text_align=ft.TextAlign.CENTER,
                             ),
                             ft.Text(
                                 "Add a model and API key in Settings, then "
                                 "On Harness can read, edit, and run commands "
                                 f"in {workspace_name}.",
-                                size=14,
+                                size=13.5,
                                 color=palette.text_secondary,
+                                style=ft.TextStyle(height=1.5),
                                 text_align=ft.TextAlign.CENTER,
                             ),
                         ],
@@ -944,46 +1121,94 @@ def EmptyStateView(
                 expand=True,
                 alignment=ft.MainAxisAlignment.CENTER,
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=24,
+                spacing=22,
             ),
         )
 
     cards = []
-    for icon, title, subtitle, prompt in _SUGGESTIONS:
+    for index, (icon, title, subtitle, prompt) in enumerate(_SUGGESTIONS):
+        is_hovered = hovered_idx == index
+
+        def make_hover(idx: int):
+            def _on_hover(event: object) -> None:
+                if _hover_on(event):
+                    set_hovered_idx(idx)
+                elif hovered_idx == idx:
+                    set_hovered_idx(-1)
+
+            return _on_hover
+
         cards.append(
             ft.Container(
                 content=ft.Column(
                     [
-                        ft.Icon(icon, size=20, color=palette.accent),
+                        ft.Row(
+                            [
+                                ft.Container(
+                                    width=32,
+                                    height=32,
+                                    border_radius=8,
+                                    bgcolor=palette.accent_soft,
+                                    alignment=ft.Alignment.CENTER,
+                                    content=ft.Icon(
+                                        icon, size=17, color=palette.accent
+                                    ),
+                                ),
+                                ft.Icon(
+                                    ft.Icons.ARROW_FORWARD_ROUNDED,
+                                    size=15,
+                                    color=palette.accent
+                                    if is_hovered
+                                    else palette.text_tertiary,
+                                    opacity=1.0 if is_hovered else 0.30,
+                                    animate_opacity=HOVER_ANIM,
+                                ),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
                         ft.Container(
                             content=ft.Column(
                                 [
                                     ft.Text(
                                         title,
-                                        size=13,
+                                        size=13.5,
                                         weight=ft.FontWeight.W_600,
                                         color=palette.text,
+                                        style=ft.TextStyle(
+                                            letter_spacing=-0.15
+                                        ),
                                     ),
                                     ft.Text(
                                         subtitle,
                                         size=12,
                                         color=palette.text_secondary,
+                                        style=ft.TextStyle(height=1.45),
                                     ),
                                 ],
-                                spacing=3,
+                                spacing=4,
                                 tight=True,
                             ),
-                            margin=ft.Margin.only(top=6),
+                            margin=ft.Margin.only(top=12),
                         ),
                     ],
                     spacing=0,
                     tight=True,
                 ),
-                bgcolor=palette.surface,
-                border=ft.Border.all(1, palette.border),
-                border_radius=14,
+                bgcolor=(
+                    palette.surface_raised
+                    if is_hovered and palette.is_dark
+                    else palette.surface
+                ),
+                border=ft.Border.all(
+                    1,
+                    palette.accent if is_hovered else palette.border,
+                ),
+                border_radius=12,
                 padding=ft.Padding.all(16),
+                animate=HOVER_ANIM,
                 expand=True,
+                on_hover=make_hover(index),
                 on_click=lambda _e, p=prompt: on_prompt(p),
                 ink=True,
             )
@@ -997,16 +1222,20 @@ def EmptyStateView(
                     [
                         ft.Text(
                             "What would you like to build?",
-                            size=28,
+                            size=26,
                             weight=ft.FontWeight.W_700,
                             color=palette.text,
+                            style=ft.TextStyle(
+                                letter_spacing=-0.6, height=1.2
+                            ),
                             text_align=ft.TextAlign.CENTER,
                         ),
                         ft.Text(
                             "On Harness can read, edit, and run commands "
                             f"in {workspace_name}.",
-                            size=14,
+                            size=13.5,
                             color=palette.text_secondary,
+                            style=ft.TextStyle(height=1.5),
                             text_align=ft.TextAlign.CENTER,
                         ),
                     ],
@@ -1024,7 +1253,7 @@ def EmptyStateView(
             expand=True,
             alignment=ft.MainAxisAlignment.CENTER,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=24,
+            spacing=22,
         ),
     )
 
@@ -1080,15 +1309,26 @@ def TranscriptView(
     # answer (busy clears at end_turn). Not per-tool — covers the whole turn.
     if busy:
         children.append(
-            ft.Row(
-                [
-                    ft.ProgressRing(
-                        width=16, height=16, stroke_width=2, color=palette.accent
-                    ),
-                    ft.Text("Working…", size=12, color=palette.text_tertiary),
-                ],
-                spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ft.Container(
+                content=ft.Row(
+                    [
+                        ft.ProgressRing(
+                            width=14,
+                            height=14,
+                            stroke_width=1.8,
+                            color=palette.accent,
+                        ),
+                        ft.Text(
+                            "Working…",
+                            size=12,
+                            color=palette.text_tertiary,
+                        ),
+                    ],
+                    spacing=8,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                margin=ft.Margin.only(left=38),
             )
         )
     return ft.ListView(
@@ -1111,5 +1351,5 @@ def TranscriptView(
         # Jump instead of the default 1s ease animation: entering a session
         # must already be at the bottom rather than visibly scrolling there.
         auto_scroll_animation=0,
-        padding=ft.Padding.symmetric(horizontal=24, vertical=28),
+        padding=ft.Padding.symmetric(horizontal=24, vertical=24),
     )

@@ -1,7 +1,7 @@
 """Declarative full-page settings surface.
 
-The page is split into General, Connection, Runtime, and Skills panels. Form
-fields keep
+The page is split into General, Connections, Runtime, Skills, and MCP panels.
+Form fields keep
 their text uncontrolled (value prop mirrors the persisted config, ``on_change``
 only syncs the live instance) so typing never triggers a value patch; save
 handlers read the registered instances. Switches and segmented buttons use
@@ -17,6 +17,7 @@ from dataclasses import replace
 import flet as ft
 
 from ..config import DesktopConfig
+from .connections import ConnectionsPanel
 from .mcp import McpPanel
 from .skills import SkillsPanel
 from .theme import (
@@ -24,12 +25,15 @@ from .theme import (
     ACCENTS,
     APPEARANCE_CHOICES,
     DEFAULT_CONTENT_WIDTH,
+    HOVER_ANIM,
     Palette,
     accent_label,
     appearance_label,
     normalize_accent,
     normalize_appearance,
+    segmented_button_style,
 )
+from .widgets import empty_status as _no_status
 
 
 def _field(
@@ -42,17 +46,22 @@ def _field(
 ) -> ft.TextField:
     return ft.TextField(
         label=label,
+        label_style=ft.TextStyle(size=12.5, color=palette.text_secondary),
         value=value,
         hint_text=hint,
+        hint_style=ft.TextStyle(size=12.5, color=palette.text_tertiary),
         password=password,
         can_reveal_password=password,
         text_size=13,
+        color=palette.text,
         filled=True,
-        fill_color=palette.surface_raised,
-        border_radius=10,
+        fill_color=palette.bg,
+        border_radius=8,
         border_color=palette.border,
+        border_width=1,
         focused_border_color=palette.accent,
-        content_padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+        focused_border_width=1.4,
+        content_padding=ft.Padding.symmetric(horizontal=12, vertical=11),
         # No state update on change: the handler exists so Flet keeps the
         # instance's .value synced for the save handlers to read.
         on_change=lambda _e: None,
@@ -70,12 +79,22 @@ def _section(
             [
                 ft.Text(
                     title,
-                    size=16,
+                    size=15,
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
+                    style=ft.TextStyle(letter_spacing=-0.2),
                 ),
-                ft.Text(description, size=12, color=palette.text_secondary),
-                ft.Container(height=2),
+                ft.Text(
+                    description,
+                    size=12.5,
+                    color=palette.text_secondary,
+                    style=ft.TextStyle(height=1.45),
+                ),
+                ft.Divider(
+                    height=1,
+                    thickness=1,
+                    color=palette.border,
+                ),
                 *controls,
             ],
             spacing=12,
@@ -83,14 +102,9 @@ def _section(
         ),
         bgcolor=palette.surface,
         border=ft.Border.all(1, palette.border),
-        border_radius=14,
+        border_radius=12,
         padding=ft.Padding.all(20),
     )
-
-
-def _no_status() -> tuple[str, bool]:
-    """Wide-typed initial status; a literal tuple would infer Literal types."""
-    return "", False
 
 
 def _status_text(palette: Palette, status: tuple[str, bool]) -> ft.Text:
@@ -109,7 +123,6 @@ def SettingsView(
     content_width: int = DEFAULT_CONTENT_WIDTH,
     core: Mapping[str, object],
     desktop: DesktopConfig,
-    configured: bool,
     shell_backend: str,
     shell_mode_choices: tuple[str, ...] = ("auto", "off", "require"),
     compact_percent_max: int = 80,
@@ -117,13 +130,20 @@ def SettingsView(
     on_appearance: Callable[[DesktopConfig], None],
     on_chat_options: Callable[[DesktopConfig], None],
     on_save_context: Callable[[dict[str, object]], None],
-    on_save_connection: Callable[[dict[str, object]], None],
     on_save_shell: Callable[[str], str],
     skills: tuple[Mapping[str, object], ...],
     user_skills_path: str,
     config_dir: str,
     on_open_config_folder: Callable[[], None],
     any_busy: bool = False,
+    connections: tuple[Mapping[str, object], ...] = (),
+    provider_presets: tuple[Mapping[str, str], ...] = (),
+    on_save_connection: Callable[
+        [dict[str, object], str | None, bool], tuple[str, bool]
+    ]
+    | None = None,
+    on_delete_connection: Callable[[str], tuple[str, bool]] | None = None,
+    on_set_default_connection: Callable[[str], tuple[str, bool]] | None = None,
     mcp_servers: tuple[Mapping[str, object], ...] = (),
     mcp_config_path: str = "",
     on_save_mcp_server: Callable[
@@ -136,20 +156,19 @@ def SettingsView(
     | None = None,
     on_reload_mcp: Callable[[], Awaitable[tuple[str, bool]]] | None = None,
 ):
-    # Local form state: toggles, shell mode, the API key (clearable after
-    # save), active settings panel, and per-section status lines.
-    panel, set_panel = ft.use_state("general")
+    # Local form state: toggles, shell mode, active settings panel, and
+    # per-section status lines.
+    # First run: land on the form that unblocks chatting.
+    panel, set_panel = ft.use_state("general" if connections else "connection")
     show_thinking, set_show_thinking = ft.use_state(desktop.show_thinking)
     markdown, set_markdown = ft.use_state(desktop.markdown)
     shell_mode, set_shell_mode = ft.use_state(str(core["shell_backend_mode"]))
-    api_key, set_api_key = ft.use_state("")
     backend_text, set_backend_text = ft.use_state(
         f"Current backend: {shell_backend}" if shell_backend else ""
     )
     chat_status, set_chat_status = ft.use_state(_no_status)
     context_status, set_context_status = ft.use_state(_no_status)
     shell_status, set_shell_status = ft.use_state(_no_status)
-    connection_status, set_connection_status = ft.use_state(_no_status)
     config_status, set_config_status = ft.use_state(_no_status)
 
     # Live instances of the uncontrolled text fields, for save handlers.
@@ -172,19 +191,10 @@ def SettingsView(
         f"Compact at (% of window, 1–{compact_percent_max})",
         str(core["compact_at_percent"]),
     )
-    model_field = _field(palette, "Model", str(core["model"]))
-    base_url_field = _field(
-        palette,
-        "Base URL",
-        str(core["base_url"]),
-        hint="OpenAI default if blank",
-    )
     field_map.update(
         preview=preview_field,
         context=context_field,
         compact=compact_field,
-        model=model_field,
-        base_url=base_url_field,
     )
 
     def save_chat() -> None:
@@ -250,29 +260,6 @@ def SettingsView(
             set_backend_text(f"Current backend: {backend}")
         set_shell_status(("Saved", False))
 
-    def save_connection() -> None:
-        model = (field_map["model"].value or "").strip()
-        if not model:
-            set_connection_status(("Model is required", True))
-            return
-        key = api_key.strip()
-        if not core["api_key"] and not configured and not key:
-            set_connection_status(("API key is required", True))
-            return
-        updated: dict[str, object] = {
-            "model": model,
-            "base_url": (field_map["base_url"].value or "").strip(),
-        }
-        if key:
-            updated["api_key"] = key
-        try:
-            on_save_connection(updated)
-        except Exception as exc:  # noqa: BLE001 - surface persistence errors
-            set_connection_status((f"Save failed: {exc}", True))
-            return
-        set_api_key("")
-        set_connection_status(("Saved", False))
-
     def open_config_folder() -> None:
         try:
             on_open_config_folder()
@@ -299,35 +286,50 @@ def SettingsView(
     for key in ACCENT_NAMES:
         accent = ACCENTS[key]
         active = key == selected_accent
+        swatch_color = accent.light if not palette.is_dark else accent.dark
         accent_row.append(
             ft.Column(
                 [
                     ft.Container(
-                        width=28,
-                        height=28,
-                        bgcolor=(
-                            accent.light if not palette.is_dark else accent.dark
-                        ),
+                        width=34,
+                        height=34,
                         border_radius=999,
-                        alignment=ft.Alignment.CENTER,
+                        padding=ft.Padding.all(2.5),
                         border=ft.Border.all(
-                            2, palette.text if active else "transparent"
+                            2, swatch_color if active else "transparent"
                         ),
-                        content=ft.Icon(
-                            ft.Icons.CHECK,
-                            size=15,
-                            color=palette.accent_text,
-                            visible=active,
+                        animate=HOVER_ANIM,
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Container(
+                            width=24,
+                            height=24,
+                            bgcolor=swatch_color,
+                            border_radius=999,
+                            alignment=ft.Alignment.CENTER,
+                            content=ft.Icon(
+                                ft.Icons.CHECK_ROUNDED,
+                                size=14,
+                                color=palette.accent_text,
+                                visible=active,
+                            ),
                         ),
+                        ink=True,
                         on_click=lambda _e, k=key: accent_clicked(k),
                     ),
                     ft.Text(
                         accent_label(key),
                         size=11,
-                        color=palette.text_tertiary,
+                        weight=(
+                            ft.FontWeight.W_600
+                            if active
+                            else ft.FontWeight.W_400
+                        ),
+                        color=(
+                            palette.text if active else palette.text_tertiary
+                        ),
                     ),
                 ],
-                spacing=4,
+                spacing=5,
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                 tight=True,
             )
@@ -338,9 +340,18 @@ def SettingsView(
             label,
             bgcolor=palette.accent,
             color=palette.accent_text,
+            style=ft.ButtonStyle(
+                elevation=0,
+                shape=ft.RoundedRectangleBorder(radius=8),
+                padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+                text_style=ft.TextStyle(
+                    size=12.5, weight=ft.FontWeight.W_600
+                ),
+            ),
             on_click=lambda _e: on_click(),
         )
 
+    seg_style = segmented_button_style(palette)
     cards: list[ft.Control] = [
         _section(
             palette,
@@ -364,6 +375,7 @@ def SettingsView(
                     ],
                     selected=[normalize_appearance(desktop.appearance)],
                     show_selected_icon=False,
+                    style=seg_style,
                     on_change=appearance_changed,
                 ),
                 ft.Row(
@@ -411,14 +423,21 @@ def SettingsView(
             [
                 ft.Row(
                     [
-                        ft.Icon(
-                            ft.Icons.FOLDER_OPEN,
-                            size=18,
-                            color=palette.accent,
+                        ft.Container(
+                            width=30,
+                            height=30,
+                            border_radius=8,
+                            bgcolor=palette.accent_soft,
+                            alignment=ft.Alignment.CENTER,
+                            content=ft.Icon(
+                                ft.Icons.FOLDER_OPEN,
+                                size=16,
+                                color=palette.accent,
+                            ),
                         ),
                         ft.Text(
                             config_dir or "~/.on-harness",
-                            size=11,
+                            size=11.5,
                             color=palette.text_secondary,
                             font_family="monospace",
                             selectable=True,
@@ -432,6 +451,10 @@ def SettingsView(
                             style=ft.ButtonStyle(
                                 color=palette.accent,
                                 side=ft.BorderSide(1, palette.border),
+                                shape=ft.RoundedRectangleBorder(radius=8),
+                                padding=ft.Padding.symmetric(
+                                    horizontal=14, vertical=9
+                                ),
                             ),
                             on_click=lambda _e: open_config_folder(),
                         ),
@@ -477,6 +500,7 @@ def SettingsView(
                     ],
                     selected=[shell_mode],
                     show_selected_icon=False,
+                    style=seg_style,
                     on_change=lambda e: set_shell_mode(
                         list(e.control.selected or [shell_mode])[0]
                     ),
@@ -491,61 +515,6 @@ def SettingsView(
                 ),
             ],
         ),
-        _section(
-            palette,
-            "Connection",
-            "The OpenAI-compatible endpoint used by this app.",
-            [
-                ft.Container(
-                    content=ft.Row(
-                        [
-                            ft.Icon(ft.Icons.KEY, size=16, color=palette.yellow),
-                            ft.Text(
-                                "Add a model and API key to start chatting.",
-                                size=12,
-                                color=palette.text_secondary,
-                            ),
-                        ],
-                        spacing=8,
-                    ),
-                    bgcolor=palette.surface_raised,
-                    border=ft.Border.all(1, palette.border),
-                    border_radius=10,
-                    padding=ft.Padding.all(12),
-                    visible=not configured,
-                ),
-                model_field,
-                base_url_field,
-                ft.TextField(
-                    label="API key",
-                    value=api_key,
-                    hint_text=(
-                        "Leave blank to keep the current key"
-                        if core["api_key"]
-                        else "sk-…"
-                    ),
-                    password=True,
-                    can_reveal_password=True,
-                    text_size=13,
-                    filled=True,
-                    fill_color=palette.surface_raised,
-                    border_radius=10,
-                    border_color=palette.border,
-                    focused_border_color=palette.accent,
-                    content_padding=ft.Padding.symmetric(
-                        horizontal=14, vertical=12
-                    ),
-                    on_change=lambda e: set_api_key(e.control.value or ""),
-                ),
-                ft.Row(
-                    [
-                        save_button("Save connection", save_connection),
-                        _status_text(palette, connection_status),
-                    ],
-                    spacing=12,
-                ),
-            ],
-        ),
     ]
 
     (
@@ -554,7 +523,6 @@ def SettingsView(
         config_card,
         context_card,
         shell_card,
-        connection_card,
     ) = cards
     panel_tabs = ft.SegmentedButton(
         segments=[
@@ -586,13 +554,24 @@ def SettingsView(
         ],
         selected=[panel],
         show_selected_icon=False,
+        style=seg_style,
         on_change=lambda e: set_panel(
             list(e.control.selected or [panel])[0]
         ),
     )
     panel_cards: dict[str, list[ft.Control]] = {
         "general": [appearance_card, conversation_card, config_card],
-        "connection": [connection_card],
+        "connection": [
+            ConnectionsPanel(
+                palette,
+                connections=connections,
+                presets=provider_presets,
+                any_busy=any_busy,
+                on_save=on_save_connection,
+                on_delete=on_delete_connection,
+                on_set_default=on_set_default_connection,
+            )
+        ],
         "runtime": [context_card, shell_card],
         "skills": [
             SkillsPanel(

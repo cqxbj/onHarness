@@ -12,10 +12,10 @@ from .theme import Palette
 def _section_label(text: str, palette: Palette) -> ft.Text:
     return ft.Text(
         text.upper(),
-        size=11,
+        size=10.5,
         weight=ft.FontWeight.W_600,
         color=palette.text_tertiary,
-        style=ft.TextStyle(letter_spacing=0.7),
+        style=ft.TextStyle(letter_spacing=0.9),
     )
 
 
@@ -28,10 +28,12 @@ def _skill_card(skill: Mapping[str, object], palette: Palette) -> ft.Container:
                     width=34,
                     height=34,
                     bgcolor=palette.accent_soft,
-                    border_radius=10,
+                    border_radius=9,
                     alignment=ft.Alignment.CENTER,
                     content=ft.Icon(
-                        ft.Icons.AUTO_AWESOME, size=17, color=palette.accent
+                        ft.Icons.AUTO_AWESOME_ROUNDED,
+                        size=17,
+                        color=palette.accent,
                     ),
                 ),
                 ft.Column(
@@ -40,18 +42,19 @@ def _skill_card(skill: Mapping[str, object], palette: Palette) -> ft.Container:
                             [
                                 ft.Text(
                                     str(skill["name"]),
-                                    size=14,
+                                    size=13.5,
                                     weight=ft.FontWeight.W_600,
                                     color=palette.text,
                                 ),
                                 ft.Container(
                                     content=ft.Text(
                                         str(skill["scope"]),
-                                        size=11,
+                                        size=10.5,
+                                        weight=ft.FontWeight.W_600,
                                         color=scope_color,
                                     ),
                                     bgcolor=palette.accent_soft,
-                                    border_radius=999,
+                                    border_radius=6,
                                     padding=ft.Padding.symmetric(
                                         horizontal=7, vertical=2
                                     ),
@@ -64,6 +67,7 @@ def _skill_card(skill: Mapping[str, object], palette: Palette) -> ft.Container:
                             str(skill["description"]),
                             size=12,
                             color=palette.text_secondary,
+                            style=ft.TextStyle(height=1.45),
                             max_lines=4,
                             overflow=ft.TextOverflow.ELLIPSIS,
                         ),
@@ -79,7 +83,7 @@ def _skill_card(skill: Mapping[str, object], palette: Palette) -> ft.Container:
         bgcolor=palette.surface,
         border=ft.Border.all(1, palette.border),
         border_radius=12,
-        padding=ft.Padding.all(14),
+        padding=ft.Padding.all(15),
     )
 
 
@@ -130,21 +134,29 @@ def SkillsPanel(
         ft.Container(
             content=ft.Row(
                 [
-                    ft.Icon(
-                        ft.Icons.FOLDER_OPEN,
-                        size=18,
-                        color=palette.accent,
+                    ft.Container(
+                        width=32,
+                        height=32,
+                        border_radius=8,
+                        bgcolor=palette.accent_soft,
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Icon(
+                            ft.Icons.FOLDER_OPEN,
+                            size=16,
+                            color=palette.accent,
+                        ),
                     ),
                     ft.Column(
                         [
                             ft.Text(
                                 "User skills directory",
                                 size=11,
+                                weight=ft.FontWeight.W_500,
                                 color=palette.text_tertiary,
                             ),
                             ft.Text(
                                 user_skills_path or "~/.on-harness/skills",
-                                size=11,
+                                size=11.5,
                                 color=palette.text_secondary,
                                 font_family="monospace",
                                 selectable=True,
@@ -157,7 +169,7 @@ def SkillsPanel(
                         expand=True,
                     ),
                 ],
-                spacing=10,
+                spacing=12,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             bgcolor=palette.surface,

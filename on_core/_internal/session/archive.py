@@ -70,6 +70,7 @@ class SessionArchive:
     agent: str = ""
     reasoning_effort: str = EFFORT_DEFAULT
     web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED
+    connection: str = ""
     messages: tuple[ChatMessage, ...] = ()
     usage: ArchiveUsage = field(default_factory=lambda: ArchiveUsage())
 
@@ -80,6 +81,7 @@ def new_session_archive(
     agent: str = "",
     reasoning_effort: str = EFFORT_DEFAULT,
     web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED,
+    connection: str = "",
     session_id: str | None = None,
 ) -> SessionArchive:
     """Build an empty archive snapshot for a brand-new session."""
@@ -96,6 +98,7 @@ def new_session_archive(
         agent=agent,
         reasoning_effort=reasoning_effort,
         web_search_enabled=bool(web_search_enabled),
+        connection=connection,
     )
 
 
@@ -108,6 +111,7 @@ def encode_archive(archive: SessionArchive) -> dict[str, object]:
         "agent": archive.agent,
         "reasoning_effort": archive.reasoning_effort,
         "web_search_enabled": archive.web_search_enabled,
+        "connection": archive.connection,
         "messages": copy.deepcopy(list(archive.messages)),
         "usage": dict(archive.usage),
     }
@@ -140,6 +144,9 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
         raise SessionArchiveError("reasoning_effort must be a non-empty string")
     if not isinstance(web_search, bool):
         raise SessionArchiveError("web_search_enabled must be a boolean")
+    connection = raw.get("connection", "")
+    if not isinstance(connection, str):
+        raise SessionArchiveError("connection must be a string")
 
     raw_messages = raw.get("messages")
     if not isinstance(raw_messages, list) or not raw_messages:
@@ -157,6 +164,7 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
         agent=agent,
         reasoning_effort=effort,
         web_search_enabled=web_search,
+        connection=connection,
         messages=messages,
         usage=_decode_usage(raw.get("usage")),
     )

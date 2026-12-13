@@ -1,25 +1,75 @@
-"""LLM layer: thin AsyncOpenAI wrapper (streaming + tool_call delta assembly)."""
+"""LLM layer: resilient AsyncOpenAI wrapper (streaming, retries, endpoint adaptation)."""
 
 from __future__ import annotations
 
+import asyncio
+import math
+import random
 import uuid
-from collections.abc import Callable
-from typing import Any, AsyncIterator
-from urllib.parse import urlparse
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
 
-from openai import AsyncOpenAI
+import httpx
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+)
 from openai.types.chat import ChatCompletionChunk
 
 from ..version import DISPLAY_VERSION
-from .config import CoreConfig
+from .config import PROVIDER_CHOICES, ConnectionConfig, infer_provider_id
 from .context import AssistantMessage, ChatMessage
 
 # The host may pass a versioned label such as "on-harness/preview-v0.1.0".
 DEFAULT_USER_AGENT = "on-harness"
 
+# Segmented HTTP timeouts so wedged streams fail cleanly instead of hanging
+# until the SDK's 10-minute default. read applies per chunk during streaming.
+LLM_CONNECT_TIMEOUT_S = 15.0
+LLM_READ_TIMEOUT_S = 120.0
+LLM_WRITE_TIMEOUT_S = 30.0
+LLM_POOL_TIMEOUT_S = 15.0
+
+_DEFAULT_TIMEOUT = httpx.Timeout(
+    connect=LLM_CONNECT_TIMEOUT_S,
+    read=LLM_READ_TIMEOUT_S,
+    write=LLM_WRITE_TIMEOUT_S,
+    pool=LLM_POOL_TIMEOUT_S,
+)
+
+# Transient transport / rate-limit retry policy (only before any output token).
+LLM_MAX_RETRIES = 3
+LLM_RETRY_BASE_DELAY_S = 1.0
+LLM_RETRY_MAX_DELAY_S = 30.0
+
+# Strong refs to fire-and-forget close tasks; asyncio only keeps weak refs.
+_RETIRED_CLIENT_TASKS: set[asyncio.Task[None]] = set()
+
+
+# Error-text markers indicating a server rejected an optional request parameter.
+_UNSUPPORTED_PARAM_MARKERS = (
+    "unknown",
+    "unsupported",
+    "unrecognized",
+    "not supported",
+    "not allowed",
+    "not permitted",
+    "extra inputs",
+    "extra_forbidden",
+    "unexpected",
+    "invalid",
+    "does not support",
+    "disallowed",
+)
+
 
 def _token_count(value: object) -> int:
     """Coerce a provider-reported token count; unknown shapes count as zero."""
+    if isinstance(value, bool):
+        return 0
     if isinstance(value, (int, float, str)):
         try:
             return int(value)
@@ -29,10 +79,51 @@ def _token_count(value: object) -> int:
     return 0
 
 
+def _transient_retry(exc: Exception, attempt: int) -> tuple[str, float] | None:
+    """Return ``(reason, delay_s)`` for retryable transport/rate-limit errors."""
+    reason: str | None = None
+    # Timeouts must be checked before broader connection/transport base classes.
+    if isinstance(exc, APIStatusError):
+        status = exc.status_code
+        if status == 429:
+            reason = "Rate limited"
+        elif status == 408:
+            reason = "Request timed out"
+        elif 500 <= status < 600:
+            reason = f"Server error ({status})"
+    elif isinstance(exc, (APITimeoutError, httpx.TimeoutException)):
+        reason = "Request timed out"
+    elif isinstance(exc, (APIConnectionError, httpx.TransportError)):
+        reason = "Connection error"
+    if reason is None:
+        return None
+
+    # Honor numeric Retry-After headers when present; else exponential backoff ±25%.
+    delay: float | None = None
+    if isinstance(exc, APIStatusError):
+        for header, scale in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
+            raw = exc.response.headers.get(header)
+            if raw is None:
+                continue
+            try:
+                value = float(raw)
+            except ValueError:
+                continue
+            if math.isfinite(value) and value >= 0:
+                delay = min(value * scale, LLM_RETRY_MAX_DELAY_S)
+                break
+    if delay is None:
+        base = LLM_RETRY_BASE_DELAY_S * (2 ** (attempt - 1))
+        delay = min(LLM_RETRY_MAX_DELAY_S, base * random.uniform(0.75, 1.25))
+    return reason, delay
+
+
 async def _consume_stream(
     stream: AsyncIterator[ChatCompletionChunk],
     on_content: Callable[[str], None] | None = None,
     on_thinking: Callable[[str], None] | None = None,
+    *,
+    on_output: Callable[[], None] | None = None,
 ) -> tuple[AssistantMessage, dict[str, int] | None, str | None]:
     """Assemble a chunk stream into (message, usage, finish_reason).
 
@@ -50,7 +141,9 @@ async def _consume_stream(
       separately, never stored on the message: assistant messages are replayed
       to the provider, and an extra key would be rejected;
     - final chunks without choices carry no content but may carry usage
-      (include_usage mode).
+      (include_usage mode);
+    - on_output is called as soon as any content, reasoning, or tool-call
+      fragment arrives so the caller knows retrying is no longer safe.
     """
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -93,17 +186,23 @@ async def _consume_stream(
         if not isinstance(reasoning, str) or not reasoning:
             reasoning = getattr(delta, "reasoning", None)
         if isinstance(reasoning, str) and reasoning:
+            if on_output is not None:
+                on_output()
             reasoning_parts.append(reasoning)
             if on_thinking is not None:
                 on_thinking(reasoning)
 
         if delta.content:
+            if on_output is not None:
+                on_output()
             # Accumulate for history and forward to the UI in real time.
             content_parts.append(delta.content)
             if on_content is not None:
                 on_content(delta.content)
 
         for tc in delta.tool_calls or []:
+            if on_output is not None:
+                on_output()
             # One tool call arrives as multiple fragments; index identifies the slot:
             # setdefault creates it once, and later fragments land in the same slot.
             slot = slots.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
@@ -134,6 +233,33 @@ async def _consume_stream(
     return message, usage, finish_reason
 
 
+@dataclass(frozen=True, slots=True)
+class _ProviderTransport:
+    """Transport quirks for one OpenAI-compatible provider."""
+
+    send_effort_none: bool = True
+    build_headers: Callable[[str], dict[str, str]] | None = None
+    build_extra_body: Callable[[str], dict[str, object]] | None = None
+
+
+_DEFAULT_TRANSPORT = _ProviderTransport(send_effort_none=False)
+_PROVIDER_TRANSPORTS: dict[str, _ProviderTransport] = {
+    "opencode": _ProviderTransport(
+        build_headers=lambda ua: {
+            "x-opencode-session": uuid.uuid4().hex,
+            "User-Agent": ua,
+        },
+    ),
+    "deepseek": _ProviderTransport(
+        build_extra_body=lambda effort: {
+            "thinking": {"type": "disabled" if effort == "none" else "enabled"}
+        },
+    ),
+    "openai": _ProviderTransport(),
+    "custom": _DEFAULT_TRANSPORT,
+}
+
+
 class LLMClient:
     """One provider connection; model and reasoning effort are passed per chat call."""
 
@@ -142,28 +268,36 @@ class LLMClient:
         api_key: str,
         base_url: str | None = None,
         *,
+        provider: str = "",
         user_agent: str = DEFAULT_USER_AGENT,
     ):
-        host = (urlparse(base_url).hostname or "").lower() if base_url else ""
-        # DeepSeek also mirrors the effort into extra_body.thinking; resolve
-        # the host once here instead of on every request.
-        self._is_deepseek = (
-            host == "api.deepseek.com" or host.endswith(".deepseek.com")
+        key = provider.strip().lower()
+        provider_id = (
+            key if key in PROVIDER_CHOICES else infer_provider_id(base_url or "")
         )
-        # OpenCode Go requires a session header; other providers get no
-        # custom headers.
-        headers = None
-        if host == "opencode.ai" or host.endswith(".opencode.ai"):
-            headers = {
-                "x-opencode-session": uuid.uuid4().hex,
-                "User-Agent": user_agent,
-            }
+        self._transport = _PROVIDER_TRANSPORTS.get(provider_id, _DEFAULT_TRANSPORT)
+        # Adaptive capability cache for the lifetime of this client: once an
+        # endpoint rejects stream_options or a model rejects reasoning_effort
+        # with 400/422, omit the unsupported field on subsequent requests.
+        self._supports_stream_options = True
+        self._unsupported_effort_models: set[str] = set()
+
+        headers = (
+            self._transport.build_headers(user_agent)
+            if self._transport.build_headers is not None
+            else None
+        )
+
         # Stay constructible before first-run setup: no key means no client.
+        # Disable SDK retries (max_retries=0) so chat() owns backoff, on_note
+        # notifications, cancellation, and pre-token stream retry in one place.
         self._client = (
             AsyncOpenAI(
                 api_key=api_key,
                 base_url=base_url or None,
                 default_headers=headers,
+                timeout=_DEFAULT_TIMEOUT,
+                max_retries=0,
             )
             if api_key
             else None
@@ -176,6 +310,68 @@ class LLMClient:
         if client is not None:
             await client.close()
 
+    def close_soon(self) -> None:
+        """Schedule cleanup for a client replaced from synchronous code."""
+        client = self._client
+        self._client = None
+        if client is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop (sync host/tests): the client is collected with its owner.
+            return
+
+        async def _close() -> None:
+            try:
+                await client.close()
+            except Exception:  # noqa: BLE001 - best-effort retirement cleanup
+                pass
+
+        task = loop.create_task(_close())
+        _RETIRED_CLIENT_TASKS.add(task)
+        task.add_done_callback(_RETIRED_CLIENT_TASKS.discard)
+
+    def _try_downgrade_request(
+        self,
+        exc: Exception,
+        kwargs: Mapping[str, object],
+        model: str,
+    ) -> bool:
+        """Remember and disable optional fields rejected with 400/422."""
+        if not (isinstance(exc, APIStatusError) and exc.status_code in (400, 422)):
+            return False
+        param: object = getattr(exc, "param", None)
+        body: object = getattr(exc, "body", None)
+        if not isinstance(param, str) and isinstance(body, Mapping):
+            param = body.get("param")
+            if not isinstance(param, str):
+                nested = body.get("error")
+                if isinstance(nested, Mapping):
+                    param = nested.get("param")
+        param_text = param.lower() if isinstance(param, str) else ""
+        text = f"{exc.message} {body or ''}".lower()
+        has_marker = any(m in text for m in _UNSUPPORTED_PARAM_MARKERS)
+
+        downgraded = False
+        if "stream_options" in kwargs and (
+            param_text == "stream_options"
+            or param_text.startswith("stream_options.")
+            or (
+                has_marker
+                and ("stream_options" in text or "include_usage" in text)
+            )
+        ):
+            self._supports_stream_options = False
+            downgraded = True
+        if "reasoning_effort" in kwargs and (
+            param_text == "reasoning_effort"
+            or (has_marker and "reasoning_effort" in text)
+        ):
+            self._unsupported_effort_models.add(model)
+            downgraded = True
+        return downgraded
+
     async def chat(
         self,
         model: str,
@@ -184,63 +380,111 @@ class LLMClient:
         tools: list[dict[str, object]] | None = None,
         on_content: Callable[[str], None] | None = None,
         on_thinking: Callable[[str], None] | None = None,
+        on_note: Callable[[str], None] | None = None,
     ) -> tuple[AssistantMessage, dict[str, int] | None, str | None]:
         """Call the LLM once and return (assistant message, usage, finish_reason).
 
         usage is {"prompt_tokens", "completion_tokens"}, plus "cached_tokens"
         when the provider reports prompt-cache hits; None when the endpoint
-        does not return usage at all. finish_reason is the provider's stop reason (``stop``,
-        ``tool_calls``, ``length``, ``content_filter``; None when omitted). While
-        streaming, content deltas go to on_content and
+        does not return usage at all. finish_reason is the provider's stop
+        reason (``stop``, ``tool_calls``, ``length``, ``content_filter``; None
+        when omitted). While streaming, content deltas go to on_content and
         reasoning deltas (reasoning_content, e.g. DeepSeek reasoner) go to
         on_thinking. Reasoning is also stored on the assistant message as
         reasoning_content so it can be replayed when tools are present.
 
-        reasoning_effort is sent directly; ``none`` means off, so there is no
-        separate thinking toggle. DeepSeek additionally mirrors the same value in
-        ``extra_body.thinking``.
+        Transient errors (429, 408, 5xx, connection/timeout failures) occurring
+        before any output token is emitted are retried with bounded exponential
+        backoff (honoring numeric ``Retry-After``) and reported via ``on_note``.
+        When an endpoint rejects ``reasoning_effort`` or ``stream_options`` with
+        400/422, this client remembers the downgrade and retries without the
+        unsupported field.
         """
-        if self._client is None:
+        client = self._client
+        if client is None:
             raise RuntimeError(
                 "API key is not configured; open Settings and add an API key."
             )
-        # The SDK's create() has a large overload set of keyword-only parameters,
-        # while this request is assembled incrementally (effort/tools are
-        # optional). Keep this one dynamic boundary rather than falsifying types.
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-        if self._is_deepseek:
-            kwargs["extra_body"] = {
-                "thinking": {
-                    "type": "disabled" if reasoning_effort == "none" else "enabled"
-                }
+
+        # Once any token or tool-call delta is emitted we must not retry:
+        # replaying would duplicate partial output in the UI.
+        emitted_output = False
+
+        def mark_output() -> None:
+            nonlocal emitted_output
+            emitted_output = True
+
+        transient_retries = 0
+        while True:
+            # The SDK's create() has a large overload set of keyword-only
+            # parameters, while this request is assembled incrementally
+            # (effort/tools/stream_options are conditional). Keep this one
+            # dynamic boundary rather than falsifying types.
+            kwargs: dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "stream": True,
             }
-        kwargs["reasoning_effort"] = reasoning_effort
-        if tools:
-            kwargs["tools"] = tools
-        stream = await self._client.chat.completions.create(**kwargs)
-        try:
-            return await _consume_stream(stream, on_content, on_thinking)
-        finally:
-            # Defensive close. The SDK's AsyncStream already closes the response
-            # when iteration ends or raises, cancellation included, so this is
-            # normally a no-op; keeping it means cleanup does not depend on the
-            # provider stream's internals. A close failure must not mask the
-            # CancelledError already propagating.
+            if self._supports_stream_options:
+                kwargs["stream_options"] = {"include_usage": True}
+            if self._transport.build_extra_body is not None:
+                kwargs["extra_body"] = self._transport.build_extra_body(
+                    reasoning_effort
+                )
+            if model not in self._unsupported_effort_models and (
+                reasoning_effort != "none" or self._transport.send_effort_none
+            ):
+                kwargs["reasoning_effort"] = reasoning_effort
+            if tools:
+                kwargs["tools"] = tools
+
             try:
-                await stream.close()
-            except Exception:  # noqa: BLE001 - cleanup must not replace the outcome
-                pass
+                stream = await client.chat.completions.create(**kwargs)
+                try:
+                    return await _consume_stream(
+                        stream, on_content, on_thinking, on_output=mark_output
+                    )
+                finally:
+                    # Defensive close. The SDK's AsyncStream already closes the
+                    # response when iteration ends or raises, cancellation
+                    # included, so this is normally a no-op; keeping it means
+                    # cleanup does not depend on the provider stream's
+                    # internals. A close failure must not mask the
+                    # CancelledError already propagating.
+                    try:
+                        await stream.close()
+                    except Exception:  # noqa: BLE001 - cleanup must not replace the outcome
+                        pass
+            except Exception as exc:
+                if emitted_output:
+                    raise
+                if self._try_downgrade_request(exc, kwargs, model):
+                    continue
+                if transient_retries >= LLM_MAX_RETRIES:
+                    raise
+                retry = _transient_retry(exc, transient_retries + 1)
+                if retry is None:
+                    raise
+                transient_retries += 1
+                reason, delay = retry
+                if on_note is not None:
+                    delay_text = (
+                        f"{delay:.1f}s" if 0 < delay < 1 else f"{round(delay)}s"
+                    )
+                    on_note(
+                        f"{reason}, retrying in {delay_text} "
+                        f"({transient_retries}/{LLM_MAX_RETRIES})…"
+                    )
+                await asyncio.sleep(delay)
 
 
-def build_llm_client(core_config: CoreConfig) -> LLMClient:
-    """Build an LLMClient from one CoreConfig snapshot."""
+def build_llm_client(config: ConnectionConfig | None) -> LLMClient:
+    """Build an LLMClient from one resolved connection (or empty when unset)."""
+    if config is None:
+        return LLMClient("")
     return LLMClient(
-        core_config.api_key,
-        core_config.base_url,
+        config.api_key,
+        config.base_url,
+        provider=config.provider,
         user_agent=f"{DEFAULT_USER_AGENT}/{DISPLAY_VERSION}",
     )

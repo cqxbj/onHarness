@@ -33,12 +33,12 @@ def approval_title(name: str) -> str:
 
 def _icon(name: str) -> ft.IconData:
     if name == "mcp_call":
-        return ft.Icons.HUB
+        return ft.Icons.HUB_ROUNDED
     if name == "shell":
-        return ft.Icons.TERMINAL
+        return ft.Icons.TERMINAL_ROUNDED
     if name in ("write", "edit"):
-        return ft.Icons.EDIT_NOTE
-    return ft.Icons.BUILD
+        return ft.Icons.EDIT_NOTE_ROUNDED
+    return ft.Icons.BUILD_ROUNDED
 
 
 def _description(name: str, args: dict[str, object]) -> str:
@@ -112,17 +112,18 @@ def _warning(text: str, color: str, palette: Palette) -> ft.Container:
                 ft.Icon(ft.Icons.WARNING_AMBER, size=16, color=color),
                 ft.Text(
                     text,
-                    size=11,
+                    size=11.5,
                     color=palette.text_secondary,
+                    style=ft.TextStyle(height=1.45),
                     expand=True,
                 ),
             ],
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.START,
         ),
-        bgcolor=ft.Colors.with_opacity(0.12, color),
+        bgcolor=ft.Colors.with_opacity(0.10, color),
         border_radius=8,
-        padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        padding=ft.Padding.symmetric(horizontal=12, vertical=9),
     )
 
 
@@ -132,14 +133,14 @@ def _label(text: str, palette: Palette) -> ft.Text:
         size=10,
         weight=ft.FontWeight.W_600,
         color=palette.text_tertiary,
-        style=ft.TextStyle(letter_spacing=0.6),
+        style=ft.TextStyle(letter_spacing=0.8),
     )
 
 
 def _section(label: str, control: ft.Control, palette: Palette) -> ft.Column:
     return ft.Column(
         [_label(label, palette), control],
-        spacing=4,
+        spacing=5,
         tight=True,
     )
 
@@ -155,6 +156,7 @@ def _mono(
         size=11,
         color=color or palette.text_secondary,
         font_family="monospace",
+        style=ft.TextStyle(height=1.45),
         selectable=True,
     )
 
@@ -168,12 +170,13 @@ def _code_block(text: str, palette: Palette) -> ft.Container:
             size=11,
             color=palette.text_secondary,
             font_family="monospace",
+            style=ft.TextStyle(height=1.45),
             selectable=True,
         ),
         bgcolor=palette.code_bg,
         border=ft.Border.all(1, palette.border),
         border_radius=8,
-        padding=ft.Padding.all(10),
+        padding=ft.Padding.symmetric(horizontal=12, vertical=10),
     )
 
 
@@ -324,11 +327,11 @@ def _side_by_side(
         [
             header,
             ft.Container(
-                content=ft.Column(rows, spacing=1, tight=True),
+                content=ft.Column(rows, spacing=2, tight=True),
                 bgcolor=palette.code_bg,
                 border=ft.Border.all(1, palette.border),
                 border_radius=8,
-                padding=ft.Padding.all(8),
+                padding=ft.Padding.all(10),
             ),
         ],
         spacing=6,
@@ -344,7 +347,7 @@ def _header(palette: Palette, name: str, args: dict[str, object]) -> ft.Row:
                 width=36,
                 height=36,
                 bgcolor=ft.Colors.with_opacity(0.14, tint),
-                border_radius=10,
+                border_radius=9,
                 alignment=ft.Alignment.CENTER,
                 content=ft.Icon(_icon(name), size=18, color=tint),
             ),
@@ -352,16 +355,17 @@ def _header(palette: Palette, name: str, args: dict[str, object]) -> ft.Row:
                 [
                     ft.Text(
                         _description(name, args),
-                        size=12,
+                        size=12.5,
                         color=palette.text_secondary,
                     ),
                     ft.Text(
                         f"{name} tool",
                         size=11,
+                        font_family="monospace",
                         color=palette.text_tertiary,
                     ),
                 ],
-                spacing=1,
+                spacing=2,
                 tight=True,
                 expand=True,
             ),

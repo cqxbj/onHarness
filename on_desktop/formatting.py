@@ -38,7 +38,7 @@ def _short_path(path: str, limit: int = 54) -> str:
     return f"…/{Path(*parts[-3:])}"
 
 
-def _truncate(text: str, limit: int) -> str:
+def truncate(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
@@ -80,16 +80,16 @@ def tool_summary(name: str, args: dict[str, Any]) -> str:
         added = _line_count(str(args.get("newString") or ""))
         return f"{path_text} · −{removed} +{added}"
     if name in ("glob", "grep"):
-        pattern = _truncate(str(args.get("pattern") or ""), 42)
+        pattern = truncate(str(args.get("pattern") or ""), 42)
         return f'"{pattern}" · {path_text}'
     if name == "shell":
-        return _truncate(str(args.get("command") or ""), 72)
+        return truncate(str(args.get("command") or ""), 72)
     if name == "skill":
         bundled = args.get("file")
         skill_name = str(args.get("name") or "")
         return f"{skill_name} · {bundled}" if bundled else skill_name
     if name == "subagent":
-        return _truncate(str(args.get("description") or "Delegated task"), 60)
+        return truncate(str(args.get("description") or "Delegated task"), 60)
     return format_args(args)
 
 

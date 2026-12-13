@@ -96,7 +96,6 @@ def App(host: DesktopHost):
             content_width=content_width,
             core=core,
             desktop=desktop,
-            configured=ui.configured,
             shell_backend=ui.shell_backend,
             shell_mode_choices=host.engine.shell_mode_choices,
             compact_percent_max=host.engine.compact_percent_max,
@@ -104,8 +103,12 @@ def App(host: DesktopHost):
             on_appearance=host.save_appearance,
             on_chat_options=host.save_chat_options,
             on_save_context=host.save_context,
-            on_save_connection=host.save_connection,
             on_save_shell=host.save_shell,
+            connections=ui.connections,
+            provider_presets=host.engine.provider_presets(),
+            on_save_connection=host.save_connection,
+            on_delete_connection=host.delete_connection,
+            on_set_default_connection=host.set_default_connection,
             skills=ui.skills,
             user_skills_path=ui.user_skills_path,
             config_dir=ui.config_dir,
@@ -126,13 +129,10 @@ def App(host: DesktopHost):
         # Remount per conversation: the scroll view's own "user scrolled
         # away" state must not leak into the next session, which always opens
         # pinned to the bottom.
-        active_session_id = next(
-            (tab.id for tab in ui.sessions if tab.active), ""
-        )
         content = TranscriptView(
             transcript.items,
             palette,
-            key=f"transcript-{active_session_id}",
+            key=f"transcript-{ui.active_session_id}",
             content_width=content_width,
             markdown=desktop.markdown,
             preview_chars=desktop.tool_result_preview_chars,
@@ -159,6 +159,7 @@ def App(host: DesktopHost):
             on_back=host.close_page,
             sidebar_open=ui.sidebar_open,
             on_toggle_sidebar=host.toggle_sidebar,
+            on_new_chat=lambda: new_chat(None),
         ),
         ft.Container(content=content, expand=True),
         # Hidden, not unmounted: the composer draft survives a trip through
@@ -175,8 +176,6 @@ def App(host: DesktopHost):
                         usage=ui.usage,
                         activity=ui.activity,
                         shell_backend=ui.shell_backend,
-                        model_name=ui.model_name,
-                        on_model=host.open_settings,
                     )
                     if ui.configured
                     else None
@@ -197,6 +196,18 @@ def App(host: DesktopHost):
                 on_web_search=host.set_web_search,
                 on_change=host.on_composer_change,
                 register_input=register_input,
+                connection_name=ui.connection_name,
+                connections=ui.connections,
+                on_connection=host.set_session_connection,
+                workspace_name=ui.workspace_name,
+                workspace_path=ui.workspace_path,
+                workspaces=tuple(
+                    (tab.workspace_name, tab.workspace_path)
+                    for tab in ui.sessions
+                ),
+                is_draft=ui.is_draft,
+                on_select_workspace=new_chat,
+                on_open_workspace=pick_workspace,
             ),
             visible=page == "chat",
         ),
@@ -209,6 +220,7 @@ def App(host: DesktopHost):
                 busy=ui.busy,
                 settings_selected=page == "settings",
                 sessions=ui.sessions,
+                active_workspace_path=ui.workspace_path,
                 on_new_chat=new_chat,
                 on_workspace=pick_workspace,
                 on_settings=host.open_settings,

@@ -261,6 +261,7 @@ async def run_turn(
                 tool_manager.schemas(),
                 on_content=ui_bridge.on_content,
                 on_thinking=ui_bridge.on_thinking,
+                on_note=ui_bridge.on_note,
             )
             record_usage(context, usage)
             # Signal the UI after every request so it can pull fresh usage and

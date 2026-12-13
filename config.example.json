@@ -1,8 +1,22 @@
 {
-  "api_key": "",
-  "base_url": "https://api.deepseek.com",
-  "model": "deepseek-flash",
   "context_window": 1000000,
   "compact_at_percent": 80,
-  "shell_backend_mode": "require"
+  "shell_backend_mode": "require",
+  "default_connection": "DeepSeek",
+  "connections": [
+    {
+      "name": "DeepSeek",
+      "provider": "deepseek",
+      "base_url": "https://api.deepseek.com",
+      "model": "deepseek-chat",
+      "api_key": ""
+    },
+    {
+      "name": "OpenCode",
+      "provider": "opencode",
+      "base_url": "https://opencode.ai/inference/go/openai/v1",
+      "model": "deepseek-v4.1-flash",
+      "api_key": ""
+    }
+  ]
 }

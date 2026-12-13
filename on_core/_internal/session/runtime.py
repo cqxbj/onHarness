@@ -18,13 +18,15 @@ from ..config import (
     EFFORT_CHOICES,
     EFFORT_DEFAULT,
     SUBAGENT_TIMEOUT_S,
+    ConnectionConfig,
     CoreConfig,
+    find_connection,
+    resolve_connection,
 )
 from ..context import (
     CompactionResult,
     UsageSnapshot,
     clear_context,
-    clear_usage,
     format_compaction_result,
     get_context_system_prompt,
     new_context,
@@ -88,6 +90,7 @@ class SessionSnapshot:
     shell_backend: str
     # Per-session opt-in; when false the web tools are hidden from model schemas.
     web_search_enabled: bool = False
+    connection_name: str = ""
 
 
 class SessionRuntime:
@@ -120,6 +123,16 @@ class SessionRuntime:
         else:
             self._agent_name = next(iter(self._agents))
         self._core_config = core_config
+        # Empty means follow the default connection; a non-empty name pins this
+        # session to one saved connection across restarts. Drop a pin whose
+        # connection no longer exists (deleted or renamed while this archive
+        # was not saved) instead of silently jumping to a future same-named one.
+        self._connection_name = (
+            archive.connection
+            if archive.connection
+            and find_connection(core_config, archive.connection) is not None
+            else ""
+        )
         # A restored effort may no longer be valid after an upgrade; fall back
         # instead of discarding the conversation.
         self._reasoning_effort = (
@@ -246,6 +259,7 @@ class SessionRuntime:
             agent=self._agent_name,
             reasoning_effort=self._reasoning_effort,
             web_search_enabled=self._web_search_enabled,
+            connection=self._connection_name,
             messages=tuple(self._context.messages),
             usage={
                 "last_prompt_tokens": self._context.last_prompt_tokens,
@@ -277,6 +291,7 @@ class SessionRuntime:
                 "SessionRuntime UI bridge is not bound; "
                 "call bind_ui_bridge() first"
             )
+        conn = self._active_connection()
         with self._operation():
             return await run_turn(
                 text,
@@ -286,7 +301,7 @@ class SessionRuntime:
                 hooks=self.hooks,
                 ui_bridge=self._ui_bridge,
                 agent=self._agent,
-                model=self._core_config.model,
+                model=conn.model if conn is not None else "",
                 reasoning_effort=self._reasoning_effort,
                 agent_status=self._render_agent_status(),
             )
@@ -297,11 +312,12 @@ class SessionRuntime:
         Emits the result note via on_note (same channel as automatic compaction),
         so the host displays a string and never formats the result itself.
         """
+        conn = self._active_connection()
         with self._operation():
             result = await summarize_context(
                 self._context,
                 self._llm_client,
-                self._core_config.model,
+                conn.model if conn is not None else "",
                 COMPACTION_PROMPT,
             )
             note = format_compaction_result(result) or "Nothing to compact"
@@ -337,19 +353,68 @@ class SessionRuntime:
             raise ValueError("enabled must be a boolean")
         self._web_search_enabled = enabled
 
-    def apply_config(self, core_config: CoreConfig) -> None:
+    def set_connection(self, name: str) -> None:
+        """Pin this session to one saved connection and rebuild its client if needed."""
+        target = find_connection(self._core_config, name)
+        if target is None:
+            available = ", ".join(
+                conn.name for conn in self._core_config.connections
+            ) or "(none)"
+            raise ValueError(
+                f"unknown connection '{name}'; available: {available}"
+            )
+        previous = self._active_connection()
+        self._connection_name = target.name
+        self._rebind_llm_client(previous)
+
+    def _rebind_llm_client(self, previous: ConnectionConfig | None) -> None:
+        """Swap the client when the active transport endpoint changed.
+
+        The conversation itself is unchanged, so the latest measured usage is
+        kept until the next provider report replaces it.
+        """
+        current = self._active_connection()
+        prev_endpoint = (
+            (previous.api_key, previous.base_url, previous.provider)
+            if previous is not None and previous.api_key
+            else None
+        )
+        curr_endpoint = (
+            (current.api_key, current.base_url, current.provider)
+            if current is not None and current.api_key
+            else None
+        )
+        if prev_endpoint == curr_endpoint:
+            return
+        old_client = self._llm_client
+        self._llm_client = build_llm_client(current)
+        old_client.close_soon()
+
+    def apply_config(
+        self,
+        core_config: CoreConfig,
+        *,
+        renamed_connection: tuple[str, str] | None = None,
+    ) -> None:
         """Apply one core config snapshot; an identical config is a no-op."""
         if core_config == self._core_config:
             return
 
         old = self._core_config
-        self._core_config = core_config
+        previous = self._active_connection()
         if (
-            old.api_key != core_config.api_key
-            or old.base_url != core_config.base_url
+            renamed_connection is not None
+            and self._connection_name == renamed_connection[0]
         ):
-            self._llm_client = build_llm_client(core_config)
-            clear_usage(self._context)
+            self._connection_name = renamed_connection[1]
+        self._core_config = core_config
+        # If the pinned connection was deleted, fall back to the default.
+        if (
+            self._connection_name
+            and find_connection(core_config, self._connection_name) is None
+        ):
+            self._connection_name = ""
+        self._rebind_llm_client(previous)
         update_limits(
             self._context,
             core_config.context_window,
@@ -370,17 +435,23 @@ class SessionRuntime:
     # Runtime: queries
     # ------------------------------------------------------------------
 
+    def _active_connection(self) -> ConnectionConfig | None:
+        """Resolve the connection currently bound to this session."""
+        return resolve_connection(self._core_config, self._connection_name)
+
     def snapshot(self) -> SessionSnapshot:
         """Return a fresh read-only snapshot for UI rendering."""
+        conn = self._active_connection()
         return SessionSnapshot(
             agent_names=tuple(self._agents),
             agent_name=self._agent_name,
             approval=self._agent.approval,
-            model_name=self._core_config.model,
+            model_name=conn.model if conn is not None else "",
             reasoning_effort=self._reasoning_effort,
             workspace=self._tool_manager.workspace,
             shell_backend=self._tool_manager.shell_backend_status,
             web_search_enabled=self._web_search_enabled,
+            connection_name=conn.name if conn is not None else "",
         )
 
     def context_usage(self) -> UsageSnapshot:
@@ -620,6 +691,7 @@ class SessionRuntime:
             agent=name,
             reasoning_effort=self._reasoning_effort,
             web_search_enabled=self._web_search_enabled,
+            connection=self._connection_name,
         )
         child = self._child_factory(
             self._core_config,

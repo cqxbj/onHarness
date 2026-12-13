@@ -1,12 +1,11 @@
 """Declarative full-page settings surface.
 
 The page is split into General, Connections, Runtime, Skills, and MCP panels.
-Form fields keep
-their text uncontrolled (value prop mirrors the persisted config, ``on_change``
-only syncs the live instance) so typing never triggers a value patch; save
-handlers read the registered instances. Switches and segmented buttons use
-local component state. Status lines are local state; persisted changes flow
-back through props.
+Form fields keep their text uncontrolled (value prop mirrors the persisted
+config, ``on_change`` only syncs the live instance) so typing never triggers a
+value patch; save handlers read the registered instances. Switches and segmented
+buttons use local component state. Status lines are local state; persisted
+changes flow back through props.
 """
 
 from __future__ import annotations
@@ -26,9 +25,11 @@ from .theme import (
     APPEARANCE_CHOICES,
     DEFAULT_CONTENT_WIDTH,
     HOVER_ANIM,
+    MONO_FONT,
     Palette,
     accent_label,
     appearance_label,
+    mono_style,
     normalize_accent,
     normalize_appearance,
     segmented_button_style,
@@ -42,22 +43,32 @@ def _field(
     value: str,
     *,
     password: bool = False,
+    mono: bool = False,
     hint: str | None = None,
 ) -> ft.TextField:
     return ft.TextField(
         label=label,
-        label_style=ft.TextStyle(size=12.5, color=palette.text_secondary),
+        label_style=ft.TextStyle(
+            size=12.5,
+            weight=ft.FontWeight.W_500,
+            color=palette.text_secondary,
+        ),
         value=value,
         hint_text=hint,
         hint_style=ft.TextStyle(size=12.5, color=palette.text_tertiary),
         password=password,
         can_reveal_password=password,
         text_size=13,
+        text_style=(
+            mono_style(palette, size=12.5, color=palette.text)
+            if mono
+            else ft.TextStyle(size=13, color=palette.text)
+        ),
         color=palette.text,
         filled=True,
-        fill_color=palette.bg,
+        fill_color=palette.code_bg if palette.is_dark else palette.surface,
         border_radius=8,
-        border_color=palette.border,
+        border_color="transparent",
         border_width=1,
         focused_border_color=palette.accent,
         focused_border_width=1.4,
@@ -82,13 +93,13 @@ def _section(
                     size=15,
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
-                    style=ft.TextStyle(letter_spacing=-0.2),
+                    style=ft.TextStyle(letter_spacing=-0.25),
                 ),
                 ft.Text(
                     description,
                     size=12.5,
                     color=palette.text_secondary,
-                    style=ft.TextStyle(height=1.45),
+                    style=ft.TextStyle(height=1.48),
                 ),
                 ft.Divider(
                     height=1,
@@ -97,12 +108,13 @@ def _section(
                 ),
                 *controls,
             ],
-            spacing=12,
+            spacing=13,
             tight=True,
         ),
-        bgcolor=palette.surface,
-        border=ft.Border.all(1, palette.border),
-        border_radius=12,
+        bgcolor=(
+            palette.surface if palette.is_dark else palette.surface_raised
+        ),
+        border_radius=10,
         padding=ft.Padding.all(20),
     )
 
@@ -111,7 +123,8 @@ def _status_text(palette: Palette, status: tuple[str, bool]) -> ft.Text:
     text, error = status
     return ft.Text(
         text,
-        size=11,
+        size=11.5,
+        weight=ft.FontWeight.W_500,
         color=palette.red if error else palette.green,
     )
 
@@ -182,14 +195,19 @@ def SettingsView(
         palette,
         "Tool result preview (characters)",
         str(desktop.tool_result_preview_chars),
+        mono=True,
     )
     context_field = _field(
-        palette, "Context window (tokens)", str(core["context_window"])
+        palette,
+        "Context window (tokens)",
+        str(core["context_window"]),
+        mono=True,
     )
     compact_field = _field(
         palette,
         f"Compact at (% of window, 1–{compact_percent_max})",
         str(core["compact_at_percent"]),
+        mono=True,
     )
     field_map.update(
         preview=preview_field,
@@ -287,20 +305,29 @@ def SettingsView(
         accent = ACCENTS[key]
         active = key == selected_accent
         swatch_color = accent.light if not palette.is_dark else accent.dark
+        swatch_soft = (
+            accent.light_soft if not palette.is_dark else accent.dark_soft
+        )
         accent_row.append(
-            ft.Column(
-                [
-                    ft.Container(
-                        width=34,
-                        height=34,
-                        border_radius=999,
-                        padding=ft.Padding.all(2.5),
-                        border=ft.Border.all(
-                            2, swatch_color if active else "transparent"
-                        ),
-                        animate=HOVER_ANIM,
-                        alignment=ft.Alignment.CENTER,
-                        content=ft.Container(
+            ft.Container(
+                width=68,
+                bgcolor=(
+                    swatch_soft
+                    if active
+                    else (
+                        palette.surface_raised
+                        if palette.is_dark
+                        else palette.surface
+                    )
+                ),
+                border_radius=8,
+                padding=ft.Padding.symmetric(horizontal=6, vertical=9),
+                animate=HOVER_ANIM,
+                ink=True,
+                on_click=lambda _e, k=key: accent_clicked(k),
+                content=ft.Column(
+                    [
+                        ft.Container(
                             width=24,
                             height=24,
                             bgcolor=swatch_color,
@@ -313,25 +340,25 @@ def SettingsView(
                                 visible=active,
                             ),
                         ),
-                        ink=True,
-                        on_click=lambda _e, k=key: accent_clicked(k),
-                    ),
-                    ft.Text(
-                        accent_label(key),
-                        size=11,
-                        weight=(
-                            ft.FontWeight.W_600
-                            if active
-                            else ft.FontWeight.W_400
+                        ft.Text(
+                            accent_label(key),
+                            size=11,
+                            weight=(
+                                ft.FontWeight.W_600
+                                if active
+                                else ft.FontWeight.W_500
+                            ),
+                            color=(
+                                swatch_color
+                                if active
+                                else palette.text_secondary
+                            ),
                         ),
-                        color=(
-                            palette.text if active else palette.text_tertiary
-                        ),
-                    ),
-                ],
-                spacing=5,
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                tight=True,
+                    ],
+                    spacing=6,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    tight=True,
+                ),
             )
         )
 
@@ -342,8 +369,8 @@ def SettingsView(
             color=palette.accent_text,
             style=ft.ButtonStyle(
                 elevation=0,
-                shape=ft.RoundedRectangleBorder(radius=8),
-                padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+                shape=ft.RoundedRectangleBorder(radius=7),
+                padding=ft.Padding.symmetric(horizontal=18, vertical=11),
                 text_style=ft.TextStyle(
                     size=12.5, weight=ft.FontWeight.W_600
                 ),
@@ -380,7 +407,8 @@ def SettingsView(
                 ),
                 ft.Row(
                     accent_row,
-                    spacing=16,
+                    spacing=8,
+                    wrap=True,
                     alignment=ft.MainAxisAlignment.START,
                     vertical_alignment=ft.CrossAxisAlignment.START,
                 ),
@@ -410,6 +438,7 @@ def SettingsView(
                         _status_text(palette, chat_status),
                     ],
                     spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             ],
         ),
@@ -424,13 +453,13 @@ def SettingsView(
                 ft.Row(
                     [
                         ft.Container(
-                            width=30,
-                            height=30,
+                            width=32,
+                            height=32,
                             border_radius=8,
                             bgcolor=palette.accent_soft,
                             alignment=ft.Alignment.CENTER,
                             content=ft.Icon(
-                                ft.Icons.FOLDER_OPEN,
+                                ft.Icons.FOLDER_OPEN_ROUNDED,
                                 size=16,
                                 color=palette.accent,
                             ),
@@ -439,7 +468,12 @@ def SettingsView(
                             config_dir or "~/.on-harness",
                             size=11.5,
                             color=palette.text_secondary,
-                            font_family="monospace",
+                            font_family=MONO_FONT,
+                            style=mono_style(
+                                palette,
+                                size=11.5,
+                                color=palette.text_secondary,
+                            ),
                             selectable=True,
                             max_lines=1,
                             overflow=ft.TextOverflow.ELLIPSIS,
@@ -447,13 +481,21 @@ def SettingsView(
                         ),
                         ft.OutlinedButton(
                             "Open folder",
-                            icon=ft.Icons.OPEN_IN_NEW,
+                            icon=ft.Icons.OPEN_IN_NEW_ROUNDED,
                             style=ft.ButtonStyle(
                                 color=palette.accent,
-                                side=ft.BorderSide(1, palette.border),
-                                shape=ft.RoundedRectangleBorder(radius=8),
+                                bgcolor=(
+                                    palette.surface_raised
+                                    if palette.is_dark
+                                    else palette.surface
+                                ),
+                                side=ft.BorderSide(0, ft.Colors.TRANSPARENT),
+                                shape=ft.RoundedRectangleBorder(radius=7),
                                 padding=ft.Padding.symmetric(
                                     horizontal=14, vertical=9
+                                ),
+                                text_style=ft.TextStyle(
+                                    size=12, weight=ft.FontWeight.W_600
                                 ),
                             ),
                             on_click=lambda _e: open_config_folder(),
@@ -478,6 +520,7 @@ def SettingsView(
                         _status_text(palette, context_status),
                     ],
                     spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             ],
         ),
@@ -505,13 +548,21 @@ def SettingsView(
                         list(e.control.selected or [shell_mode])[0]
                     ),
                 ),
-                ft.Text(backend_text, size=11, color=palette.text_tertiary),
+                ft.Text(
+                    backend_text,
+                    size=11.5,
+                    font_family=MONO_FONT,
+                    style=mono_style(
+                        palette, size=11.5, color=palette.text_tertiary
+                    ),
+                ),
                 ft.Row(
                     [
                         save_button("Save shell settings", save_shell),
                         _status_text(palette, shell_status),
                     ],
                     spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             ],
         ),
@@ -599,7 +650,7 @@ def SettingsView(
         ft.Column(
             [panel_tabs, *panel_cards.get(panel, cards)],
             width=content_width,
-            spacing=14,
+            spacing=16,
         )
     ]
     list_controls: list[ft.Control] = [
@@ -612,5 +663,5 @@ def SettingsView(
     return ft.ListView(
         list_controls,
         expand=True,
-        padding=ft.Padding.symmetric(horizontal=24, vertical=28),
+        padding=ft.Padding.symmetric(horizontal=24, vertical=26),
     )

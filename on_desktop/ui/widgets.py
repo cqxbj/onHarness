@@ -1,4 +1,4 @@
-"""Shared compact settings widgets used by the MCP and Connections panels."""
+"""Shared flat primitives used across desktop views and settings."""
 
 from __future__ import annotations
 
@@ -6,7 +6,56 @@ from collections.abc import Callable, Sequence
 
 import flet as ft
 
-from .theme import HOVER_ANIM, Palette
+from .theme import HOVER_ANIM, MONO_FONT, Palette, mono_style
+
+
+def brand_mark(
+    palette: Palette,
+    *,
+    size: int = 26,
+    variant: str = "solid",
+) -> ft.Container:
+    """Classic On Harness sparkle emblem inside a pure flat rounded square."""
+    radius = round(size * 0.27)
+    icon_size = round(size * 0.56, 1)
+    if variant == "solid":
+        bg = palette.accent
+        fg = palette.accent_text
+    else:
+        bg = palette.accent_soft
+        fg = palette.accent
+    return ft.Container(
+        width=size,
+        height=size,
+        border_radius=radius,
+        bgcolor=bg,
+        alignment=ft.Alignment.CENTER,
+        content=ft.Icon(
+            ft.Icons.AUTO_AWESOME_ROUNDED,
+            size=icon_size,
+            color=fg,
+        ),
+    )
+
+
+def kbd_badge(text: str, palette: Palette, *, active: bool = False) -> ft.Container:
+    """Flat borderless shortcut label (e.g. ``⌘N``, ``⌘O``)."""
+    return ft.Container(
+        content=ft.Text(
+            text,
+            size=10,
+            weight=ft.FontWeight.W_500,
+            color=palette.accent if active else palette.text_tertiary,
+            style=mono_style(
+                palette,
+                size=10,
+                color=palette.accent if active else palette.text_tertiary,
+            ),
+        ),
+        bgcolor=palette.accent_soft if active else palette.surface_hover,
+        border_radius=5,
+        padding=ft.Padding.symmetric(horizontal=5, vertical=1.5),
+    )
 
 
 def compact_input(
@@ -33,18 +82,18 @@ def compact_input(
         max_lines=4 if multiline else 1,
         text_size=12,
         text_style=(
-            ft.TextStyle(font_family="monospace", size=11.5, color=palette.text)
+            mono_style(palette, size=11.5, color=palette.text)
             if (mono or multiline)
             else ft.TextStyle(size=12, color=palette.text)
         ),
         filled=True,
-        fill_color=palette.bg,
-        border_radius=8,
-        border_color=palette.border,
+        fill_color=palette.code_bg if palette.is_dark else palette.surface,
+        border_radius=7,
+        border_color="transparent",
         border_width=1,
         focused_border_color=palette.accent,
         focused_border_width=1.4,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        content_padding=ft.Padding.symmetric(horizontal=11, vertical=9),
         # No state update on change: Flet keeps the live instance's .value
         # synced for save handlers without re-rendering (and remounting).
         on_change=lambda _e: None,
@@ -64,12 +113,19 @@ def labeled_field(
         ft.Text(
             label,
             size=11.5,
-            weight=ft.FontWeight.W_500,
+            weight=ft.FontWeight.W_600,
             color=palette.text_secondary,
         )
     ]
     if hint:
-        header.append(ft.Text(hint, size=10.5, color=palette.text_tertiary))
+        header.append(
+            ft.Text(
+                hint,
+                size=10.5,
+                color=palette.text_tertiary,
+                font_family=MONO_FONT,
+            )
+        )
     return ft.Column(
         [
             ft.Row(
@@ -95,12 +151,12 @@ def action_button(
     disabled: bool = False,
     on_click: Callable[..., object] | None = None,
 ) -> ft.Container:
-    """Small pill button; ``data`` carries the label for test/structure lookups."""
+    """Flat hairline button; ``data`` carries the label for lookups."""
     fg = palette.accent_text if primary else palette.text_secondary
     bg = (
         palette.accent
         if primary
-        else (palette.surface_raised if palette.is_dark else palette.surface)
+        else palette.surface_raised
     )
     controls: list[ft.Control] = []
     if icon is not None:
@@ -122,9 +178,8 @@ def action_button(
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
         bgcolor=bg,
-        border=None if primary else ft.Border.all(1, palette.border),
-        border_radius=8,
-        padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+        border_radius=7,
+        padding=ft.Padding.symmetric(horizontal=12, vertical=6.5),
         animate=HOVER_ANIM,
         opacity=0.45 if disabled else 1.0,
         ink=not disabled,
@@ -133,13 +188,17 @@ def action_button(
 
 
 def tag(text: str, color: str, bg: str) -> ft.Container:
-    """Tiny flat status label used on compact cards."""
+    """Pure flat borderless status label used on cards."""
     return ft.Container(
         content=ft.Text(
-            text, size=10.5, weight=ft.FontWeight.W_600, color=color
+            text,
+            size=10.5,
+            weight=ft.FontWeight.W_600,
+            color=color,
+            style=ft.TextStyle(letter_spacing=0.15),
         ),
         bgcolor=bg,
-        border_radius=6,
+        border_radius=5,
         padding=ft.Padding.symmetric(horizontal=7, vertical=2),
     )
 
@@ -162,7 +221,12 @@ def compact_toggle(
                 disabled=disabled,
                 on_change=lambda e: on_change(bool(e.control.value)),
             ),
-            ft.Text(label, size=11.5, color=palette.text_secondary),
+            ft.Text(
+                label,
+                size=11.5,
+                weight=ft.FontWeight.W_500,
+                color=palette.text_secondary,
+            ),
         ],
         spacing=2,
         tight=True,
@@ -179,7 +243,7 @@ def pill_tabs(
     disabled: bool = False,
     data_prefix: str = "",
 ) -> ft.Container:
-    """Segmented pill selector for small enums (transport, provider, ...)."""
+    """Flat recessed segmented selector for small enums (transport, provider)."""
     items: list[ft.Control] = []
     for key, label in options:
         active = key == selected
@@ -199,11 +263,8 @@ def pill_tabs(
                     if active
                     else "transparent"
                 ),
-                border=ft.Border.all(
-                    1, palette.border if active else "transparent"
-                ),
                 border_radius=6,
-                padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+                padding=ft.Padding.symmetric(horizontal=10, vertical=4.5),
                 animate=HOVER_ANIM,
                 ink=not active and not disabled,
                 on_click=(
@@ -216,10 +277,9 @@ def pill_tabs(
         )
     return ft.Container(
         content=ft.Row(items, spacing=2, wrap=True, tight=True),
-        bgcolor=palette.bg,
-        border=ft.Border.all(1, palette.border),
+        bgcolor=palette.code_bg,
         border_radius=8,
-        padding=ft.Padding.all(2),
+        padding=ft.Padding.all(3),
     )
 
 

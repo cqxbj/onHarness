@@ -76,8 +76,8 @@ all internal implementation stays behind `on_core/_internal`.
 - **Session persistence.** Atomic JSON persistence for primary conversations,
   tabs, history, usage, and transcripts, restored automatically on launch.
 - **Desktop UI.** Declarative Flet app supporting multiple concurrent
-  conversations per window, streaming reasoning/tool cards, approval diffs, and
-  in-app settings.
+  conversations per window, streaming reasoning/tool cards, approval diffs,
+  a managed Playwright Chromium browser, and in-app settings.
 
 ## Getting started
 
@@ -103,9 +103,28 @@ app data. Packaged builds use `~/.on-harness/` (macOS/Linux) or
 - `desktop.json` — window, theme, and workspace (`on_desktop/desktop.example.json`)
 - `mcp.json` — MCP server definitions (`mcp.example.json`)
 - `skills/` and `sessions/` — user-level skills and saved conversations
+- `browsers/` and `browser-profile/` — managed Playwright Chromium binary (downloaded on demand) and isolated browser profile
 
 To build a macOS app bundle (requires Xcode):
 
 ```bash
 flet build macos
 ```
+
+### Managed Chromium browser
+
+The **Browser** entry launches a dedicated Playwright-managed Chromium runtime
+(macOS, Windows, and Linux) rather than attaching to system browsers:
+
+- **On-demand Chromium binary:** Downloaded once from the Browser page into
+  `.on-harness/browsers/` (checkout) or `~/.on-harness/browsers/` /
+  `%APPDATA%\.on-harness\browsers\` (packaged builds).
+- **Isolated browser data:** All HTTP cache, `localStorage`, IndexedDB, and
+  cookies (including `HttpOnly` login sessions) live exclusively inside
+  `.on-harness/browser-profile/` (checkout) or `~/.on-harness/browser-profile/`
+  / `%APPDATA%\.on-harness\browser-profile\` (packaged builds) — completely
+  separate from Safari, Chrome, Edge, or Firefox.
+- **Full cleanup:** Click **Clear** in the Browser toolbar (or **Clear data**)
+  to close Chromium and completely wipe `browser-profile/` with zero leftover
+  cache, cookies, or login state. You can also reveal or delete the folder
+  directly after closing the browser.

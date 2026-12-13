@@ -1,4 +1,4 @@
-"""Floating composer widget: input, autocomplete, agent/effort/web chips.
+"""Floating composer widget: input, workspace switcher, and control deck chips.
 
 The composer input stays uncontrolled (constant ``value`` prop) so IME
 composition is never disturbed; clearing or filling it remounts the field under
@@ -16,7 +16,14 @@ import flet as ft
 
 from ..formatting import truncate
 from .sidebar import _use_hover
-from .theme import DEFAULT_CONTENT_WIDTH, HOVER_ANIM, Palette
+from .theme import (
+    DEFAULT_CONTENT_WIDTH,
+    HOVER_ANIM,
+    MONO_FONT,
+    Palette,
+    mono_style,
+)
+from .widgets import kbd_badge
 
 _SEND_HINT = "Enter to send · Shift+Enter for a new line"
 _BUSY_HINT = "Working… · Stop cancels the task"
@@ -60,7 +67,7 @@ def ComposerInput(
         filled=False,
         border=ft.NoInputBorder(),
         text_size=14,
-        text_style=ft.TextStyle(size=14, color=palette.text, height=1.45),
+        text_style=ft.TextStyle(size=14, color=palette.text, height=1.5),
         color=palette.text,
         hint_style=ft.TextStyle(size=14, color=palette.text_tertiary),
         content_padding=ft.Padding.symmetric(horizontal=2, vertical=2),
@@ -88,7 +95,7 @@ def _WorkspaceStrip(
     on_select_workspace: Callable[[str], None] | None,
     on_open_workspace: Callable[[], None] | None,
 ):
-    """Airy flat project strip sitting cleanly above the composer box.
+    """Flat project strip sitting cleanly above the composer deck.
 
     On a blank draft the project pill opens a unified selector listing known
     projects and 'Open folder…'; on committed sessions it stays a calm label.
@@ -121,7 +128,7 @@ def _WorkspaceStrip(
                     size=9.5,
                     weight=ft.FontWeight.W_600,
                     color=palette.text_tertiary,
-                    style=ft.TextStyle(letter_spacing=0.9),
+                    style=ft.TextStyle(letter_spacing=1.0),
                 ),
             )
         ]
@@ -138,7 +145,9 @@ def _WorkspaceStrip(
                         ),
                         alignment=ft.Alignment.CENTER,
                         content=ft.Icon(
-                            ft.Icons.FOLDER_OUTLINED,
+                            ft.Icons.FOLDER_ROUNDED
+                            if selected
+                            else ft.Icons.FOLDER_OUTLINED,
                             size=14,
                             color=(
                                 palette.accent
@@ -168,8 +177,12 @@ def _WorkspaceStrip(
                             ft.Text(
                                 path or name,
                                 size=10.5,
-                                font_family="monospace",
-                                color=palette.text_tertiary,
+                                font_family=MONO_FONT,
+                                style=mono_style(
+                                    palette,
+                                    size=10.5,
+                                    color=palette.text_tertiary,
+                                ),
                                 max_lines=1,
                                 overflow=ft.TextOverflow.ELLIPSIS,
                             ),
@@ -192,10 +205,10 @@ def _WorkspaceStrip(
                         height=44,
                         padding=ft.Padding.symmetric(horizontal=10, vertical=3),
                         content=ft.Container(
-                            width=252,
+                            width=256,
                             border_radius=7,
                             padding=ft.Padding.symmetric(
-                                horizontal=6, vertical=4
+                                horizontal=7, vertical=4
                             ),
                             bgcolor=(
                                 ft.Colors.with_opacity(0.55, palette.accent_soft)
@@ -220,8 +233,8 @@ def _WorkspaceStrip(
                     height=40,
                     padding=ft.Padding.symmetric(horizontal=10, vertical=2),
                     content=ft.Container(
-                        width=252,
-                        padding=ft.Padding.symmetric(horizontal=6, vertical=4),
+                        width=256,
+                        padding=ft.Padding.symmetric(horizontal=7, vertical=4),
                         content=ft.Row(
                             [
                                 ft.Container(
@@ -243,12 +256,7 @@ def _WorkspaceStrip(
                                     color=palette.text,
                                     expand=True,
                                 ),
-                                ft.Text(
-                                    "⌘O",
-                                    size=10.5,
-                                    font_family="monospace",
-                                    color=palette.text_tertiary,
-                                ),
+                                kbd_badge("⌘O", palette),
                             ],
                             spacing=10,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -263,8 +271,8 @@ def _WorkspaceStrip(
             content=ft.Row(
                 [
                     ft.Icon(
-                        ft.Icons.FOLDER_OUTLINED,
-                        size=14,
+                        ft.Icons.FOLDER_ROUNDED,
+                        size=13.5,
                         color=palette.accent,
                     ),
                     ft.Text(
@@ -286,14 +294,10 @@ def _WorkspaceStrip(
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             bgcolor=(
-                palette.accent_soft
-                if hovered
-                else palette.surface_raised
-                if palette.is_dark
-                else palette.surface_hover
+                palette.accent_soft if hovered else palette.surface_raised
             ),
             border_radius=7,
-            padding=ft.Padding.only(left=8, right=5, top=4, bottom=4),
+            padding=ft.Padding.only(left=9, right=6, top=4.5, bottom=4.5),
             animate=HOVER_ANIM,
             tooltip=f"Switch project · {workspace_path or workspace_name}",
             on_hover=hover,
@@ -306,12 +310,14 @@ def _WorkspaceStrip(
         )
     else:
         leading = ft.Container(
-            padding=ft.Padding.symmetric(horizontal=4, vertical=3),
+            bgcolor=palette.surface_raised,
+            border_radius=6,
+            padding=ft.Padding.symmetric(horizontal=8, vertical=3),
             content=ft.Row(
                 [
                     ft.Icon(
                         ft.Icons.FOLDER_OUTLINED,
-                        size=13.5,
+                        size=13,
                         color=palette.text_tertiary,
                     ),
                     ft.Text(
@@ -335,8 +341,10 @@ def _WorkspaceStrip(
             ft.Text(
                 workspace_path,
                 size=11,
-                font_family="monospace",
-                color=palette.text_tertiary,
+                font_family=MONO_FONT,
+                style=mono_style(
+                    palette, size=11, color=palette.text_tertiary
+                ),
                 max_lines=1,
                 overflow=ft.TextOverflow.ELLIPSIS,
                 expand=True,
@@ -409,7 +417,7 @@ def ComposerView(
         if busy
         else (_SEND_HINT if configured else _UNCONFIGURED_HINT)
     )
-    chip_bg = palette.surface_raised if palette.is_dark else palette.bg
+    chip_bg = palette.surface_raised
 
     def chip(
         icon: ft.IconData,
@@ -428,21 +436,23 @@ def ComposerView(
                     ft.Text(
                         label,
                         size=11.5,
-                        weight=ft.FontWeight.W_500,
+                        weight=ft.FontWeight.W_600
+                        if label_color is not None
+                        else ft.FontWeight.W_500,
                         color=label_color or palette.text_secondary,
                     ),
                     ft.Icon(
                         ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED,
-                        size=15,
-                        color=palette.text_tertiary,
+                        size=14.5,
+                        color=label_color or palette.text_tertiary,
                     ),
                 ],
-                spacing=4,
+                spacing=4.5,
                 tight=True,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            border_radius=8,
-            padding=ft.Padding.only(left=9, right=6, top=5, bottom=5),
+            border_radius=7,
+            padding=ft.Padding.only(left=9, right=6, top=4.5, bottom=4.5),
             bgcolor=bgcolor or chip_bg,
             animate=HOVER_ANIM,
             tooltip=tooltip,
@@ -467,8 +477,8 @@ def ComposerView(
         )
         for name in agent_names
     ]
-    # Web search is a per-session on/off toggle, not a menu: flat accent tint
-    # signals the active opt-in state.
+    # Web search is a per-session on/off toggle, not a menu: crisp flat tint
+    # + hairline border signals the active opt-in state.
     web_on = web_search_enabled
     web_chip = ft.Container(
         content=ft.Row(
@@ -489,8 +499,8 @@ def ComposerView(
             tight=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        border_radius=8,
-        padding=ft.Padding.symmetric(horizontal=9, vertical=5),
+        border_radius=7,
+        padding=ft.Padding.symmetric(horizontal=9, vertical=4.5),
         bgcolor=palette.accent_soft if web_on else chip_bg,
         animate=HOVER_ANIM,
         tooltip="Web search on" if web_on else "Web search off",
@@ -510,8 +520,8 @@ def ComposerView(
     }
     # Floating level rail: one full-height band per level (Max at the top),
     # with a footer naming the control and the current level. A groove +
-    # gradient fill form one continuous track; the current level gets a
-    # glowing slider thumb.
+    # stepped fill form one continuous track; the current level gets a
+    # precision slider thumb.
     row_height = 34
     levels = list(reversed(effort_choices))
     effort_items: list[ft.Control] = []
@@ -572,7 +582,7 @@ def ComposerView(
                     width=26,
                     height=26,
                     border_radius=13,
-                    bgcolor=ft.Colors.with_opacity(0.22, palette.accent),
+                    bgcolor=ft.Colors.with_opacity(0.20, palette.accent),
                 )
             )
             rail_controls.append(
@@ -618,9 +628,10 @@ def ComposerView(
                         ],
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     ),
-                    width=156,
+                    width=162,
                     height=row_height,
                     border_radius=8,
+                    padding=ft.Padding.only(left=8, right=4),
                     bgcolor=palette.accent_soft if selected else None,
                 ),
                 on_click=lambda _e, v=value: on_effort(v),
@@ -639,18 +650,21 @@ def ComposerView(
                             size=9,
                             color=palette.text_tertiary,
                             weight=ft.FontWeight.W_600,
+                            style=ft.TextStyle(letter_spacing=0.8),
                         ),
                         ft.Text(
                             effort.title(),
                             size=11,
                             color=palette.accent,
                             weight=ft.FontWeight.W_600,
+                            font_family=MONO_FONT,
                         ),
                     ],
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 ),
-                width=156,
+                width=162,
                 height=34,
+                padding=ft.Padding.symmetric(horizontal=6),
                 border=ft.Border.only(
                     top=ft.BorderSide(1, palette.border)
                 ),
@@ -729,9 +743,10 @@ def ComposerView(
                             weight=(
                                 ft.FontWeight.W_600
                                 if active
-                                else ft.FontWeight.NORMAL
+                                else ft.FontWeight.W_500
                             ),
                             color=palette.accent if active else palette.text,
+                            font_family=MONO_FONT,
                             max_lines=1,
                             overflow=ft.TextOverflow.ELLIPSIS,
                         ),
@@ -743,9 +758,9 @@ def ComposerView(
                             overflow=ft.TextOverflow.ELLIPSIS,
                         ),
                     ],
-                    spacing=1,
+                    spacing=1.5,
                     tight=True,
-                    width=240,
+                    width=246,
                 ),
                 on_click=lambda _e, n=item_name: on_connection(n),
             )
@@ -753,7 +768,7 @@ def ComposerView(
         chips.append(
             ft.PopupMenuButton(
                 content=chip(
-                    ft.Icons.PSYCHOLOGY_ROUNDED,
+                    ft.Icons.MEMORY_ROUNDED,
                     connection_label or "Model",
                     palette.accent,
                     tooltip=(
@@ -771,7 +786,7 @@ def ComposerView(
         chips.append(
             ft.IconButton(
                 ft.Icons.ALTERNATE_EMAIL,
-                icon_size=17,
+                icon_size=15.5,
                 icon_color=palette.text_secondary,
                 hover_color=palette.surface_hover,
                 tooltip="Mention a file",
@@ -779,7 +794,8 @@ def ComposerView(
                 height=28,
                 disabled=locked,
                 style=ft.ButtonStyle(
-                    shape=ft.CircleBorder(),
+                    bgcolor=chip_bg,
+                    shape=ft.RoundedRectangleBorder(radius=7),
                     padding=0,
                 ),
                 on_click=lambda _e, insert=on_mention: insert(),
@@ -801,15 +817,15 @@ def ComposerView(
                     size=17,
                     color=palette.accent_text,
                 ),
-                width=32,
-                height=32,
+                width=30,
+                height=30,
                 bgcolor=palette.red if busy else palette.accent,
                 # Stop stays clickable while busy, even with no model
                 # configured.
                 disabled=not (configured or busy),
                 tooltip="Stop" if busy else "Send · Enter",
                 style=ft.ButtonStyle(
-                    shape=ft.CircleBorder(),
+                    shape=ft.RoundedRectangleBorder(radius=7),
                     padding=0,
                     elevation=0,
                 ),
@@ -849,16 +865,20 @@ def ComposerView(
     ]
     input_column = ft.Column(
         composer_controls,
-        spacing=8,
+        spacing=10,
         tight=True,
         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )
     composer_box = ft.Container(
         width=content_width,
-        padding=ft.Padding.only(left=14, right=10, top=11, bottom=9),
+        padding=ft.Padding.only(left=14, right=11, top=12, bottom=9),
         bgcolor=palette.surface,
-        border=ft.Border.all(1, palette.border_strong),
-        border_radius=14,
+        border=ft.Border.all(
+            1.4 if busy else 1,
+            palette.accent if busy else palette.border,
+        ),
+        border_radius=11,
+        animate=HOVER_ANIM,
         # STRETCH: under loose width constraints the multiline TextField
         # shrink-wraps to its intrinsic width, so the editable area stays
         # narrow while the chips row below stretches the box wide.
@@ -881,7 +901,7 @@ def ComposerView(
                 ),
                 composer_box,
             ],
-            spacing=6,
+            spacing=7,
             tight=True,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         )
@@ -891,7 +911,7 @@ def ComposerView(
     # Centering aligns the composer with the transcript's reading column; the
     # margins keep it off the window edge when the window is narrow.
     return ft.Container(
-        margin=ft.Margin.only(left=24, right=24, top=4, bottom=16),
+        margin=ft.Margin.only(left=24, right=24, top=4, bottom=18),
         alignment=ft.Alignment.CENTER,
         content=outer_content,
     )

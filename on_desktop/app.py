@@ -8,6 +8,7 @@ render. It contains no business logic -- commands and refreshes live in
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -19,6 +20,10 @@ from .config import DESKTOP_CONFIG_NAME, load_desktop_config
 from .host import DesktopHost
 from .restore import load_restored
 from .state.transcript import Transcript
+from .ui.browser import (
+    BrowserView,
+    display_browser_host,
+)
 from .ui.composer import ComposerView
 from .ui.settings import SettingsView
 from .ui.sidebar import SidebarView
@@ -125,6 +130,40 @@ def App(host: DesktopHost):
             "Settings",
             "Appearance, connection, runtime, skills, and MCP",
         )
+    elif page == "browser":
+        bsnap = ui.browser
+        content = BrowserView(
+            palette,
+            snapshot=bsnap,
+            content_width=content_width,
+            on_install=host.install_browser,
+            on_cancel_install=host.cancel_browser_install,
+            on_launch=host.launch_browser,
+            on_navigate=host.navigate_browser,
+            on_back=host.browser_back,
+            on_forward=host.browser_forward,
+            on_reload=host.browser_reload,
+            on_home=host.browser_home,
+            on_new_tab=host.browser_new_tab,
+            on_activate_tab=host.browser_activate_tab,
+            on_close_tab=host.browser_close_tab,
+            on_focus=host.browser_focus,
+            on_close_browser=host.close_browser,
+            on_clear_data=host.clear_browser_data,
+            on_dismiss_message=host.dismiss_browser_message,
+            on_open_profile_folder=host.open_browser_profile_folder,
+            on_open_browsers_folder=host.open_browser_binaries_folder,
+        )
+        if bsnap.running:
+            title = bsnap.current_title or "Chromium"
+            subtitle = display_browser_host(bsnap.current_url)
+        else:
+            title = "Browser"
+            subtitle = (
+                f"Chromium {bsnap.chromium_version}"
+                if bsnap.installed and bsnap.chromium_version
+                else "Managed Chromium"
+            )
     else:
         # Remount per conversation: the scroll view's own "user scrolled
         # away" state must not leak into the next session, which always opens
@@ -144,6 +183,9 @@ def App(host: DesktopHost):
         )
         title, subtitle = ui.title, ui.workspace_name
 
+    macos_inset = sys.platform == "darwin" and not ui.window_fullscreen
+
+    is_browser = page == "browser"
     # STRETCH on every column in the chain: without it a Column sizes to
     # its widest child and left-aligns, which pins the shared content column
     # to the sidebar edge instead of centering it in the main area.
@@ -160,6 +202,8 @@ def App(host: DesktopHost):
             sidebar_open=ui.sidebar_open,
             on_toggle_sidebar=host.toggle_sidebar,
             on_new_chat=lambda: new_chat(None),
+            macos_inset=macos_inset,
+            full_width=is_browser,
         ),
         ft.Container(content=content, expand=True),
         # Hidden, not unmounted: the composer draft survives a trip through
@@ -219,25 +263,46 @@ def App(host: DesktopHost):
                 version=host.engine.display_version,
                 busy=ui.busy,
                 settings_selected=page == "settings",
+                browser_selected=page == "browser",
                 sessions=ui.sessions,
                 active_workspace_path=ui.workspace_path,
                 on_new_chat=new_chat,
                 on_workspace=pick_workspace,
+                on_browser=host.open_browser,
                 on_settings=host.open_settings,
                 on_select_session=host.switch_session,
                 on_close_session=host.request_close_session,
                 on_toggle_sidebar=host.toggle_sidebar,
+                macos_inset=macos_inset,
+                framed=True,
             ),
             visible=ui.sidebar_open,
         ),
-        ft.Column(
-            main_controls,
+        ft.Container(
             expand=True,
-            spacing=0,
-            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            bgcolor=palette.bg,
+            border=ft.Border.all(1, palette.border),
+            border_radius=12,
+            margin=ft.Margin.only(
+                top=8,
+                right=8,
+                bottom=8,
+                left=0 if ui.sidebar_open else 8,
+            ),
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            content=ft.Column(
+                main_controls,
+                expand=True,
+                spacing=0,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            ),
         ),
     ]
-    return ft.Row(root_controls, expand=True, spacing=0)
+    return ft.Container(
+        bgcolor=palette.sidebar,
+        expand=True,
+        content=ft.Row(root_controls, expand=True, spacing=0),
+    )
 
 
 def main() -> None:

@@ -1,7 +1,8 @@
 """Sidebar: workspace-grouped conversation navigation and the settings entry.
 
-Telemetry (context usage, activity, shell backend) lives in the bottom status
-bar, so this column stays navigation-only and has room for many sessions.
+Telemetry (context usage, activity, shell backend) lives in the composer status
+cluster, so this rail stays pure navigation with room for many projects and
+sessions.
 """
 
 from __future__ import annotations
@@ -12,7 +13,8 @@ import flet as ft
 
 from ..formatting import format_age
 from ..state.ui_state import SessionTab
-from .theme import HOVER_ANIM, SIDEBAR_WIDTH, Palette
+from .theme import HOVER_ANIM, MONO_FONT, SIDEBAR_WIDTH, Palette, mono_style
+from .widgets import brand_mark, kbd_badge
 
 
 def _hover_on(event: object) -> bool:
@@ -46,7 +48,7 @@ def SidebarToggleButton(
 
     stroke = palette.text if hovered else palette.text_secondary
     left_fill = (
-        ft.Colors.with_opacity(0.24 if hovered else 0.16, stroke)
+        ft.Colors.with_opacity(0.28 if hovered else 0.18, stroke)
         if sidebar_open
         else "transparent"
     )
@@ -90,12 +92,12 @@ def SidebarToggleButton(
 
 _INDICATOR_SIZE = 14
 # Fixed trailing slot: shows the age, and swaps to the delete button on hover.
-_TRAILING_WIDTH = 34
+_TRAILING_WIDTH = 36
 
 
 def _status_indicator(tab: SessionTab, palette: Palette) -> ft.Control:
-    # A fixed slot keeps titles aligned whether the row shows a spinner, a
-    # status dot, or the idle chat glyph.
+    # A fixed slot keeps titles aligned whether the row shows a spinner,
+    # an unread dot, the active rail indicator, or the idle chat glyph.
     if tab.busy:
         content: ft.Control = ft.ProgressRing(
             width=12,
@@ -111,13 +113,13 @@ def _status_indicator(tab: SessionTab, palette: Palette) -> ft.Control:
         tooltip = "Finished"
     elif tab.active:
         content = ft.Container(
-            width=6, height=6, bgcolor=palette.accent, border_radius=3
+            width=3, height=13, bgcolor=palette.accent, border_radius=2
         )
         tooltip = None
     else:
         content = ft.Icon(
             ft.Icons.CHAT_BUBBLE_OUTLINE_ROUNDED,
-            size=12.5,
+            size=12,
             color=palette.text_tertiary,
         )
         tooltip = None
@@ -146,7 +148,7 @@ def SessionRow(
             ft.Icons.CLOSE_ROUNDED,
             icon_size=13,
             icon_color=palette.text_secondary,
-            hover_color=ft.Colors.with_opacity(0.10, palette.text_secondary),
+            hover_color=ft.Colors.with_opacity(0.12, palette.text_secondary),
             width=22,
             height=22,
             padding=0,
@@ -156,11 +158,13 @@ def SessionRow(
         if show_close
         else ft.Text(
             format_age(tab.last_active_at),
-            size=10.5,
+            size=10,
+            font_family=MONO_FONT,
             color=palette.text_tertiary,
             max_lines=1,
         )
     )
+    active_bg = palette.surface_raised if palette.is_dark else palette.surface
     return ft.Container(
         content=ft.Row(
             [
@@ -184,7 +188,7 @@ def SessionRow(
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
         bgcolor=(
-            palette.accent_soft
+            active_bg
             if tab.active
             else palette.surface_hover
             if hovered
@@ -211,11 +215,7 @@ def _NewSessionRow(
     """Seamless flat 'New session' action row aligned with project sessions."""
     hovered, hover = _use_hover()
 
-    fg = (
-        palette.accent
-        if (active or hovered)
-        else palette.text_secondary
-    )
+    fg = palette.accent if (active or hovered) else palette.text_secondary
     row_controls: list[ft.Control] = [
         ft.Container(
             width=_INDICATOR_SIZE,
@@ -223,7 +223,7 @@ def _NewSessionRow(
             alignment=ft.Alignment.CENTER,
             content=ft.Icon(
                 ft.Icons.ADD_ROUNDED,
-                size=15.5,
+                size=15,
                 color=fg,
             ),
         ),
@@ -240,14 +240,7 @@ def _NewSessionRow(
             ft.Container(
                 width=_TRAILING_WIDTH,
                 alignment=ft.Alignment.CENTER_RIGHT,
-                content=ft.Text(
-                    "⌘N",
-                    size=10.5,
-                    font_family="monospace",
-                    color=(
-                        palette.accent if hovered else palette.text_tertiary
-                    ),
-                ),
+                content=kbd_badge("⌘N", palette, active=hovered),
             )
         )
 
@@ -266,7 +259,7 @@ def _NewSessionRow(
             else "transparent"
         ),
         border_radius=7,
-        padding=ft.Padding.only(left=8, right=4, top=6, bottom=6),
+        padding=ft.Padding.only(left=8, right=4, top=5.5, bottom=5.5),
         animate=HOVER_ANIM,
         tooltip=f"New session in {name} · ⌘N"
         if active
@@ -301,7 +294,9 @@ def ProjectHeader(
                     color=palette.text_tertiary,
                 ),
                 ft.Icon(
-                    ft.Icons.FOLDER_OUTLINED,
+                    ft.Icons.FOLDER_ROUNDED
+                    if active
+                    else ft.Icons.FOLDER_OUTLINED,
                     size=13.5,
                     color=palette.accent if active else palette.text_tertiary,
                 ),
@@ -317,8 +312,12 @@ def ProjectHeader(
                 ft.Text(
                     str(count),
                     size=10.5,
-                    weight=ft.FontWeight.W_500,
-                    color=palette.text_tertiary,
+                    style=mono_style(
+                        palette,
+                        size=10.5,
+                        weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_500,
+                        color=palette.accent if active else palette.text_tertiary,
+                    ),
                 ),
             ],
             spacing=6,
@@ -326,7 +325,7 @@ def ProjectHeader(
         ),
         bgcolor=palette.surface_hover if hovered else "transparent",
         border_radius=7,
-        padding=ft.Padding.only(left=4, right=8, top=5, bottom=5),
+        padding=ft.Padding.only(left=4, right=8, top=5.5, bottom=5.5),
         margin=ft.Margin.only(top=6),
         animate=HOVER_ANIM,
         tooltip=path,
@@ -352,7 +351,7 @@ def _ProjectsHeader(
                     size=10,
                     weight=ft.FontWeight.W_600,
                     color=palette.text_tertiary,
-                    style=ft.TextStyle(letter_spacing=1.0),
+                    style=ft.TextStyle(letter_spacing=1.15),
                 ),
                 padding=ft.Padding.only(left=5),
                 expand=True,
@@ -367,7 +366,7 @@ def _ProjectsHeader(
                 animate=HOVER_ANIM,
                 content=ft.Icon(
                     ft.Icons.CREATE_NEW_FOLDER_OUTLINED,
-                    size=15,
+                    size=14.5,
                     color=palette.accent if hovered else palette.text_secondary,
                 ),
                 tooltip="Open project · ⌘O",
@@ -384,22 +383,11 @@ def _ProjectsHeader(
 def _brand_header(
     palette: Palette,
     on_toggle_sidebar: Callable[[], None] | None,
-) -> ft.Control:
-    """Compact logo + app name row, with the collapse button on the right."""
+) -> ft.Row:
+    """Compact logo + app name row, with the collapse button."""
     return ft.Row(
         [
-            ft.Container(
-                width=26,
-                height=26,
-                border_radius=7,
-                bgcolor=palette.accent,
-                alignment=ft.Alignment.CENTER,
-                content=ft.Icon(
-                    ft.Icons.AUTO_AWESOME_ROUNDED,
-                    size=14.5,
-                    color=palette.accent_text,
-                ),
-            ),
+            brand_mark(palette, size=26, variant="solid"),
             ft.Text(
                 "On Harness",
                 size=14.5,
@@ -425,6 +413,84 @@ def _brand_header(
     )
 
 
+def _macos_chrome_strip(
+    palette: Palette,
+    on_toggle_sidebar: Callable[[], None] | None,
+) -> ft.Control:
+    """Unified macOS traffic-light drag strip aligned to TopBarView's 46px height."""
+    return ft.Container(
+        height=46,
+        content=ft.Row(
+            [
+                ft.WindowDragArea(
+                    content=ft.Container(height=46),
+                    expand=True,
+                ),
+                *(
+                    [
+                        SidebarToggleButton(
+                            palette,
+                            sidebar_open=True,
+                            on_click=on_toggle_sidebar,
+                        )
+                    ]
+                    if on_toggle_sidebar is not None
+                    else []
+                ),
+            ],
+            spacing=0,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+    )
+
+
+@ft.component
+def _BrowserFooter(
+    palette: Palette,
+    *,
+    selected: bool,
+    on_click: Callable[[], None],
+):
+    """Independent Browser entry in the sidebar utility dock."""
+    hovered, hover = _use_hover()
+    active_bg = palette.surface_raised if palette.is_dark else palette.surface
+    return ft.Container(
+        data="open-browser",
+        content=ft.Row(
+            [
+                ft.Icon(
+                    ft.Icons.PUBLIC_ROUNDED,
+                    size=15.5,
+                    color=palette.accent if selected else palette.text_secondary,
+                ),
+                ft.Text(
+                    "Browser",
+                    size=12.5,
+                    weight=ft.FontWeight.W_600 if selected else ft.FontWeight.W_500,
+                    color=palette.text if selected else palette.text_secondary,
+                    expand=True,
+                ),
+            ],
+            spacing=9,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        bgcolor=(
+            active_bg
+            if selected
+            else palette.surface_hover
+            if hovered
+            else "transparent"
+        ),
+        border_radius=7,
+        padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        animate=HOVER_ANIM,
+        tooltip="Open in-app browser",
+        on_hover=hover,
+        on_click=lambda _e: on_click(),
+        ink=True,
+    )
+
+
 @ft.component
 def _SettingsFooter(
     palette: Palette,
@@ -434,13 +500,15 @@ def _SettingsFooter(
     disabled: bool,
     on_click: Callable[[], None],
 ):
-    """Settings entry pinned to the bottom, with the app version at its right."""
+    """Settings entry pinned to the bottom, with the app version pill."""
     hovered, hover = _use_hover()
 
     row_controls: list[ft.Control] = [
         ft.Icon(
-            ft.Icons.SETTINGS_OUTLINED,
-            size=16,
+            ft.Icons.SETTINGS_ROUNDED
+            if selected
+            else ft.Icons.SETTINGS_OUTLINED,
+            size=15.5,
             color=palette.accent if selected else palette.text_secondary,
         ),
         ft.Text(
@@ -455,12 +523,16 @@ def _SettingsFooter(
         row_controls.append(
             ft.Text(
                 version,
-                size=10.5,
-                font_family="monospace",
-                color=palette.text_tertiary,
+                size=10,
+                style=mono_style(
+                    palette,
+                    size=10,
+                    color=palette.text_tertiary,
+                ),
             )
         )
 
+    active_bg = palette.surface_raised if palette.is_dark else palette.surface
     return ft.Container(
         content=ft.Row(
             row_controls,
@@ -468,7 +540,7 @@ def _SettingsFooter(
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
         bgcolor=(
-            palette.accent_soft
+            active_bg
             if selected
             else palette.surface_hover
             if hovered and not disabled
@@ -497,14 +569,18 @@ def SidebarView(
     version: str = "",
     busy: bool,
     settings_selected: bool,
+    browser_selected: bool = False,
     sessions: tuple[SessionTab, ...],
     active_workspace_path: str = "",
     on_new_chat: Callable[[str], None],
     on_workspace: Callable[[], None],
+    on_browser: Callable[[], None] | None = None,
     on_settings: Callable[[], None],
     on_select_session: Callable[[str], None],
     on_close_session: Callable[[str], None],
     on_toggle_sidebar: Callable[[], None] | None = None,
+    macos_inset: bool = False,
+    framed: bool = False,
 ):
     collapsed, set_collapsed = ft.use_state(frozenset[str]())
 
@@ -558,8 +634,8 @@ def SidebarView(
                 for tab in tabs
             ),
         ]
-        # Subtle vertical tree rail ties both the project's "New session" row
-        # and its conversations directly to the workspace header above.
+        # Crisp vertical tree rail anchors the project's actions and sessions
+        # cleanly beneath the workspace header.
         group_controls.append(
             ft.Container(
                 content=ft.Column(nested_items, spacing=2, tight=True),
@@ -577,26 +653,87 @@ def SidebarView(
     if not group_controls:
         group_controls.append(
             ft.Container(
-                content=ft.Text(
-                    "No conversations yet",
-                    size=11.5,
-                    color=palette.text_tertiary,
+                content=ft.Column(
+                    [
+                        ft.Icon(
+                            ft.Icons.CHAT_BUBBLE_OUTLINE_ROUNDED,
+                            size=16,
+                            color=palette.text_tertiary,
+                        ),
+                        ft.Text(
+                            "No conversations yet",
+                            size=12,
+                            weight=ft.FontWeight.W_600,
+                            color=palette.text_secondary,
+                        ),
+                        ft.Text(
+                            "Send a message to start a saved session, or open "
+                            "another project folder.",
+                            size=11,
+                            color=palette.text_tertiary,
+                            style=ft.TextStyle(height=1.45),
+                        ),
+                    ],
+                    spacing=5,
+                    tight=True,
                 ),
-                padding=ft.Padding.only(left=8, top=8),
+                bgcolor=ft.Colors.with_opacity(
+                    0.55 if palette.is_dark else 0.72, palette.bg
+                ),
+                border_radius=8,
+                padding=ft.Padding.all(12),
+                margin=ft.Margin.only(top=6),
             )
         )
 
     settings_disabled = busy or any(tab.busy for tab in sessions)
+    top_blocks: list[ft.Control] = (
+        [
+            _macos_chrome_strip(palette, on_toggle_sidebar),
+            ft.WindowDragArea(
+                content=_brand_header(palette, None),
+            ),
+        ]
+        if macos_inset
+        else [_brand_header(palette, on_toggle_sidebar)]
+    )
+    footer_items: list[ft.Control] = []
+    if on_browser is not None:
+        footer_items.append(
+            _BrowserFooter(
+                palette,
+                selected=browser_selected,
+                on_click=on_browser,
+            )
+        )
+    footer_items.append(
+        _SettingsFooter(
+            palette,
+            version=version,
+            selected=settings_selected,
+            disabled=settings_disabled,
+            on_click=on_settings,
+        )
+    )
     return ft.Container(
         width=SIDEBAR_WIDTH,
         bgcolor=palette.sidebar,
-        border=ft.Border.only(
-            right=ft.BorderSide(width=1, color=palette.border)
+        border=(
+            None
+            if framed
+            else ft.Border.only(
+                right=ft.BorderSide(width=1, color=palette.border)
+            )
         ),
-        padding=ft.Padding.only(left=12, right=12, top=14, bottom=12),
+        padding=ft.Padding.only(
+            left=12,
+            right=12,
+            top=0 if macos_inset else 14,
+            bottom=12,
+        ),
         content=ft.Column(
             [
-                _brand_header(palette, on_toggle_sidebar),
+                *top_blocks,
                 _ProjectsHeader(palette, on_workspace),
                 ft.Column(
                     group_controls,
@@ -604,14 +741,8 @@ def SidebarView(
                     scroll=ft.ScrollMode.AUTO,
                     expand=True,
                 ),
-                ft.Divider(height=1, color=palette.border),
-                _SettingsFooter(
-                    palette,
-                    version=version,
-                    selected=settings_selected,
-                    disabled=settings_disabled,
-                    on_click=on_settings,
-                ),
+                ft.Divider(height=1, thickness=1, color=palette.border),
+                ft.Column(footer_items, spacing=2, tight=True),
             ],
             spacing=10,
             expand=True,

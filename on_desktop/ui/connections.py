@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 
 import flet as ft
 
-from .theme import Palette
+from .theme import MONO_FONT, Palette, mono_style
 from .widgets import (
     action_button,
     compact_input,
@@ -83,10 +83,11 @@ def ConnectionsPanel(
                 size=11.5,
                 color=palette.red,
             ),
-            bgcolor=palette.surface,
-            border=ft.Border.all(1, palette.border),
-            border_radius=12,
-            padding=ft.Padding.all(16),
+            bgcolor=(
+                palette.surface if palette.is_dark else palette.surface_raised
+            ),
+            border_radius=10,
+            padding=ft.Padding.all(18),
         )
 
     def preset_base(provider_id: str) -> str:
@@ -189,7 +190,7 @@ def ConnectionsPanel(
         action_button(
             palette,
             "Add connection",
-            icon=ft.Icons.ADD,
+            icon=ft.Icons.ADD_ROUNDED,
             primary=True,
             disabled=any_busy or on_save is None,
             on_click=open_new,
@@ -203,18 +204,19 @@ def ConnectionsPanel(
                     [
                         ft.Text(
                             "Connections",
-                            size=14,
+                            size=15,
                             weight=ft.FontWeight.W_600,
                             color=palette.text,
+                            style=ft.TextStyle(letter_spacing=-0.25),
                         ),
                         ft.Text(
                             "Saved OpenAI-compatible endpoints. Each "
                             "conversation can use a different one.",
-                            size=11.5,
+                            size=12,
                             color=palette.text_secondary,
                         ),
                     ],
-                    spacing=2,
+                    spacing=3,
                     tight=True,
                     expand=True,
                 ),
@@ -228,7 +230,8 @@ def ConnectionsPanel(
         header_rows.append(
             ft.Text(
                 "Stop active conversations before changing connections.",
-                size=11,
+                size=11.5,
+                weight=ft.FontWeight.W_500,
                 color=palette.yellow,
             )
         )
@@ -236,7 +239,8 @@ def ConnectionsPanel(
         header_rows.append(
             ft.Text(
                 status_text,
-                size=11,
+                size=11.5,
+                weight=ft.FontWeight.W_500,
                 color=palette.red if status_error else palette.green,
             )
         )
@@ -249,10 +253,11 @@ def ConnectionsPanel(
                 tight=True,
                 horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
-            bgcolor=palette.surface,
-            border=ft.Border.all(1, palette.border),
-            border_radius=12,
-            padding=ft.Padding.all(16),
+            bgcolor=(
+                palette.surface if palette.is_dark else palette.surface_raised
+            ),
+            border_radius=10,
+            padding=ft.Padding.all(18),
         )
     ]
 
@@ -273,12 +278,14 @@ def ConnectionsPanel(
             "model",
             model_seed,
             hint=preset_hint(provider),
+            mono=True,
         )
         base_field = compact_input(
             palette,
             "base_url",
             base_seed,
             hint="Optional · OpenAI default if blank",
+            mono=True,
         )
         key_field = compact_input(
             palette,
@@ -290,6 +297,7 @@ def ConnectionsPanel(
                 else "sk-…"
             ),
             password=True,
+            mono=True,
         )
         field_map.update(
             name=name_field,
@@ -309,9 +317,10 @@ def ConnectionsPanel(
                                     if editing
                                     else "New connection"
                                 ),
-                                size=13,
+                                size=13.5,
                                 weight=ft.FontWeight.W_600,
                                 color=palette.text,
+                                style=ft.TextStyle(letter_spacing=-0.15),
                             ),
                             ft.Text(
                                 f"Provider: {preset_label(provider)}",
@@ -319,7 +328,7 @@ def ConnectionsPanel(
                                 color=palette.text_tertiary,
                             ),
                         ],
-                        spacing=1,
+                        spacing=2,
                         tight=True,
                     ),
                     pill_tabs(
@@ -352,7 +361,7 @@ def ConnectionsPanel(
                     labeled_field(palette, "Name", name_field, expand=2),
                     labeled_field(palette, "Model", model_field, expand=2),
                 ],
-                spacing=10,
+                spacing=12,
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
             labeled_field(palette, "Base URL", base_field, expand=False),
@@ -383,7 +392,7 @@ def ConnectionsPanel(
                                 on_click=handle_save,
                             ),
                         ],
-                        spacing=6,
+                        spacing=7,
                         tight=True,
                     ),
                 ],
@@ -396,14 +405,20 @@ def ConnectionsPanel(
                 key=f"connection-form-{form_nonce}",
                 content=ft.Column(
                     form_rows,
-                    spacing=12,
+                    spacing=13,
                     tight=True,
                     horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                 ),
-                bgcolor=palette.surface,
-                border=ft.Border.all(1, palette.border_strong),
-                border_radius=12,
-                padding=ft.Padding.all(16),
+                bgcolor=(
+                    palette.surface
+                    if palette.is_dark
+                    else palette.surface_raised
+                ),
+                border=ft.Border.only(
+                    top=ft.BorderSide(2.5, palette.accent)
+                ),
+                border_radius=10,
+                padding=ft.Padding.all(18),
             )
         )
 
@@ -415,22 +430,27 @@ def ConnectionsPanel(
                     size=12,
                     color=palette.text_tertiary,
                 ),
-                bgcolor=palette.surface,
-                border=ft.Border.all(1, palette.border),
-                border_radius=12,
-                padding=ft.Padding.symmetric(horizontal=16, vertical=14),
+                bgcolor=(
+                    palette.surface
+                    if palette.is_dark
+                    else palette.surface_raised
+                ),
+                border_radius=10,
+                padding=ft.Padding.symmetric(horizontal=18, vertical=16),
             )
         )
     else:
         for item in connections:
             item_name = str(item["name"])
             item_provider = str(item.get("provider", "custom"))
+            is_default = bool(item.get("is_default"))
             meta: list[ft.Control] = [
                 ft.Text(
                     item_name,
-                    size=13,
+                    size=13.5,
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
+                    style=ft.TextStyle(letter_spacing=-0.15),
                 ),
                 tag(
                     str(
@@ -441,12 +461,12 @@ def ConnectionsPanel(
                     palette.accent_soft,
                 ),
             ]
-            if item.get("is_default"):
+            if is_default:
                 meta.append(
                     tag(
                         "default",
                         palette.green,
-                        ft.Colors.with_opacity(0.12, palette.green),
+                        ft.Colors.with_opacity(0.11, palette.green),
                     )
                 )
             if not item.get("has_api_key"):
@@ -459,12 +479,12 @@ def ConnectionsPanel(
                 )
 
             actions: list[ft.Control] = []
-            if not item.get("is_default"):
+            if not is_default:
                 actions.append(
                     action_button(
                         palette,
                         "Default",
-                        icon=ft.Icons.STAR_OUTLINE,
+                        icon=ft.Icons.STAR_OUTLINE_ROUNDED,
                         disabled=any_busy or on_set_default is None,
                         on_click=lambda _e, n=item_name: handle_default(n),
                     )
@@ -505,40 +525,68 @@ def ConnectionsPanel(
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                ft.Text(
-                    str(item.get("model", "")) or "No model set",
-                    size=11.5,
-                    color=palette.text_secondary,
-                    font_family="monospace",
-                    max_lines=1,
-                    overflow=ft.TextOverflow.ELLIPSIS,
-                ),
-                ft.Text(
-                    str(item.get("base_url", "")) or "OpenAI default endpoint",
-                    size=11,
-                    color=palette.text_tertiary,
-                    font_family="monospace",
-                    max_lines=1,
-                    overflow=ft.TextOverflow.ELLIPSIS,
+                ft.Container(
+                    content=ft.Column(
+                        [
+                            ft.Text(
+                                str(item.get("model", "")) or "No model set",
+                                size=11.5,
+                                color=palette.text_secondary,
+                                font_family=MONO_FONT,
+                                style=mono_style(
+                                    palette,
+                                    size=11.5,
+                                    weight=ft.FontWeight.W_500,
+                                    color=palette.text_secondary,
+                                ),
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                            ft.Text(
+                                str(item.get("base_url", ""))
+                                or "OpenAI default endpoint",
+                                size=11,
+                                color=palette.text_tertiary,
+                                font_family=MONO_FONT,
+                                style=mono_style(
+                                    palette,
+                                    size=11,
+                                    color=palette.text_tertiary,
+                                ),
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                        ],
+                        spacing=2,
+                        tight=True,
+                    ),
+                    bgcolor=(
+                        palette.code_bg if palette.is_dark else palette.surface
+                    ),
+                    border_radius=7,
+                    padding=ft.Padding.symmetric(horizontal=11, vertical=8),
                 ),
             ]
             body.append(
                 ft.Container(
                     content=ft.Column(
                         card_lines,
-                        spacing=5,
+                        spacing=9,
                         tight=True,
                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                     ),
-                    bgcolor=palette.surface,
-                    border=ft.Border.all(
-                        1,
-                        palette.border_strong
-                        if item.get("is_default")
-                        else palette.border,
+                    bgcolor=(
+                        palette.surface
+                        if palette.is_dark
+                        else palette.surface_raised
                     ),
-                    border_radius=12,
-                    padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+                    border=(
+                        ft.Border.only(left=ft.BorderSide(3, palette.green))
+                        if is_default
+                        else None
+                    ),
+                    border_radius=10,
+                    padding=ft.Padding.symmetric(horizontal=16, vertical=13),
                 )
             )
 

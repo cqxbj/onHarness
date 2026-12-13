@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-Page = Literal["chat", "settings"]
+Page = Literal["chat", "browser", "settings"]
 
 
 @dataclass(frozen=True)
@@ -38,12 +38,47 @@ class SessionTab:
 
 
 @dataclass(frozen=True)
+class BrowserTab:
+    """One open tab inside the managed Chromium browser."""
+
+    index: int
+    url: str
+    title: str = ""
+    active: bool = False
+
+
+@dataclass(frozen=True)
+class BrowserSnapshot:
+    """Immutable view state for the managed Chromium browser panel."""
+
+    installed: bool = False
+    installing: bool = False
+    launching: bool = False
+    running: bool = False
+    clearing: bool = False
+    chromium_version: str = ""
+    download_progress: float | None = None
+    download_detail: str = ""
+    current_url: str = ""
+    current_title: str = ""
+    tabs: tuple[BrowserTab, ...] = ()
+    browsers_dir: str = ""
+    browsers_bytes: int = 0
+    profile_dir: str = ""
+    profile_bytes: int = 0
+    notice: str = ""
+    error: str = ""
+    playwright_available: bool = True
+
+
+@dataclass(frozen=True)
 class UiState:
     """Everything the chrome displays, derived from the live session."""
 
     busy: bool = False
     page: Page = "chat"
     sidebar_open: bool = True
+    window_fullscreen: bool = False
     configured: bool = False
     active_session_id: str = ""
     is_draft: bool = False
@@ -68,6 +103,7 @@ class UiState:
     any_busy: bool = False
     mcp_servers: tuple[Mapping[str, object], ...] = ()
     mcp_config_path: str = ""
+    browser: BrowserSnapshot = BrowserSnapshot()
 
 
 @dataclass(frozen=True)

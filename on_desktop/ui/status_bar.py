@@ -13,7 +13,7 @@ import flet as ft
 
 from ..formatting import compact_tokens
 from ..state.ui_state import ActivitySnapshot
-from .theme import Palette
+from .theme import MONO_FONT, Palette, mono_style
 
 
 def _clock(seconds: int | None) -> str:
@@ -103,37 +103,57 @@ def status_pill(
     activity: ActivitySnapshot,
     shell_backend: str,
 ) -> ft.Container:
-    """Compose the composer-row context cluster (tokens + percentage)."""
+    """Compose the composer-row recessed telemetry capsule."""
     details = _details(usage, activity, shell_backend) or None
     controls: list[ft.Control] = []
+    bg_color = palette.surface_raised
     if usage is not None:
         ratio = _ratio(usage)
-        # The model name lives on the connection chip; this slot now carries
-        # the raw context budget so the percentage has a scale.
+        if ratio >= 0.9:
+            bg_color = ft.Colors.with_opacity(0.10, palette.red)
+        elif ratio >= 0.75:
+            bg_color = ft.Colors.with_opacity(0.10, palette.yellow)
+        # The model name lives on the connection chip; this slot carries
+        # the raw context budget so the percentage has a clear scale.
         if int(usage.get("window", 0)) > 0:
             controls.extend(
                 [
                     ft.Text(
                         _token_range(usage),
                         size=11,
-                        font_family="monospace",
-                        color=palette.text_tertiary,
+                        font_family=MONO_FONT,
+                        style=mono_style(
+                            palette, size=11, color=palette.text_tertiary
+                        ),
                     ),
                     ft.Text("·", size=11, color=palette.text_tertiary),
                 ]
             )
+        pct_color = _percent_color(ratio, palette)
         controls.append(
             ft.Text(
                 _percent(ratio),
                 size=11,
                 weight=ft.FontWeight.W_600,
-                font_family="monospace",
-                color=_percent_color(ratio, palette),
+                font_family=MONO_FONT,
+                style=mono_style(
+                    palette,
+                    size=11,
+                    weight=ft.FontWeight.W_600,
+                    color=pct_color,
+                ),
             )
         )
     else:
         # No conversation yet: no usage to show, but keep the hover target.
-        controls.append(ft.Text("—", size=11, color=palette.text_tertiary))
+        controls.append(
+            ft.Text(
+                "—",
+                size=11,
+                font_family=MONO_FONT,
+                color=palette.text_tertiary,
+            )
+        )
 
     return ft.Container(
         content=ft.Row(
@@ -142,9 +162,8 @@ def status_pill(
             tight=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        # Flat borderless readout blended into the composer toolbar.
-        bgcolor=palette.surface,
-        border_radius=6,
-        padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+        bgcolor=bg_color,
+        border_radius=7,
+        padding=ft.Padding.symmetric(horizontal=9, vertical=4.5),
         tooltip=details,
     )

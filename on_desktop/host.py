@@ -32,6 +32,7 @@ from on_core import (
     Session,
 )
 
+from .browser_manager import BrowserManager
 from .config import DesktopConfig, save_desktop_config
 from .formatting import format_workspace, title_from_text
 from .restore import RestoredSession
@@ -47,6 +48,7 @@ from .state.transcript import (
 from .state.transcript_codec import encode_transcript
 from .state.ui_state import (
     ActivitySnapshot,
+    BrowserSnapshot,
     Page,
     SessionTab,
     Suggestion,
@@ -55,10 +57,12 @@ from .state.ui_state import (
 )
 from .ui.approval import approval_content, approval_title
 from .ui.theme import (
+    MONO_FONT,
     SIDEBAR_WIDTH,
     Palette,
     build_flet_theme,
     content_width_for,
+    mono_style,
     normalize_accent,
     normalize_appearance,
     popover_shadow,
@@ -143,6 +147,10 @@ class DesktopHost:
         self.desktop_config = desktop_config
         self.desktop_path = desktop_path
         self.composer_input: ft.TextField | None = None
+        self.browser = BrowserManager(
+            engine.config_dir,
+            on_change=self._on_browser_change,
+        )
         self._persist = persist
         self._fallback_workspace = fallback_workspace
         self._startup_warnings: list[str] = [
@@ -152,6 +160,7 @@ class DesktopHost:
         self._closing = False
         self._page: Page = "chat"
         self._sidebar_open = True
+        self._fullscreen = False
         self._activity_ticker: TaskFuture | None = None
         self._picker: ft.FilePicker | None = None
 
@@ -336,6 +345,7 @@ class DesktopHost:
             busy=entry.busy,
             page=self._page,
             sidebar_open=self._sidebar_open,
+            window_fullscreen=self._fullscreen,
             configured=self.configured,
             active_session_id=self._active_id,
             is_draft=entry.draft,
@@ -367,6 +377,7 @@ class DesktopHost:
             any_busy=any(item.busy for item in self._entries.values()),
             mcp_servers=self.engine.mcp_servers(),
             mcp_config_path=format_workspace(self.engine.mcp_path),
+            browser=self.browser.snapshot,
         )
 
     # -- wiring ----------------------------------------------------------
@@ -580,6 +591,11 @@ class DesktopHost:
         window.min_width = 1080
         window.min_height = 640
         window.prevent_close = True
+        if sys.platform == "darwin":
+            # Native macOS unified chrome: traffic lights sit directly inside
+            # the sidebar/topbar drag band with no separate OS titlebar strip.
+            window.title_bar_hidden = True
+            window.title_bar_buttons_hidden = False
         window.on_event = self._on_window_event
 
     def _apply_theme_properties(self) -> None:
@@ -590,9 +606,9 @@ class DesktopHost:
             "dark": ft.ThemeMode.DARK,
         }.get(mode, ft.ThemeMode.SYSTEM)
         self.page.theme = build_flet_theme(palette)
-        self.page.bgcolor = palette.bg
+        self.page.bgcolor = palette.sidebar
         if self.page.window is not None:
-            self.page.window.bgcolor = palette.bg
+            self.page.window.bgcolor = palette.sidebar
 
     def _on_brightness_change(self, _event: object = None) -> None:
         if normalize_appearance(self.desktop_config.appearance) != "system":
@@ -888,6 +904,91 @@ class DesktopHost:
         self._save_entry(self.active)
         self._refresh()
 
+    @property
+    def browser_context(self) -> object | None:
+        """Live Playwright ``BrowserContext`` for future AI browser control."""
+        return self.browser.context
+
+    @property
+    def browser_page(self) -> object | None:
+        """Active Playwright ``Page`` for future AI browser control."""
+        return self.browser.active_page
+
+    def _on_browser_change(self, snapshot: BrowserSnapshot) -> None:
+        self._push(browser=snapshot)
+
+    def open_browser(self) -> None:
+        """Switch the main pane to the managed Chromium browser workbench."""
+        if self._closing:
+            return
+        if self._suggestions is not None:
+            self._suggestions = None
+            self._render_dropdown()
+        self._page = "browser"
+        snap = self.browser.refresh_status()
+        self._push(page="browser", browser=snap)
+
+    async def install_browser(self) -> None:
+        await self.browser.install_chromium()
+
+    async def cancel_browser_install(self) -> None:
+        await self.browser.cancel_install()
+
+    async def launch_browser(self, url: str | None = None) -> None:
+        await self.browser.launch(url)
+
+    async def navigate_browser(self, url: str) -> None:
+        await self.browser.navigate(url)
+
+    async def browser_back(self) -> None:
+        await self.browser.go_back()
+
+    async def browser_forward(self) -> None:
+        await self.browser.go_forward()
+
+    async def browser_reload(self) -> None:
+        await self.browser.reload()
+
+    async def browser_home(self) -> None:
+        await self.browser.navigate("")
+
+    async def browser_new_tab(self) -> None:
+        await self.browser.new_tab()
+
+    async def browser_activate_tab(self, index: int) -> None:
+        await self.browser.activate_tab(index)
+
+    async def browser_close_tab(self, index: int) -> None:
+        await self.browser.close_tab(index)
+
+    async def browser_focus(self) -> None:
+        await self.browser.focus_window()
+
+    async def close_browser(self) -> None:
+        await self.browser.close_browser()
+
+    async def clear_browser_data(self) -> None:
+        await self.browser.clear_data()
+
+    def dismiss_browser_message(self) -> None:
+        self.browser.clear_messages()
+
+    def open_browser_profile_folder(self) -> None:
+        """Open the managed Chromium profile directory in the OS file manager."""
+        self.browser.profile_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            _open_directory(self.browser.profile_dir)
+        except Exception:  # noqa: BLE001 - best-effort OS launcher
+            pass
+
+    def open_browser_binaries_folder(self) -> None:
+        """Open the managed Chromium binaries directory in the OS file manager."""
+        self.browser.browsers_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            _open_directory(self.browser.browsers_dir)
+        except Exception:  # noqa: BLE001 - best-effort OS launcher
+            pass
+
     def open_settings(self) -> None:
         if self._closing or any(entry.busy for entry in self._entries.values()):
             return
@@ -1062,33 +1163,128 @@ class DesktopHost:
         suggestions = self._suggestions
         if suggestions is not None and suggestions.items:
             palette = self._palette()
-            # Sit exactly above the composer's reading column. The composer
-            # grows upward with the input, so the dropdown rises with it.
+            # Sit directly above the composer inside the framed canvas pane.
             page_width = float(getattr(self.page, "width", 0) or 0)
             sidebar_w = SIDEBAR_WIDTH if self._sidebar_open else 0
-            if page_width > sidebar_w:
-                main_width = page_width - sidebar_w
+            left_frame = 0 if self._sidebar_open else 8
+            right_frame = 8
+            if page_width > sidebar_w + left_frame + right_frame:
+                main_width = page_width - sidebar_w - left_frame - right_frame
                 column = content_width_for(
                     page_width, sidebar_open=self._sidebar_open
                 )
                 side = max(24.0, (main_width - column) / 2)
-                left, right = sidebar_w + side, side
+                left = sidebar_w + left_frame + side
+                right = right_frame + side
             else:
-                left, right = sidebar_w + 24, 24
+                left = sidebar_w + left_frame + 24
+                right = right_frame + 24
             lines = min(8, max(1, self._composer_text.count("\n") + 1))
-            bottom = 144 + (lines - 1) * 21
+            bottom = 152 + (lines - 1) * 21
+            is_command = suggestions.mode == "command"
             mode_icon = (
-                ft.Icons.BOLT_ROUNDED
-                if suggestions.mode == "command"
+                ft.Icons.TERMINAL_ROUNDED
+                if is_command
                 else ft.Icons.INSERT_DRIVE_FILE_OUTLINED
+            )
+            header = ft.Container(
+                content=ft.Row(
+                    [
+                        ft.Text(
+                            "COMMANDS" if is_command else "WORKSPACE FILES",
+                            size=9.5,
+                            weight=ft.FontWeight.W_600,
+                            color=palette.text_tertiary,
+                            style=ft.TextStyle(letter_spacing=1.0),
+                            expand=True,
+                        ),
+                        ft.Text(
+                            "↑↓ navigate · ↵ select",
+                            size=9.5,
+                            font_family=MONO_FONT,
+                            style=mono_style(
+                                palette, size=9.5, color=palette.text_tertiary
+                            ),
+                        ),
+                    ],
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                padding=ft.Padding.only(left=10, right=10, top=6, bottom=6),
+                border=ft.Border.only(
+                    bottom=ft.BorderSide(1, palette.border)
+                ),
             )
             rows = []
             for index, item in enumerate(suggestions.items):
                 selected = index == self._highlight
+                if is_command and "  ·  " in item.label:
+                    cmd_part, desc_part = item.label.split("  ·  ", 1)
+                    label_controls: list[ft.Control] = [
+                        ft.Text(
+                            cmd_part,
+                            size=12,
+                            font_family=MONO_FONT,
+                            style=mono_style(
+                                palette,
+                                size=12,
+                                weight=ft.FontWeight.W_600,
+                                color=(
+                                    palette.accent
+                                    if selected
+                                    else palette.text
+                                ),
+                            ),
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                        ft.Text(
+                            desc_part,
+                            size=11.5,
+                            color=palette.text_tertiary,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                            expand=True,
+                        ),
+                    ]
+                else:
+                    label_controls = [
+                        ft.Text(
+                            item.label,
+                            size=12,
+                            font_family=MONO_FONT,
+                            style=mono_style(
+                                palette,
+                                size=12,
+                                weight=(
+                                    ft.FontWeight.W_600
+                                    if selected
+                                    else ft.FontWeight.W_400
+                                ),
+                                color=(
+                                    palette.text
+                                    if selected
+                                    else palette.text_secondary
+                                ),
+                            ),
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                            expand=True,
+                        )
+                    ]
                 rows.append(
                     ft.Container(
                         content=ft.Row(
                             [
+                                ft.Container(
+                                    width=2.5,
+                                    height=14,
+                                    border_radius=2,
+                                    bgcolor=(
+                                        palette.accent
+                                        if selected
+                                        else "transparent"
+                                    ),
+                                ),
                                 ft.Icon(
                                     mode_icon,
                                     size=14,
@@ -1098,29 +1294,15 @@ class DesktopHost:
                                         else palette.text_tertiary
                                     ),
                                 ),
-                                ft.Text(
-                                    item.label,
-                                    size=12,
-                                    weight=(
-                                        ft.FontWeight.W_600
-                                        if selected
-                                        else ft.FontWeight.W_400
-                                    ),
-                                    color=(
-                                        palette.text
-                                        if selected
-                                        else palette.text_secondary
-                                    ),
-                                    max_lines=1,
-                                    overflow=ft.TextOverflow.ELLIPSIS,
-                                    expand=True,
-                                ),
+                                *label_controls,
                             ],
                             spacing=8,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=7),
-                        border_radius=6,
+                        padding=ft.Padding.only(
+                            left=6, right=10, top=7, bottom=7
+                        ),
+                        border_radius=7,
                         ink=True,
                         bgcolor=(palette.accent_soft if selected else None),
                         on_click=lambda _e, v=item.value: self.pick_suggestion(v),
@@ -1128,23 +1310,33 @@ class DesktopHost:
                 )
             self._dropdown = ft.Container(
                 content=ft.Column(
-                    rows,
-                    spacing=2,
+                    [
+                        header,
+                        ft.Container(
+                            content=ft.Column(
+                                rows,
+                                spacing=2,
+                                tight=True,
+                                scroll=ft.ScrollMode.AUTO,
+                                # Grow with content, cap so a long list scrolls
+                                # instead of overflowing the window.
+                                height=min(len(rows) * 35 + 4, 320),
+                            ),
+                            padding=ft.Padding.all(5),
+                        ),
+                    ],
+                    spacing=0,
                     tight=True,
-                    scroll=ft.ScrollMode.AUTO,
-                    # Grow with content, cap so a long list scrolls instead of
-                    # overflowing the window.
-                    height=min(len(rows) * 34 + 6, 340),
                 ),
                 left=left,
                 right=right,
                 bottom=bottom,
-                padding=ft.Padding.all(5),
                 bgcolor=palette.surface_raised
                 if palette.is_dark
                 else palette.surface,
                 border=ft.Border.all(1, palette.border_strong),
                 border_radius=10,
+                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
                 shadow=popover_shadow(palette),
             )
             overlay.append(self._dropdown)
@@ -1200,19 +1392,19 @@ class DesktopHost:
             bgcolor=palette.surface,
             elevation=4,
             shape=ft.RoundedRectangleBorder(
-                radius=12, side=ft.BorderSide(1, palette.border_strong)
+                radius=14, side=ft.BorderSide(1, palette.border_strong)
             ),
             title_padding=ft.Padding.only(left=22, right=22, top=20, bottom=8),
             content_padding=ft.Padding.symmetric(horizontal=22, vertical=8),
             actions_padding=ft.Padding.only(
-                left=22, right=22, top=12, bottom=18
+                left=22, right=22, top=14, bottom=18
             ),
             title=ft.Text(
                 approval_title(name),
                 color=palette.text,
                 size=17,
-                weight=ft.FontWeight.W_600,
-                style=ft.TextStyle(letter_spacing=-0.2),
+                weight=ft.FontWeight.W_700,
+                style=ft.TextStyle(letter_spacing=-0.3),
             ),
             content=approval_content(
                 palette,
@@ -1226,10 +1418,14 @@ class DesktopHost:
                     "Deny",
                     style=ft.ButtonStyle(
                         color=palette.text_secondary,
-                        side=ft.BorderSide(1, palette.border),
-                        shape=ft.RoundedRectangleBorder(radius=8),
+                        bgcolor=palette.code_bg,
+                        side=ft.BorderSide(1, palette.border_strong),
+                        shape=ft.RoundedRectangleBorder(radius=9),
                         padding=ft.Padding.symmetric(
-                            horizontal=16, vertical=10
+                            horizontal=18, vertical=11
+                        ),
+                        text_style=ft.TextStyle(
+                            size=12.5, weight=ft.FontWeight.W_500
                         ),
                     ),
                     on_click=lambda _e: resolve(False),
@@ -1240,9 +1436,9 @@ class DesktopHost:
                     color=palette.accent_text,
                     style=ft.ButtonStyle(
                         elevation=0,
-                        shape=ft.RoundedRectangleBorder(radius=8),
+                        shape=ft.RoundedRectangleBorder(radius=9),
                         padding=ft.Padding.symmetric(
-                            horizontal=18, vertical=10
+                            horizontal=20, vertical=11
                         ),
                         text_style=ft.TextStyle(
                             size=12.5, weight=ft.FontWeight.W_600
@@ -1500,6 +1696,14 @@ class DesktopHost:
         self.page.run_task(self._shutdown)
 
     def _on_window_event(self, event: ft.WindowEvent) -> None:
+        if event.type == ft.WindowEventType.ENTER_FULL_SCREEN:
+            self._fullscreen = True
+            self._push(window_fullscreen=True)
+            return
+        if event.type == ft.WindowEventType.LEAVE_FULL_SCREEN:
+            self._fullscreen = False
+            self._push(window_fullscreen=False)
+            return
         if event.type != ft.WindowEventType.CLOSE or self._closing:
             return
         self._closing = True
@@ -1514,6 +1718,10 @@ class DesktopHost:
         for entry in list(self._entries.values()):
             self._save_entry(entry)
         try:
+            try:
+                await self.browser.close()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
             try:
                 await self.engine.close()
             except Exception:  # noqa: BLE001 - best-effort cleanup

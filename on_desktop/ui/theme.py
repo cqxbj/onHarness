@@ -1,11 +1,14 @@
 """Flat, crisp desktop palettes and global Flet theme builder.
 
-Visual hierarchy comes from tonal surface contrast, disciplined typography,
-and 1px hairline borders rather than drop shadows or gradients.
+Visual hierarchy comes from pure optical-white / jet-ink tonal planes,
+sharp 1px hairlines, and high-contrast typography — zero drop shadows on
+cards, zero warm parchment washes, and zero gradients. Every text and semantic
+token clears WCAG AA contrast against every surface it can sit on.
 """
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 import flet as ft
@@ -16,8 +19,17 @@ DEFAULT_ACCENT = "violet"
 
 SIDEBAR_WIDTH = 248
 
+# Crisp platform-native monospace with CJK fallback so paths, diffs, and code
+# blocks stay legible across English and Chinese workspaces alike.
+MONO_FONT = "Menlo" if sys.platform == "darwin" else "monospace"
+MONO_FALLBACK: list[str] = (
+    ["SF Mono", "Monaco", "PingFang SC", "monospace"]
+    if sys.platform == "darwin"
+    else ["monospace"]
+)
+
 # Shared micro-interaction timing for flat hover/active transitions.
-HOVER_ANIM = ft.Animation(120, ft.AnimationCurve.EASE_OUT)
+HOVER_ANIM = ft.Animation(110, ft.AnimationCurve.EASE_OUT)
 
 # The content column scales with the window: about 80% of the area beside the
 # sidebar, clamped so small windows stay usable and very wide windows keep a
@@ -114,6 +126,14 @@ ACCENTS: dict[str, Accent] = {
         light_soft="#fcecf3",
         dark_soft="#381828",
     ),
+    "graphite": Accent(
+        key="graphite",
+        label="Graphite",
+        light="#11141c",
+        dark="#eef1f6",
+        light_soft="#eceff4",
+        dark_soft="#242936",
+    ),
 }
 
 ACCENT_NAMES: tuple[str, ...] = tuple(ACCENTS)
@@ -158,61 +178,88 @@ class Palette:
         return self.sidebar
 
 
+# Pure optical studio light planes: cool mist outer frame, crisp optical-snow
+# canvas sheet, luminous white cards, and clean cool-slate hairlines.
 _LIGHT_BASE = {
-    "bg": "#fafafa",
-    "sidebar": "#f3f4f6",
+    "bg": "#fcfcfd",
+    "sidebar": "#f4f5f8",
     "surface": "#ffffff",
-    "surface_raised": "#f4f5f7",
-    "surface_hover": "#ebedf0",
-    "border": "#e5e7eb",
-    "border_strong": "#d1d5db",
-    "text": "#111418",
-    "text_secondary": "#525a66",
-    # Tertiary text carries 11px labels, so it must clear WCAG AA (4.5:1)
-    # against bg, surface, and the sidebar alike.
-    "text_tertiary": "#646d7a",
-    "code_bg": "#f4f5f7",
-    "green": "#157347",
-    "yellow": "#8a5a00",
-    "red": "#c82333",
-    "shadow": "#00000014",
+    "surface_raised": "#f2f4f7",
+    "surface_hover": "#e8ebf1",
+    "border": "#e3e6ee",
+    "border_strong": "#cdd3df",
+    "text": "#0f1218",
+    "text_secondary": "#475061",
+    # Tertiary text carries 10.5-11px labels; clears WCAG AA (5.0:1+)
+    # against bg, surface, surface_raised, and sidebar alike.
+    "text_tertiary": "#60697b",
+    "code_bg": "#f5f7fa",
+    "green": "#15784c",
+    "yellow": "#9a5b00",
+    "red": "#cc2431",
+    "shadow": "#0f121814",
 }
 
+# Pure jet-ink obsidian dark planes: pitch outer chassis, deep ink workspace
+# canvas, crisp slate cards, sunken terminal code wells, laser-sharp borders.
 _DARK_BASE = {
-    "bg": "#0e1015",
-    "sidebar": "#13161d",
-    "surface": "#171b23",
-    "surface_raised": "#1e232d",
-    "surface_hover": "#252b37",
-    "border": "#242a36",
-    "border_strong": "#374051",
-    "text": "#eef1f6",
-    "text_secondary": "#9da6b6",
-    "text_tertiary": "#848e9f",
-    "code_bg": "#0a0c10",
-    "green": "#3fb950",
-    "yellow": "#d8a12a",
-    # Doubles as the Stop button fill, so it must read both as text on
-    # surface_hover and under accent_text.
-    "red": "#ff6b63",
-    "shadow": "#00000055",
+    "bg": "#0f1115",
+    "sidebar": "#0a0c0f",
+    "surface": "#15181f",
+    "surface_raised": "#1c2029",
+    "surface_hover": "#252a36",
+    "border": "#222630",
+    "border_strong": "#333947",
+    "text": "#f2f4f8",
+    "text_secondary": "#9ca4b4",
+    "text_tertiary": "#818a9c",
+    "code_bg": "#0b0d11",
+    "green": "#3cd084",
+    "yellow": "#ebb643",
+    # Doubles as the Stop button fill, so it reads cleanly both as text on
+    # surface_hover and behind accent_text.
+    "red": "#ff6b6b",
+    "shadow": "#00000070",
 }
+
+
+def mono_style(
+    palette: Palette,
+    *,
+    size: float = 11.5,
+    color: str | None = None,
+    weight: ft.FontWeight | None = None,
+    height: float | None = None,
+    letter_spacing: float | None = None,
+    bgcolor: str | None = None,
+) -> ft.TextStyle:
+    """Shared monospace TextStyle with CJK-safe fallback."""
+    return ft.TextStyle(
+        font_family=MONO_FONT,
+        font_family_fallback=MONO_FALLBACK,
+        size=size,
+        color=color or palette.text_secondary,
+        weight=weight,
+        height=height,
+        letter_spacing=letter_spacing,
+        bgcolor=bgcolor,
+    )
 
 
 def popover_shadow(palette: Palette) -> ft.BoxShadow:
     """Minimal Z-layer separation reserved strictly for floating overlays."""
     return ft.BoxShadow(
-        blur_radius=14,
-        spread_radius=-2,
+        blur_radius=16,
+        spread_radius=-4,
         color=palette.shadow,
-        offset=ft.Offset(0, 4),
+        offset=ft.Offset(0, 5),
     )
 
 
 def segmented_button_style(palette: Palette) -> ft.ButtonStyle:
-    """Flat, crisp segmented button style aligned with hairline cards."""
+    """Sharp flat segmented button style aligned with technical hairlines."""
     return ft.ButtonStyle(
-        shape=ft.RoundedRectangleBorder(radius=8),
+        shape=ft.RoundedRectangleBorder(radius=7),
         side=ft.BorderSide(1, palette.border),
         elevation=0,
         padding=ft.Padding.symmetric(horizontal=14, vertical=9),
@@ -231,7 +278,7 @@ def segmented_button_style(palette: Palette) -> ft.ButtonStyle:
         },
         text_style={
             ft.ControlState.SELECTED: ft.TextStyle(
-                size=12.5, weight=ft.FontWeight.W_600
+                size=12.5, weight=ft.FontWeight.W_600, letter_spacing=-0.1
             ),
             ft.ControlState.DEFAULT: ft.TextStyle(
                 size=12.5, weight=ft.FontWeight.W_500
@@ -243,23 +290,23 @@ def segmented_button_style(palette: Palette) -> ft.ButtonStyle:
 
 def build_flet_theme(palette: Palette) -> ft.Theme:
     """Build a flat Material 3 theme aligned with ``palette``."""
-    tooltip_bg = "#1e232d" if palette.is_dark else "#181c23"
-    tooltip_border = "#323a48" if palette.is_dark else "#2b323e"
+    tooltip_bg = "#1c2029" if palette.is_dark else "#12151c"
+    tooltip_border = "#333947" if palette.is_dark else "#272c38"
     return ft.Theme(
         color_scheme_seed=palette.accent,
         use_material3=True,
-        scaffold_bgcolor=palette.bg,
+        scaffold_bgcolor=palette.sidebar,
         canvas_color=palette.bg,
         divider_color=palette.border,
         hover_color=palette.surface_hover,
-        splash_color=ft.Colors.with_opacity(0.06, palette.accent),
+        splash_color=ft.Colors.with_opacity(0.05, palette.accent),
         highlight_color=ft.Colors.with_opacity(0.04, palette.accent),
         popup_menu_theme=ft.PopupMenuTheme(
             color=palette.surface_raised if palette.is_dark else palette.surface,
             shadow_color=palette.shadow,
-            elevation=2,
+            elevation=3,
             shape=ft.RoundedRectangleBorder(
-                radius=10, side=ft.BorderSide(1, palette.border_strong)
+                radius=9, side=ft.BorderSide(1, palette.border_strong)
             ),
             menu_padding=ft.Padding.symmetric(vertical=4),
         ),
@@ -268,12 +315,12 @@ def build_flet_theme(palette: Palette) -> ft.Theme:
             shadow_color=palette.shadow,
             elevation=4,
             shape=ft.RoundedRectangleBorder(
-                radius=12, side=ft.BorderSide(1, palette.border_strong)
+                radius=11, side=ft.BorderSide(1, palette.border_strong)
             ),
             barrier_color=ft.Colors.with_opacity(
-                0.45 if palette.is_dark else 0.24, "#000000"
+                0.55 if palette.is_dark else 0.28, "#000000"
             ),
-            actions_padding=ft.Padding.only(left=20, right=20, bottom=16, top=6),
+            actions_padding=ft.Padding.only(left=22, right=22, bottom=18, top=8),
         ),
         scrollbar_theme=ft.ScrollbarTheme(
             thickness=5,
@@ -281,10 +328,10 @@ def build_flet_theme(palette: Palette) -> ft.Theme:
             cross_axis_margin=2,
             thumb_color={
                 ft.ControlState.HOVERED: ft.Colors.with_opacity(
-                    0.45, palette.text_tertiary
+                    0.48, palette.text_tertiary
                 ),
                 ft.ControlState.DEFAULT: ft.Colors.with_opacity(
-                    0.22, palette.text_tertiary
+                    0.20, palette.text_tertiary
                 ),
             },
             track_color=ft.Colors.TRANSPARENT,
@@ -292,7 +339,7 @@ def build_flet_theme(palette: Palette) -> ft.Theme:
         ),
         tooltip_theme=ft.TooltipTheme(
             text_style=ft.TextStyle(
-                size=11.5, color="#eef1f6", weight=ft.FontWeight.W_400
+                size=11.5, color="#f2f4f8", weight=ft.FontWeight.W_400
             ),
             padding=ft.Padding.symmetric(horizontal=9, vertical=5),
             decoration=ft.BoxDecoration(
@@ -300,7 +347,7 @@ def build_flet_theme(palette: Palette) -> ft.Theme:
                 border=ft.Border.all(1, tooltip_border),
                 border_radius=ft.BorderRadius.all(6),
             ),
-            wait_duration=350,
+            wait_duration=320,
         ),
         segmented_button_theme=ft.SegmentedButtonTheme(
             style=segmented_button_style(palette),
@@ -339,7 +386,7 @@ def build_palette(brightness: str, accent_key: str = DEFAULT_ACCENT) -> Palette:
     accent = ACCENTS.get(accent_key, ACCENTS[DEFAULT_ACCENT])
     accent_color = accent.light if brightness == "light" else accent.dark
     accent_soft = accent.light_soft if brightness == "light" else accent.dark_soft
-    accent_text = "#ffffff" if brightness == "light" else "#0b0d10"
+    accent_text = "#ffffff" if brightness == "light" else "#0a0c0f"
     return Palette(
         brightness=brightness,
         accent=accent_color,

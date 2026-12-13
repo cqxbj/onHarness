@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping
 
 import flet as ft
 
-from .theme import Palette
+from .theme import MONO_FONT, Palette, mono_style
 from .widgets import (
     action_button,
     compact_input,
@@ -46,7 +46,7 @@ def _parse_pairs(text: str, sep: str, label: str) -> tuple[tuple[str, str], ...]
 
 def _status_dot_and_label(
     status: Mapping[str, object], palette: Palette
-) -> ft.Row:
+) -> ft.Container:
     state = str(status.get("state", ""))
     if state == "connected":
         tools = status.get("tools", ())
@@ -62,14 +62,23 @@ def _status_dot_and_label(
     else:
         color = palette.text_tertiary
         label = "Disabled"
-    return ft.Row(
-        [
-            ft.Container(width=7, height=7, bgcolor=color, border_radius=999),
-            ft.Text(label, size=11, weight=ft.FontWeight.W_500, color=color),
-        ],
-        spacing=5,
-        tight=True,
-        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    return ft.Container(
+        content=ft.Row(
+            [
+                ft.Container(
+                    width=6, height=6, bgcolor=color, border_radius=999
+                ),
+                ft.Text(
+                    label, size=10.5, weight=ft.FontWeight.W_600, color=color
+                ),
+            ],
+            spacing=5,
+            tight=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        bgcolor=ft.Colors.with_opacity(0.11, color),
+        border_radius=999,
+        padding=ft.Padding.symmetric(horizontal=8, vertical=2.5),
     )
 
 
@@ -234,7 +243,7 @@ def McpPanel(
         action_button(
             palette,
             "Add server",
-            icon=ft.Icons.ADD,
+            icon=ft.Icons.ADD_ROUNDED,
             primary=True,
             disabled=working or any_busy,
             on_click=open_new,
@@ -242,7 +251,7 @@ def McpPanel(
         action_button(
             palette,
             "Reload",
-            icon=ft.Icons.REFRESH,
+            icon=ft.Icons.REFRESH_ROUNDED,
             disabled=working or any_busy or on_reload is None,
             on_click=handle_reload,
         ),
@@ -252,7 +261,7 @@ def McpPanel(
             action_button(
                 palette,
                 "Folder",
-                icon=ft.Icons.FOLDER_OPEN,
+                icon=ft.Icons.FOLDER_OPEN_ROUNDED,
                 on_click=lambda _e: on_open_config_folder(),
             )
         )
@@ -265,17 +274,18 @@ def McpPanel(
                     [
                         ft.Text(
                             "MCP Servers",
-                            size=14,
+                            size=15,
                             weight=ft.FontWeight.W_600,
                             color=palette.text,
+                            style=ft.TextStyle(letter_spacing=-0.25),
                         ),
                         ft.Text(
                             "External tools available in build mode (disabled in plan mode).",
-                            size=11.5,
+                            size=12,
                             color=palette.text_secondary,
                         ),
                     ],
-                    spacing=2,
+                    spacing=3,
                     tight=True,
                     expand=True,
                 ),
@@ -287,32 +297,39 @@ def McpPanel(
         ft.Container(
             content=ft.Row(
                 [
-                    ft.Icon(ft.Icons.DESCRIPTION_OUTLINED, size=13, color=palette.text_tertiary),
+                    ft.Icon(
+                        ft.Icons.DESCRIPTION_OUTLINED,
+                        size=13.5,
+                        color=palette.text_tertiary,
+                    ),
                     ft.Text(
                         config_path or "~/.on-harness/mcp.json",
                         size=11,
                         color=palette.text_tertiary,
-                        font_family="monospace",
+                        font_family=MONO_FONT,
+                        style=mono_style(
+                            palette, size=11, color=palette.text_tertiary
+                        ),
                         selectable=True,
                         max_lines=1,
                         overflow=ft.TextOverflow.ELLIPSIS,
                         expand=True,
                     ),
                 ],
-                spacing=6,
+                spacing=7,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            bgcolor=palette.bg,
-            border=ft.Border.all(1, palette.border),
-            border_radius=8,
-            padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+            bgcolor=palette.code_bg if palette.is_dark else palette.surface,
+            border_radius=7,
+            padding=ft.Padding.symmetric(horizontal=11, vertical=7),
         ),
     ]
     if any_busy:
         header_rows.append(
             ft.Text(
                 "Stop active conversations before changing or reloading MCP servers.",
-                size=11,
+                size=11.5,
+                weight=ft.FontWeight.W_500,
                 color=palette.yellow,
             )
         )
@@ -320,7 +337,8 @@ def McpPanel(
         header_rows.append(
             ft.Text(
                 status_text,
-                size=11,
+                size=11.5,
+                weight=ft.FontWeight.W_500,
                 color=palette.red if status_error else palette.green,
             )
         )
@@ -329,14 +347,15 @@ def McpPanel(
         ft.Container(
             content=ft.Column(
                 header_rows,
-                spacing=10,
+                spacing=11,
                 tight=True,
                 horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
-            bgcolor=palette.surface,
-            border=ft.Border.all(1, palette.border),
-            border_radius=12,
-            padding=ft.Padding.all(16),
+            bgcolor=(
+                palette.surface if palette.is_dark else palette.surface_raised
+            ),
+            border_radius=10,
+            padding=ft.Padding.all(18),
         )
     ]
 
@@ -358,7 +377,9 @@ def McpPanel(
         name_field = compact_input(
             palette, "name", str(seed["name"]) if seed else "", hint="filesystem"
         )
-        timeout_field = compact_input(palette, "timeout", timeout_default, hint="60", mono=True)
+        timeout_field = compact_input(
+            palette, "timeout", timeout_default, hint="60", mono=True
+        )
         command_field = compact_input(
             palette,
             "command",
@@ -422,10 +443,13 @@ def McpPanel(
             ft.Row(
                 [
                     ft.Text(
-                        f"Edit · {editing_target}" if editing_target else "New MCP Server",
-                        size=13,
+                        f"Edit · {editing_target}"
+                        if editing_target
+                        else "New MCP Server",
+                        size=13.5,
                         weight=ft.FontWeight.W_600,
                         color=palette.text,
+                        style=ft.TextStyle(letter_spacing=-0.15),
                     ),
                     pill_tabs(
                         palette,
@@ -444,9 +468,11 @@ def McpPanel(
             ft.Row(
                 [
                     labeled_field(palette, "Name", name_field, expand=3),
-                    labeled_field(palette, "Timeout", timeout_field, hint="sec", expand=1),
+                    labeled_field(
+                        palette, "Timeout", timeout_field, hint="sec", expand=1
+                    ),
                 ],
-                spacing=10,
+                spacing=12,
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
         ]
@@ -456,7 +482,9 @@ def McpPanel(
                 [
                     ft.Row(
                         [
-                            labeled_field(palette, "Command", command_field, expand=2),
+                            labeled_field(
+                                palette, "Command", command_field, expand=2
+                            ),
                             labeled_field(
                                 palette,
                                 "Working dir",
@@ -465,19 +493,27 @@ def McpPanel(
                                 expand=2,
                             ),
                         ],
-                        spacing=10,
+                        spacing=12,
                         vertical_alignment=ft.CrossAxisAlignment.START,
                     ),
                     ft.Row(
                         [
                             labeled_field(
-                                palette, "Arguments", args_field, hint="one per line", expand=1
+                                palette,
+                                "Arguments",
+                                args_field,
+                                hint="one per line",
+                                expand=1,
                             ),
                             labeled_field(
-                                palette, "Environment", env_field, hint="KEY=VALUE", expand=1
+                                palette,
+                                "Environment",
+                                env_field,
+                                hint="KEY=VALUE",
+                                expand=1,
                             ),
                         ],
-                        spacing=10,
+                        spacing=12,
                         vertical_alignment=ft.CrossAxisAlignment.START,
                     ),
                 ]
@@ -485,7 +521,9 @@ def McpPanel(
         else:
             form_rows.extend(
                 [
-                    labeled_field(palette, "Server URL", url_field, expand=False),
+                    labeled_field(
+                        palette, "Server URL", url_field, expand=False
+                    ),
                     labeled_field(
                         palette,
                         "Headers",
@@ -503,7 +541,12 @@ def McpPanel(
                     [
                         ft.Row(
                             [
-                                compact_toggle(palette, "Enabled", enabled_val, set_enabled_val),
+                                compact_toggle(
+                                    palette,
+                                    "Enabled",
+                                    enabled_val,
+                                    set_enabled_val,
+                                ),
                                 compact_toggle(
                                     palette,
                                     "Auto-approve",
@@ -530,7 +573,7 @@ def McpPanel(
                                     on_click=handle_save,
                                 ),
                             ],
-                            spacing=6,
+                            spacing=7,
                             tight=True,
                         ),
                     ],
@@ -545,14 +588,20 @@ def McpPanel(
                 key=f"mcp-form-{form_nonce}",
                 content=ft.Column(
                     form_rows,
-                    spacing=12,
+                    spacing=13,
                     tight=True,
                     horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                 ),
-                bgcolor=palette.surface,
-                border=ft.Border.all(1, palette.border_strong),
-                border_radius=12,
-                padding=ft.Padding.all(16),
+                bgcolor=(
+                    palette.surface
+                    if palette.is_dark
+                    else palette.surface_raised
+                ),
+                border=ft.Border.only(
+                    top=ft.BorderSide(2.5, palette.accent)
+                ),
+                border_radius=10,
+                padding=ft.Padding.all(18),
             )
         )
 
@@ -565,22 +614,27 @@ def McpPanel(
                     size=12,
                     color=palette.text_tertiary,
                 ),
-                bgcolor=palette.surface,
-                border=ft.Border.all(1, palette.border),
-                border_radius=12,
-                padding=ft.Padding.symmetric(horizontal=16, vertical=14),
+                bgcolor=(
+                    palette.surface
+                    if palette.is_dark
+                    else palette.surface_raised
+                ),
+                border_radius=10,
+                padding=ft.Padding.symmetric(horizontal=18, vertical=16),
             )
         )
     else:
         for st in servers:
             srv_name = str(st["name"])
             st_transport = str(st.get("transport", ""))
+            st_state = str(st.get("state", ""))
             meta: list[ft.Control] = [
                 ft.Text(
                     srv_name,
-                    size=13,
+                    size=13.5,
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
+                    style=ft.TextStyle(letter_spacing=-0.15),
                 ),
                 tag(
                     _TRANSPORT_LABELS.get(st_transport, st_transport),
@@ -665,19 +719,45 @@ def McpPanel(
             )
             if target_text:
                 card_lines.append(
-                    ft.Text(
-                        target_text,
-                        size=11,
-                        color=palette.text_tertiary,
-                        font_family="monospace",
-                        max_lines=1,
-                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ft.Container(
+                        content=ft.Text(
+                            target_text,
+                            size=11,
+                            color=palette.text_secondary,
+                            font_family=MONO_FONT,
+                            style=mono_style(
+                                palette, size=11, color=palette.text_secondary
+                            ),
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                        bgcolor=(
+                            palette.code_bg
+                            if palette.is_dark
+                            else palette.surface
+                        ),
+                        border_radius=6,
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
                     )
                 )
             st_error = str(st.get("error", ""))
-            if st.get("state") == "error" and st_error:
+            if st_state == "error" and st_error:
                 card_lines.append(
-                    ft.Text(st_error, size=11, color=palette.red, selectable=True)
+                    ft.Container(
+                        content=ft.Text(
+                            st_error,
+                            size=11,
+                            color=palette.red,
+                            font_family=MONO_FONT,
+                            style=mono_style(
+                                palette, size=11, color=palette.red
+                            ),
+                            selectable=True,
+                        ),
+                        bgcolor=ft.Colors.with_opacity(0.09, palette.red),
+                        border_radius=6,
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+                    )
                 )
             st_tools = st.get("tools", ())
             if isinstance(st_tools, (tuple, list)) and st_tools:
@@ -687,23 +767,42 @@ def McpPanel(
                         f"Tools: {tool_names}",
                         size=11,
                         color=palette.text_secondary,
+                        font_family=MONO_FONT,
+                        style=mono_style(
+                            palette, size=11, color=palette.text_secondary
+                        ),
                         max_lines=3,
                         overflow=ft.TextOverflow.ELLIPSIS,
                     )
                 )
 
+            left_accent = (
+                palette.red
+                if st_state == "error"
+                else palette.green
+                if st_state == "connected"
+                else None
+            )
             body.append(
                 ft.Container(
                     content=ft.Column(
                         card_lines,
-                        spacing=5,
+                        spacing=8,
                         tight=True,
                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                     ),
-                    bgcolor=palette.surface,
-                    border=ft.Border.all(1, palette.border),
-                    border_radius=12,
-                    padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+                    bgcolor=(
+                        palette.surface
+                        if palette.is_dark
+                        else palette.surface_raised
+                    ),
+                    border=(
+                        ft.Border.only(left=ft.BorderSide(3, left_accent))
+                        if left_accent is not None
+                        else None
+                    ),
+                    border_radius=10,
+                    padding=ft.Padding.symmetric(horizontal=16, vertical=13),
                 )
             )
 

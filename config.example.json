@@ -1,7 +1,6 @@
 {
   "context_window": 1000000,
   "compact_at_percent": 80,
-  "shell_backend_mode": "require",
   "default_connection": "DeepSeek",
   "connections": [
     {

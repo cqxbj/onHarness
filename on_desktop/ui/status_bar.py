@@ -36,7 +36,7 @@ def _activity_text(activity: ActivitySnapshot) -> str:
 
 
 def _ratio(usage: Mapping[str, object]) -> float:
-    return max(0.0, min(1.0, float(usage.get("ratio", 0.0))))
+    return max(0.0, min(1.0, float(usage.get("context_ratio", 0.0))))
 
 
 def _percent_color(ratio: float, palette: Palette) -> str:
@@ -53,14 +53,13 @@ def _percent(ratio: float) -> str:
 
 def _token_range(usage: Mapping[str, object]) -> str:
     used = int(usage.get("context_tokens", 0))
-    window = int(usage.get("window", 0))
+    window = int(usage.get("context_window", 0))
     return f"{compact_tokens(used)} / {compact_tokens(window)}"
 
 
 def _details(
     usage: Mapping[str, object] | None,
     activity: ActivitySnapshot,
-    shell_backend: str,
 ) -> str:
     # The activity line is no longer visible, so the tooltip always carries it.
     parts: list[str] = [_activity_text(activity)]
@@ -91,8 +90,6 @@ def _details(
             )
         if counts:
             parts.append(" · ".join(counts))
-    if shell_backend:
-        parts.append(f"Shell: {shell_backend}")
     return "\n".join(parts)
 
 
@@ -101,10 +98,9 @@ def status_pill(
     *,
     usage: Mapping[str, object] | None,
     activity: ActivitySnapshot,
-    shell_backend: str,
 ) -> ft.Container:
     """Compose the composer-row recessed telemetry capsule."""
-    details = _details(usage, activity, shell_backend) or None
+    details = _details(usage, activity) or None
     controls: list[ft.Control] = []
     bg_color = palette.surface_raised
     if usage is not None:
@@ -115,25 +111,25 @@ def status_pill(
             bg_color = ft.Colors.with_opacity(0.10, palette.yellow)
         # The model name lives on the connection chip; this slot carries
         # the raw context budget so the percentage has a clear scale.
-        if int(usage.get("window", 0)) > 0:
+        if int(usage.get("context_window", 0)) > 0:
             controls.extend(
                 [
                     ft.Text(
                         _token_range(usage),
-                        size=11,
+                        size=palette.fs(11),
                         font_family=MONO_FONT,
                         style=mono_style(
                             palette, size=11, color=palette.text_tertiary
                         ),
                     ),
-                    ft.Text("·", size=11, color=palette.text_tertiary),
+                    ft.Text("·", size=palette.fs(11), color=palette.text_tertiary),
                 ]
             )
         pct_color = _percent_color(ratio, palette)
         controls.append(
             ft.Text(
                 _percent(ratio),
-                size=11,
+                size=palette.fs(11),
                 weight=ft.FontWeight.W_600,
                 font_family=MONO_FONT,
                 style=mono_style(
@@ -149,7 +145,7 @@ def status_pill(
         controls.append(
             ft.Text(
                 "—",
-                size=11,
+                size=palette.fs(11),
                 font_family=MONO_FONT,
                 color=palette.text_tertiary,
             )

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
+import re
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from ..policy.rules import PLAN_ALLOWED_CAPABILITIES
 from ._base import MAX_OUTPUT_CHARS, Tool
 from ._shell.environment import shell_environment
-from ._shell.executor import ShellBackend, make_shell_backend
+from ._shell.executor import LocalShellExecutor, ShellExecutor
 from .edit import EDIT_TOOL, WRITE_TOOL
 from .glob import GLOB_TOOL
 from .grep import GREP_TOOL
@@ -26,6 +29,9 @@ if TYPE_CHECKING:
     from ..mcp import McpManager
 
 
+_SAFE_CALL_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     if len(text) <= limit:
         return text
@@ -33,6 +39,54 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     tail = text[-int(limit * 0.3) :]
     removed = len(text) - limit
     return f"{head}\n... (output too long, {removed} chars omitted) ...\n{tail}"
+
+
+def _spill_file_path(outputs_dir: Path, call_id: str | None) -> Path:
+    """Build a safe, collision-free path under ``outputs_dir`` for one call."""
+    token = _SAFE_CALL_ID_RE.sub("_", (call_id or "").strip()).strip("_")[:64]
+    if not token:
+        token = uuid4().hex[:12]
+    candidate = outputs_dir / f"tool_{token}.txt"
+    if candidate.exists():
+        candidate = outputs_dir / f"tool_{token}_{uuid4().hex[:6]}.txt"
+    return candidate
+
+
+def _spill_and_truncate(
+    text: str,
+    limit: int,
+    spill_path: Path | None,
+) -> str:
+    """Bound ``text`` to ``limit``; when oversized, spill full text to disk."""
+    if len(text) <= limit:
+        return text
+    if spill_path is not None:
+        try:
+            spill_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                spill_path.parent.chmod(0o700)
+            except OSError:
+                pass
+            fd = os.open(
+                spill_path,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                0o600,
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError:
+            return _truncate(text, limit)
+        head = text[: int(limit * 0.7)]
+        tail = text[-int(limit * 0.3) :]
+        removed = len(text) - limit
+        total_lines = len(text.splitlines())
+        marker = (
+            f"... (output too long: {removed} chars omitted; "
+            f"full output saved to {spill_path} ({total_lines} lines) — "
+            "use read tool with offset/limit to inspect) ..."
+        )
+        return f"{head}\n{marker}\n{tail}"
+    return _truncate(text, limit)
 
 
 def default_tools() -> list[Tool]:
@@ -66,6 +120,7 @@ _INJECTED_TOOL_KEYS = frozenset(
         "shell_executor",
         "scan_cancel",
         "mcp_manager",
+        "spill_path",
     }
 )
 
@@ -97,11 +152,11 @@ def _validate_tool_injections(tool: Tool) -> None:
 
 
 class ToolManager:
-    """Holds the tool set and the session's shell backend.
+    """Holds the tool set and shared per-session execution collaborators.
 
     Build schemas, execute by name, normalize errors, and inject the per-session
     runtime dependencies (workspace for skill discovery, subagent runner,
-    skills root, shell backend) into otherwise stateless tools.
+    skills root, shell executor) into otherwise stateless tools.
     """
 
     def __init__(
@@ -111,10 +166,9 @@ class ToolManager:
         *,
         subagent_runner: SubagentRunner | None = None,
         user_skills_dir: Path | None = None,
-        shell_backend_mode: str | None = None,
-        shell_backend: ShellBackend | None = None,
+        shell_executor: ShellExecutor | None = None,
         mcp_manager: McpManager | None = None,
-        sensitive_paths: tuple[Path, ...] | None = None,
+        outputs_dir: Path | None = None,
     ):
         self.workspace = workspace.resolve()
         # Bound to the owning session; it reads live config/effort when called.
@@ -122,21 +176,12 @@ class ToolManager:
         # Supplied by the owning session; the tool layer never reads config.
         self._user_skills_dir = user_skills_dir
         self._mcp_manager = mcp_manager
-        self._sensitive_paths = sensitive_paths
-        # The session passes the configured mode; backend selection and the
-        # platform sandbox stay inside this package, so nothing above the tool
-        # layer imports the shell machinery. An explicit backend overrides the
-        # mode for tests/embedders; neither leaves run_shell's local fallback.
-        if shell_backend is not None:
-            self._shell_backend: ShellBackend | None = shell_backend
-        elif shell_backend_mode is not None:
-            self._shell_backend = make_shell_backend(
-                self.workspace,
-                shell_backend_mode,
-                sensitive_paths=sensitive_paths,
-            )
-        else:
-            self._shell_backend = None
+        self._outputs_dir = (
+            outputs_dir.expanduser().resolve() if outputs_dir is not None else None
+        )
+        self._shell_executor: ShellExecutor = (
+            shell_executor if shell_executor is not None else LocalShellExecutor()
+        )
         selected = tools or default_tools()
         self._tools = {tool.name: tool for tool in selected}
         for tool in self._tools.values():
@@ -150,33 +195,6 @@ class ToolManager:
         return (
             self._mcp_manager is not None
             and self._mcp_manager.is_auto_approved(server)
-        )
-
-    @property
-    def shell_backend(self) -> ShellBackend | None:
-        """The selected shell backend, if a mode or backend was supplied."""
-        return self._shell_backend
-
-    @property
-    def shell_backend_status(self) -> str:
-        """Model-facing shell backend status.
-
-        The fallback matches run_shell's local executor when no backend was
-        injected (standalone ToolManager use).
-        """
-        if self._shell_backend is None:
-            return "local (unsandboxed)"
-        return self._shell_backend.status
-
-    def set_shell_backend_mode(self, mode: str) -> None:
-        """Rebuild the shell backend after the configured sandbox mode changes.
-
-        The session only forwards the new CoreConfig value; selection and
-        platform probing stay in ``_shell.executor`` so no code above the tool
-        layer needs to know about backends.
-        """
-        self._shell_backend = make_shell_backend(
-            self.workspace, mode, sensitive_paths=self._sensitive_paths
         )
 
     async def warm_shell_environment(self) -> None:
@@ -225,6 +243,8 @@ class ToolManager:
         self,
         name: str,
         args: dict[str, object],
+        *,
+        call_id: str | None = None,
     ) -> str:
         """Execute a tool; any exception becomes Error text so the model can recover.
 
@@ -240,16 +260,18 @@ class ToolManager:
             for key, value in args.items()
             if key not in _INJECTED_TOOL_KEYS
         }
+        spill_path = (
+            _spill_file_path(self._outputs_dir, call_id)
+            if self._outputs_dir is not None
+            else None
+        )
         dependencies: dict[str, object] = {
             "workspace": self.workspace,
             "user_skills_dir": self._user_skills_dir,
-            "shell_executor": (
-                self._shell_backend.executor
-                if self._shell_backend is not None
-                else None
-            ),
+            "shell_executor": self._shell_executor,
             "subagent_runner": self._subagent_runner,
             "mcp_manager": self._mcp_manager,
+            "spill_path": spill_path,
         }
         for key in tool.inject:
             if key == "scan_cancel":
@@ -282,5 +304,8 @@ class ToolManager:
             # Do not raise: that would abort the turn. Feed the error back as text.
             return f"Error: {type(exc).__name__}: {exc}"
         # Bound output so it cannot flood the following context. Tools may
-        # declare a larger cap; shell already truncated itself against it.
-        return _truncate(str(result), tool.max_output_chars)
+        # declare a larger cap; shell already truncated/spilled itself when its
+        # byte retention window overflowed.
+        return _spill_and_truncate(
+            str(result), tool.max_output_chars, spill_path
+        )

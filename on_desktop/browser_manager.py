@@ -1,4 +1,4 @@
-"""Managed Playwright Chromium controller for On Harness.
+"""Managed Playwright Chromium controller for onHarness.
 
 Owns the complete lifecycle of a dedicated, isolated Chromium runtime under the
 app's config directory (``.on-harness/`` in a checkout, ``~/.on-harness/`` in

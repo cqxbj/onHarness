@@ -114,12 +114,23 @@ def _encode_item(item: Item) -> dict[str, object]:
                 body.append({"kind": "tool_group", "calls": calls})
             else:
                 raise TranscriptCodecError(f"unknown body part: {type(part).__name__}")
-        return {
+        encoded: dict[str, object] = {
             "kind": "assistant",
             "id": item.id,
             "loop": bool(item.loop),
             "body": body,
         }
+        if item.duration_seconds is not None:
+            if (
+                isinstance(item.duration_seconds, bool)
+                or not isinstance(item.duration_seconds, int)
+                or item.duration_seconds < 0
+            ):
+                raise TranscriptCodecError(
+                    "duration_seconds must be a non-negative int"
+                )
+            encoded["duration_seconds"] = item.duration_seconds
+        return encoded
     raise TranscriptCodecError(f"unknown transcript item: {type(item).__name__}")
 
 
@@ -149,7 +160,28 @@ def _decode_item(value: object, where: str) -> tuple[Item, set[int]]:
             part, part_ids = _decode_body(raw, f"{where}.body[{i}]")
             ids.update(part_ids)
             body.append(part)
-        return AssistantItem(id=item_id, body=body, live=None, loop=loop), ids
+        raw_duration = value.get("duration_seconds")
+        duration_seconds: int | None = None
+        if raw_duration is not None:
+            if (
+                isinstance(raw_duration, bool)
+                or not isinstance(raw_duration, int)
+                or raw_duration < 0
+            ):
+                raise TranscriptCodecError(
+                    f"{where}.duration_seconds must be a non-negative int"
+                )
+            duration_seconds = raw_duration
+        return (
+            AssistantItem(
+                id=item_id,
+                body=body,
+                live=None,
+                loop=loop,
+                duration_seconds=duration_seconds,
+            ),
+            ids,
+        )
 
     raise TranscriptCodecError(f"{where}.kind is unknown: {kind!r}")
 

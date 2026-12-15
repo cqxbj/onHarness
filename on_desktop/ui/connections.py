@@ -19,6 +19,8 @@ from .widgets import (
     empty_status,
     labeled_field,
     pill_tabs,
+    provider_badge,
+    provider_logo,
     tag,
 )
 
@@ -38,8 +40,8 @@ def ConnectionsPanel(
     on_set_default: Callable[[str], tuple[str, bool]] | None = None,
 ):
     preset_list: tuple[Mapping[str, str], ...] = presets
-    preset_by_id = {str(item["id"]): item for item in preset_list}
-    first_provider = str(preset_list[0]["id"]) if preset_list else "custom"
+    preset_by_provider = {str(item["provider"]): item for item in preset_list}
+    first_provider = str(preset_list[0]["provider"]) if preset_list else "custom"
 
     # Editing target: None = list only, "" = new connection, name = edit.
     editing, set_editing = ft.use_state("" if not connections else None)
@@ -52,7 +54,7 @@ def ConnectionsPanel(
         if default_item
         else first_provider
     )
-    if default_provider not in preset_by_id:
+    if default_provider not in preset_by_provider:
         default_provider = first_provider
     provider, set_provider = ft.use_state(default_provider)
     as_default, set_as_default = ft.use_state(False)
@@ -64,7 +66,7 @@ def ConnectionsPanel(
     name_seed, set_name_seed = ft.use_state("")
     model_seed, set_model_seed = ft.use_state("")
     base_seed, set_base_seed = ft.use_state(
-        str(preset_by_id.get(default_provider, {}).get("base_url", ""))
+        str(preset_by_provider.get(default_provider, {}).get("base_url", ""))
     )
     key_seed, set_key_seed = ft.use_state("")
 
@@ -80,7 +82,7 @@ def ConnectionsPanel(
         return ft.Container(
             content=ft.Text(
                 "Provider presets are unavailable; check the app configuration.",
-                size=11.5,
+                size=palette.fs(11.5),
                 color=palette.red,
             ),
             bgcolor=(
@@ -91,15 +93,15 @@ def ConnectionsPanel(
         )
 
     def preset_base(provider_id: str) -> str:
-        return str(preset_by_id.get(provider_id, {}).get("base_url", ""))
+        return str(preset_by_provider.get(provider_id, {}).get("base_url", ""))
 
     def preset_hint(provider_id: str) -> str:
-        return str(preset_by_id.get(provider_id, {}).get("model_hint", "model-name"))
+        return str(preset_by_provider.get(provider_id, {}).get("model_hint", "model-name"))
 
     def preset_label(provider_id: str) -> str:
         return str(
-            preset_by_id.get(provider_id, {}).get(
-                "label", provider_id.title() or "Custom"
+            preset_by_provider.get(provider_id, {}).get(
+                "provider_label", provider_id.title() or "Custom"
             )
         )
 
@@ -118,14 +120,16 @@ def ConnectionsPanel(
     def open_edit(item: Mapping[str, object]) -> None:
         name = str(item["name"])
         pid = str(item.get("provider", "custom"))
-        if pid not in preset_by_id:
-            pid = "custom" if "custom" in preset_by_id else default_provider
+        if pid not in preset_by_provider:
+            pid = "custom" if "custom" in preset_by_provider else default_provider
         set_editing(name)
         set_provider(pid)
         set_as_default(bool(item.get("is_default", False)))
         set_name_seed(name)
         set_model_seed(str(item.get("model", "")))
-        set_base_seed(str(item.get("base_url", "")))
+        set_base_seed(
+            preset_base(pid) if pid != "custom" else str(item.get("base_url", ""))
+        )
         set_key_seed("")
         set_form_nonce(lambda n: n + 1)
         set_status(empty_status())
@@ -139,8 +143,7 @@ def ConnectionsPanel(
         if pid == provider:
             return
         set_provider(pid)
-        # Pre-fill the endpoint for the selected preset; the user can still
-        # overwrite it before saving.
+        # Built-in presets lock to their official endpoint; Custom stays editable.
         set_base_seed(preset_base(pid))
 
     def handle_save(_e: object = None) -> None:
@@ -148,7 +151,11 @@ def ConnectionsPanel(
             return
         name = (field_map["name"].value or "").strip()
         model = (field_map["model"].value or "").strip()
-        base_url = (field_map["base_url"].value or "").strip()
+        base_url = (
+            preset_base(provider)
+            if provider != "custom"
+            else (field_map["base_url"].value or "").strip()
+        )
         api_key = (field_map["api_key"].value or "").strip()
         # Seed first: any status update re-renders and would otherwise reset
         # the uncontrolled fields to their previous seeds.
@@ -157,16 +164,16 @@ def ConnectionsPanel(
         set_base_seed(base_url)
         set_key_seed(api_key)
 
-        previous_name = editing if editing else None
+        existing_name = editing if editing else None
         # Core owns validation; its error text returns through the status line.
-        spec: dict[str, object] = {
+        connection: dict[str, object] = {
             "name": name,
             "provider": provider,
             "base_url": base_url,
             "model": model,
             "api_key": api_key,
         }
-        message, is_error = on_save(spec, previous_name, as_default)
+        message, is_error = on_save(connection, existing_name, as_default)
         set_status((message, is_error))
         if not is_error:
             set_editing(None)
@@ -204,7 +211,7 @@ def ConnectionsPanel(
                     [
                         ft.Text(
                             "Connections",
-                            size=15,
+                            size=palette.fs(15),
                             weight=ft.FontWeight.W_600,
                             color=palette.text,
                             style=ft.TextStyle(letter_spacing=-0.25),
@@ -212,7 +219,7 @@ def ConnectionsPanel(
                         ft.Text(
                             "Saved OpenAI-compatible endpoints. Each "
                             "conversation can use a different one.",
-                            size=12,
+                            size=palette.fs(12),
                             color=palette.text_secondary,
                         ),
                     ],
@@ -230,7 +237,7 @@ def ConnectionsPanel(
         header_rows.append(
             ft.Text(
                 "Stop active conversations before changing connections.",
-                size=11.5,
+                size=palette.fs(11.5),
                 weight=ft.FontWeight.W_500,
                 color=palette.yellow,
             )
@@ -239,7 +246,7 @@ def ConnectionsPanel(
         header_rows.append(
             ft.Text(
                 status_text,
-                size=11.5,
+                size=palette.fs(11.5),
                 weight=ft.FontWeight.W_500,
                 color=palette.red if status_error else palette.green,
             )
@@ -280,12 +287,19 @@ def ConnectionsPanel(
             hint=preset_hint(provider),
             mono=True,
         )
+        base_locked = provider != "custom"
         base_field = compact_input(
             palette,
             "base_url",
-            base_seed,
-            hint="Optional · OpenAI default if blank",
+            preset_base(provider) if base_locked else base_seed,
+            hint=(
+                "OpenAI default (https://api.openai.com/v1)"
+                if provider == "openai"
+                else "https://api.example.com/v1"
+            ),
             mono=True,
+            read_only=base_locked,
+            key=f"base-url-{provider}",
         )
         key_field = compact_input(
             palette,
@@ -309,38 +323,46 @@ def ConnectionsPanel(
         form_rows: list[ft.Control] = [
             ft.Row(
                 [
-                    ft.Column(
+                    ft.Row(
                         [
-                            ft.Text(
-                                (
-                                    f"Edit · {editing}"
-                                    if editing
-                                    else "New connection"
-                                ),
-                                size=13.5,
-                                weight=ft.FontWeight.W_600,
-                                color=palette.text,
-                                style=ft.TextStyle(letter_spacing=-0.15),
-                            ),
-                            ft.Text(
-                                f"Provider: {preset_label(provider)}",
-                                size=11,
-                                color=palette.text_tertiary,
+                            provider_badge(provider, palette, size=32),
+                            ft.Column(
+                                [
+                                    ft.Text(
+                                        (
+                                            f"Edit · {editing}"
+                                            if editing
+                                            else "New connection"
+                                        ),
+                                        size=palette.fs(13.5),
+                                        weight=ft.FontWeight.W_600,
+                                        color=palette.text,
+                                        style=ft.TextStyle(letter_spacing=-0.15),
+                                    ),
+                                    ft.Text(
+                                        f"Provider: {preset_label(provider)}",
+                                        size=palette.fs(11),
+                                        color=palette.text_tertiary,
+                                    ),
+                                ],
+                                spacing=2,
+                                tight=True,
                             ),
                         ],
-                        spacing=2,
+                        spacing=10,
                         tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
                     pill_tabs(
                         palette,
                         provider,
                         [
                             (
-                                str(preset["id"]),
+                                str(preset["provider"]),
                                 str(
                                     preset.get(
-                                        "label",
-                                        str(preset["id"]).title(),
+                                        "provider_label",
+                                        str(preset["provider"]).title(),
                                     )
                                 ),
                             )
@@ -349,6 +371,9 @@ def ConnectionsPanel(
                         choose_provider,
                         disabled=any_busy,
                         data_prefix="provider:",
+                        icon_for=lambda key, _active: provider_logo(
+                            key, palette, size=13.5
+                        ),
                     ),
                 ],
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -364,7 +389,13 @@ def ConnectionsPanel(
                 spacing=12,
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
-            labeled_field(palette, "Base URL", base_field, expand=False),
+            labeled_field(
+                palette,
+                "Base URL",
+                base_field,
+                hint="Preset · read-only" if base_locked else "",
+                expand=False,
+            ),
             labeled_field(palette, "API key", key_field, expand=False),
             ft.Divider(height=1, thickness=1, color=palette.border),
             ft.Row(
@@ -427,7 +458,7 @@ def ConnectionsPanel(
             ft.Container(
                 content=ft.Text(
                     "No connections configured yet. Add one to start chatting.",
-                    size=12,
+                    size=palette.fs(12),
                     color=palette.text_tertiary,
                 ),
                 bgcolor=(
@@ -445,9 +476,10 @@ def ConnectionsPanel(
             item_provider = str(item.get("provider", "custom"))
             is_default = bool(item.get("is_default"))
             meta: list[ft.Control] = [
+                provider_badge(item_provider, palette, size=28),
                 ft.Text(
                     item_name,
-                    size=13.5,
+                    size=palette.fs(13.5),
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
                     style=ft.TextStyle(letter_spacing=-0.15),
@@ -459,6 +491,7 @@ def ConnectionsPanel(
                     ),
                     palette.accent,
                     palette.accent_soft,
+                    palette=palette,
                 ),
             ]
             if is_default:
@@ -467,6 +500,7 @@ def ConnectionsPanel(
                         "default",
                         palette.green,
                         ft.Colors.with_opacity(0.11, palette.green),
+                        palette=palette,
                     )
                 )
             if not item.get("has_api_key"):
@@ -475,6 +509,7 @@ def ConnectionsPanel(
                         "no key",
                         palette.yellow,
                         ft.Colors.with_opacity(0.12, palette.yellow),
+                        palette=palette,
                     )
                 )
 
@@ -530,7 +565,7 @@ def ConnectionsPanel(
                         [
                             ft.Text(
                                 str(item.get("model", "")) or "No model set",
-                                size=11.5,
+                                size=palette.fs(11.5),
                                 color=palette.text_secondary,
                                 font_family=MONO_FONT,
                                 style=mono_style(
@@ -545,7 +580,7 @@ def ConnectionsPanel(
                             ft.Text(
                                 str(item.get("base_url", ""))
                                 or "OpenAI default endpoint",
-                                size=11,
+                                size=palette.fs(11),
                                 color=palette.text_tertiary,
                                 font_family=MONO_FONT,
                                 style=mono_style(

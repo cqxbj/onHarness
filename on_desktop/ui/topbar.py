@@ -15,10 +15,16 @@ _MACOS_TRAFFIC_LIGHTS_INSET = 64
 
 
 @ft.component
-def _BackButton(palette: Palette, on_click: Callable[[], None]):
+def _BackButton(
+    palette: Palette,
+    on_click: Callable[[], None],
+    *,
+    tooltip: str = "Back to conversation",
+):
     """Compact 28x28 hoverable back button matching SidebarToggleButton."""
     hovered, hover = _use_hover()
     return ft.Container(
+        data="topbar-back",
         width=28,
         height=28,
         border_radius=7,
@@ -30,7 +36,7 @@ def _BackButton(palette: Palette, on_click: Callable[[], None]):
             size=16,
             color=palette.text if hovered else palette.text_secondary,
         ),
-        tooltip="Back to conversation",
+        tooltip=tooltip,
         ink=True,
         on_hover=hover,
         on_click=lambda _e: on_click(),
@@ -79,12 +85,15 @@ def TopBarView(
     subtitle: str,
     show_back: bool,
     on_back: Callable[[], None],
+    back_tooltip: str = "Back to conversation",
+    is_chat: bool | None = None,
     sidebar_open: bool = True,
     on_toggle_sidebar: Callable[[], None] | None = None,
     on_new_chat: Callable[[], None] | None = None,
     macos_inset: bool = False,
     full_width: bool = False,
 ):
+    chat_mode = (not show_back) if is_chat is None else is_chat
     # Only show the expand button in the top bar while the sidebar is collapsed;
     # when open, the collapse button lives inside the sidebar header itself.
     show_expand = (not sidebar_open) and (on_toggle_sidebar is not None)
@@ -102,23 +111,23 @@ def TopBarView(
     trailing_action: ft.Control = (
         _NewSessionIconButton(
             palette,
-            workspace_name="" if show_back else subtitle,
+            workspace_name=subtitle if chat_mode else "",
             on_click=on_new_chat,
         )
-        if (not sidebar_open) and (not show_back) and on_new_chat is not None
+        if (not sidebar_open) and chat_mode and on_new_chat is not None
         else ft.Container(width=28)
     )
 
     row_items: list[ft.Control] = []
     if show_back:
-        row_items.append(_BackButton(palette, on_back))
+        row_items.append(_BackButton(palette, on_back, tooltip=back_tooltip))
 
-    if show_back:
+    if not chat_mode:
         settings_title: ft.Control = ft.Row(
             [
                 ft.Text(
                     title,
-                    size=14,
+                    size=palette.fs(14),
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
                     style=ft.TextStyle(letter_spacing=-0.25),
@@ -129,12 +138,12 @@ def TopBarView(
                     [
                         ft.Text(
                             "·",
-                            size=12,
+                            size=palette.fs(12),
                             color=palette.text_tertiary,
                         ),
                         ft.Text(
                             subtitle,
-                            size=12,
+                            size=palette.fs(12),
                             color=palette.text_tertiary,
                             max_lines=1,
                             overflow=ft.TextOverflow.ELLIPSIS,
@@ -158,7 +167,7 @@ def TopBarView(
         chat_title_controls: list[ft.Control] = [
             ft.Text(
                 title,
-                size=13.5,
+                size=palette.fs(13.5),
                 weight=ft.FontWeight.W_600,
                 color=palette.text,
                 style=ft.TextStyle(letter_spacing=-0.2),
@@ -179,7 +188,7 @@ def TopBarView(
                             ),
                             ft.Text(
                                 subtitle,
-                                size=11,
+                                size=palette.fs(11),
                                 style=mono_style(
                                     palette,
                                     size=11,
@@ -199,13 +208,16 @@ def TopBarView(
                     padding=ft.Padding.symmetric(horizontal=8, vertical=3),
                 )
             )
+        chat_title: ft.Control = ft.Row(
+            chat_title_controls,
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            expand=True,
+        )
         row_items.append(
-            ft.Row(
-                chat_title_controls,
-                spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                expand=True,
-            )
+            ft.WindowDragArea(content=chat_title, expand=True)
+            if macos_inset and show_back
+            else chat_title
         )
 
     title_row = ft.Row(

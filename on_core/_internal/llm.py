@@ -23,7 +23,7 @@ from ..version import DISPLAY_VERSION
 from .config import PROVIDER_CHOICES, ConnectionConfig, infer_provider_id
 from .context import AssistantMessage, ChatMessage
 
-# The host may pass a versioned label such as "on-harness/preview-v0.1.0".
+# The host may pass a versioned label such as "on-harness/preview-0.1.0".
 DEFAULT_USER_AGENT = "on-harness"
 
 # Segmented HTTP timeouts so wedged streams fail cleanly instead of hanging
@@ -238,16 +238,15 @@ class _ProviderTransport:
     """Transport quirks for one OpenAI-compatible provider."""
 
     send_effort_none: bool = True
-    build_headers: Callable[[str], dict[str, str]] | None = None
+    build_headers: Callable[[], dict[str, str]] | None = None
     build_extra_body: Callable[[str], dict[str, object]] | None = None
 
 
 _DEFAULT_TRANSPORT = _ProviderTransport(send_effort_none=False)
 _PROVIDER_TRANSPORTS: dict[str, _ProviderTransport] = {
     "opencode": _ProviderTransport(
-        build_headers=lambda ua: {
+        build_headers=lambda: {
             "x-opencode-session": uuid.uuid4().hex,
-            "User-Agent": ua,
         },
     ),
     "deepseek": _ProviderTransport(
@@ -282,11 +281,9 @@ class LLMClient:
         self._supports_stream_options = True
         self._unsupported_effort_models: set[str] = set()
 
-        headers = (
-            self._transport.build_headers(user_agent)
-            if self._transport.build_headers is not None
-            else None
-        )
+        headers = {"User-Agent": user_agent}
+        if self._transport.build_headers is not None:
+            headers.update(self._transport.build_headers())
 
         # Stay constructible before first-run setup: no key means no client.
         # Disable SDK retries (max_retries=0) so chat() owns backoff, on_note

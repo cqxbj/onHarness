@@ -21,6 +21,7 @@ MIN_WINDOW_SIZE = 640
 # independent of the UI layer.
 DEFAULT_APPEARANCE = "system"
 DEFAULT_ACCENT = "violet"
+DEFAULT_FONT_SIZE = "medium"
 
 # Older desktop builds stored a palette name in "theme". Migrate those values
 # so an existing desktop.json does not reset to the default by surprise.
@@ -46,12 +47,14 @@ class DesktopConfig:
 
     appearance: str = DEFAULT_APPEARANCE
     accent: str = DEFAULT_ACCENT
+    font_size: str = DEFAULT_FONT_SIZE
     markdown: bool = True
-    show_thinking: bool = True
+    show_work: bool = True
     tool_result_preview_chars: int = TOOL_RESULT_PREVIEW_CHARS_DEFAULT
-    window_width: int = 1180
-    window_height: int = 840
+    window_width: int = 1200
+    window_height: int = 1000
     workspace: str | None = None
+    projects: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "DesktopConfig":
@@ -66,6 +69,10 @@ class DesktopConfig:
         if isinstance(accent, str) and accent.strip():
             values["accent"] = accent.strip()
 
+        font_size = data.get("font_size")
+        if isinstance(font_size, str) and font_size.strip():
+            values["font_size"] = font_size.strip()
+
         legacy_theme = data.get("theme")
         if isinstance(legacy_theme, str) and legacy_theme.strip():
             if "appearance" not in values:
@@ -73,7 +80,7 @@ class DesktopConfig:
             if "accent" not in values:
                 values["accent"] = _LEGACY_ACCENT.get(legacy_theme, DEFAULT_ACCENT)
 
-        for key in ("markdown", "show_thinking"):
+        for key in ("markdown", "show_work"):
             value = data.get(key)
             if isinstance(value, bool):
                 values[key] = value
@@ -94,6 +101,16 @@ class DesktopConfig:
         if isinstance(workspace, str) and workspace.strip():
             values["workspace"] = workspace.strip()
 
+        raw_projects = data.get("projects")
+        if isinstance(raw_projects, list):
+            seen: list[str] = []
+            for item in raw_projects:
+                if isinstance(item, str) and item.strip():
+                    cleaned = item.strip()
+                    if cleaned not in seen:
+                        seen.append(cleaned)
+            values["projects"] = tuple(seen)
+
         return cls(**values)
 
     def to_mapping(self) -> dict[str, Any]:
@@ -101,12 +118,14 @@ class DesktopConfig:
         return {
             "appearance": self.appearance,
             "accent": self.accent,
+            "font_size": self.font_size,
             "markdown": self.markdown,
-            "show_thinking": self.show_thinking,
+            "show_work": self.show_work,
             "tool_result_preview_chars": self.tool_result_preview_chars,
             "window_width": self.window_width,
             "window_height": self.window_height,
             "workspace": self.workspace,
+            "projects": list(self.projects),
         }
 
 

@@ -70,7 +70,6 @@ class Context:
     # Caller-supplied limits; config.py owns their defaults and allowed range.
     context_window: int
     compact_at_percent: int
-    context_stop_percent: int
     last_prompt_tokens: int = 0
     last_completion_tokens: int = 0
     last_usage_available: bool = False
@@ -87,14 +86,12 @@ def new_context(
     system_prompt: str,
     context_window: int,
     compact_at_percent: int,
-    context_stop_percent: int,
 ) -> Context:
     """Build a context with its initial system prompt and caller-supplied limits."""
     return Context(
         messages=[system_message(system_prompt)],
         context_window=context_window,
         compact_at_percent=compact_at_percent,
-        context_stop_percent=context_stop_percent,
     )
 
 
@@ -102,7 +99,6 @@ def restore_context(
     messages: Sequence[ChatMessage],
     context_window: int,
     compact_at_percent: int,
-    context_stop_percent: int,
     *,
     last_prompt_tokens: int = 0,
     last_completion_tokens: int = 0,
@@ -115,7 +111,6 @@ def restore_context(
         messages=list(messages),
         context_window=context_window,
         compact_at_percent=compact_at_percent,
-        context_stop_percent=context_stop_percent,
         last_prompt_tokens=last_prompt_tokens,
         last_completion_tokens=last_completion_tokens,
         last_usage_available=last_usage_available,
@@ -205,7 +200,8 @@ def _is_agent_status_message(message: ChatMessage) -> bool:
     return (
         message.get("role") == "user"
         and isinstance(content, str)
-        and content.startswith(AGENT_STATUS_HEADER)
+        and content.startswith(f"{AGENT_STATUS_HEADER}\n")
+        and content.endswith(f"\n{AGENT_STATUS_FOOTER}")
     )
 
 
@@ -430,10 +426,31 @@ class SummaryClient(Protocol):
 
 # Prefix marking the synthetic summary message, so it is never re-summarized.
 SUMMARY_HEADER = "[Summary of earlier conversation — compacted to save context]"
+# Per-tool-message char cap in compaction transcripts so high-water summaries
+# stay well below the provider window.
+SUMMARY_TOOL_MAX_CHARS = 4_000
+
+_OVERFLOW_ERROR_MARKERS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "context window",
+    "prompt is too long",
+    "input is too long",
+    "too many tokens",
+    "exceeds the context",
+    "token limit",
+)
 
 
-class ContextLimitReached(RuntimeError):
-    """The context budget reached its hard stop; no further request can be sent."""
+def is_context_overflow_error(exc: Exception) -> bool:
+    """Whether an exception looks like a provider context-length rejection."""
+    status = getattr(exc, "status_code", None)
+    if status is not None and status not in (400, 413):
+        return False
+    code = getattr(exc, "code", None)
+    body = getattr(exc, "body", None)
+    text = f"{code or ''} {exc} {body or ''}".lower()
+    return any(marker in text for marker in _OVERFLOW_ERROR_MARKERS)
 
 
 @dataclass
@@ -537,21 +554,36 @@ async def summarize_context(
     system = messages[0]
     kept = list(messages[start:])
 
-    try:
-        # Utility request: no tools and no thinking. The prompt controls length;
-        # a fixed max_tokens could silently truncate the summary.
-        assistant_message, _, _ = await client.chat(
-            model,
-            "none",
-            [
-                {"role": "system", "content": compaction_prompt},
-                {"role": "user", "content": _summary_transcript(old)},
-            ],
-            tools=None,
-        )
-        summary = (assistant_message.get("content") or "").strip()
-    except Exception as exc:
-        return CompactionResult(error=f"{type(exc).__name__}: {exc}")
+    candidates = old
+    tool_limit = SUMMARY_TOOL_MAX_CHARS
+    summary = ""
+    for attempt in range(3):
+        try:
+            # Utility request: no tools and no thinking. The prompt controls
+            # length; a fixed max_tokens could silently truncate the summary.
+            assistant_message, _, _ = await client.chat(
+                model,
+                "none",
+                [
+                    {"role": "system", "content": compaction_prompt},
+                    {
+                        "role": "user",
+                        "content": _summary_transcript(
+                            candidates, tool_char_limit=tool_limit
+                        ),
+                    },
+                ],
+                tools=None,
+            )
+            summary = (assistant_message.get("content") or "").strip()
+            break
+        except Exception as exc:
+            if attempt < 2 and is_context_overflow_error(exc):
+                tool_limit = max(400, tool_limit // 4)
+                if len(candidates) > 1:
+                    candidates = candidates[len(candidates) // 2 :]
+                continue
+            return CompactionResult(error=f"{type(exc).__name__}: {exc}")
 
     if not summary:
         return CompactionResult(error="the model returned an empty summary")
@@ -562,24 +594,33 @@ async def summarize_context(
     return CompactionResult(summarized_messages=len(old), summary=summary)
 
 
-def ensure_context_limit(context: Context) -> None:
-    """Refuse the next request once effective usage reaches the hard stop."""
-    used = _effective_context_tokens(context)
-    if not _over(context, used, context.context_stop_percent):
-        return
-    percent = used * 100 // context.context_window
-    basis = "" if context.last_usage_available else " (estimated from message length)"
-    raise ContextLimitReached(
-        f"Context usage reached its {context.context_stop_percent}% hard stop "
-        f"({used}/{context.context_window} tokens{basis}, {percent}%); refusing to "
-        "send another request. Use Compact in the sidebar, raise context_window "
-        "in Settings, or start a new conversation to clear the session."
-    )
+def _trim_tool_content(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.7)
+    tail = max(0, limit - head)
+    omitted = len(text) - head - tail
+    suffix = text[-tail:] if tail else ""
+    return f"{text[:head]}\n... ({omitted} chars omitted) ...\n{suffix}"
 
 
-def _summary_transcript(messages: list[ChatMessage]) -> str:
-    """Serialize the messages being summarized as JSON."""
-    return json.dumps(messages, ensure_ascii=False, indent=2)
+def _summary_transcript(
+    messages: list[ChatMessage],
+    *,
+    tool_char_limit: int = SUMMARY_TOOL_MAX_CHARS,
+) -> str:
+    """Serialize messages for compaction as compact JSON without bulky noise."""
+    slim: list[dict[str, object]] = []
+    for msg in messages:
+        if _is_agent_status_message(msg):
+            continue
+        item: dict[str, object] = {
+            k: v for k, v in msg.items() if k != "reasoning_content"
+        }
+        if item.get("role") == "tool" and isinstance(item.get("content"), str):
+            item["content"] = _trim_tool_content(item["content"], tool_char_limit)
+        slim.append(item)
+    return json.dumps(slim, ensure_ascii=False, separators=(",", ":"))
 
 
 def _summary_message(summary: str) -> UserMessage:

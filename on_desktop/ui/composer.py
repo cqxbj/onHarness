@@ -23,17 +23,23 @@ from .theme import (
     Palette,
     mono_style,
 )
-from .widgets import kbd_badge
+from .widgets import kbd_badge, provider_badge, provider_logo
 
 _SEND_HINT = "Enter to send · Shift+Enter for a new line"
 _BUSY_HINT = "Working… · Stop cancels the task"
 _UNCONFIGURED_HINT = "Connect a model to start"
 
-# Agent menu icons; unknown names fall back to SMART_TOY. Policy descriptions
-# are core-owned and model-facing only (<agent status>), not shown in the menu.
+# Agent menu icons and concise UI subtitles; core policy descriptions stay
+# model-facing only (<agent status>). Unknown names fall back cleanly.
 _AGENT_ICONS: dict[str, ft.IconData] = {
+    "auto": ft.Icons.AUTO_AWESOME_ROUNDED,
     "build": ft.Icons.BUILD_ROUNDED,
     "plan": ft.Icons.LOCK_OUTLINE_ROUNDED,
+}
+_AGENT_DESCRIPTIONS: dict[str, str] = {
+    "auto": "Auto-run, ask only if risky",
+    "build": "Edit files, ask on commands",
+    "plan": "Read-only, no edits",
 }
 
 
@@ -48,14 +54,24 @@ def ComposerInput(
     register: Callable[[ft.TextField], None],
     hint_text: str = "Ask about this workspace…",
 ):
-    # Uncontrolled on purpose: the value prop never changes between remounts,
-    # so re-renders never patch the client text and IME composition survives.
-    # Note: Flet's shift_enter fires on_submit even while an IME is composing,
-    # so the Enter that confirms a Chinese candidate can send the raw pinyin.
-    # Flet exposes no composing state to gate this; commit with Space first,
-    # then press Enter to send.
+    # Uncontrolled on purpose: keep live text untouched across re-renders so
+    # switching mode/connection/web/effort or IME composition never resets it.
+    text_ref = ft.use_ref(seed_text)
+    submit_ref: ft.Ref[Callable[[], None] | None] = ft.use_ref(None)
+    change_ref: ft.Ref[Callable[[str], None] | None] = ft.use_ref(None)
+    register_ref: ft.Ref[Callable[[ft.TextField], None] | None] = ft.use_ref(None)
+    submit_ref.current = on_submit
+    change_ref.current = on_change
+    register_ref.current = register
+
+    def _handle_change(e: ft.ControlEvent) -> None:
+        val = str(e.control.value or "")
+        text_ref.current = val
+        if change_ref.current is not None:
+            change_ref.current(val)
+
     field = ft.TextField(
-        value=seed_text,
+        value=text_ref.current or "",
         hint_text=hint_text,
         multiline=True,
         min_lines=1,
@@ -66,19 +82,25 @@ def ComposerInput(
         ignore_up_down_keys=True,
         filled=False,
         border=ft.NoInputBorder(),
-        text_size=14,
-        text_style=ft.TextStyle(size=14, color=palette.text, height=1.5),
+        text_size=palette.fs(14),
+        text_style=ft.TextStyle(size=palette.fs(14), color=palette.text, height=1.5),
         color=palette.text,
-        hint_style=ft.TextStyle(size=14, color=palette.text_tertiary),
+        hint_style=ft.TextStyle(size=palette.fs(14), color=palette.text_tertiary),
         content_padding=ft.Padding.symmetric(horizontal=2, vertical=2),
         autofocus=True,
         disabled=disabled,
-        on_submit=lambda _e: on_submit(),
-        on_change=lambda e: on_change(e.control.value),
+        on_submit=lambda _e: (
+            submit_ref.current() if submit_ref.current is not None else None
+        ),
+        on_change=_handle_change,
     )
     # Hand the live instance to the host for read-on-submit and focus().
-    register(field)
+    if register_ref.current is not None:
+        register_ref.current(field)
     return field
+
+
+_MemoComposerInput = ft.memo(ComposerInput)
 
 
 @ft.component
@@ -94,15 +116,19 @@ def _WorkspaceStrip(
     disabled: bool,
     on_select_workspace: Callable[[str], None] | None,
     on_open_workspace: Callable[[], None] | None,
+    on_create_workspace: Callable[[], None] | None = None,
 ):
     """Flat project strip sitting cleanly above the composer deck.
 
     On a blank draft the project pill opens a unified selector listing known
-    projects and 'Open folder…'; on committed sessions it stays a calm label.
+    projects, 'New project…', and 'Open folder…'; on committed sessions it
+    stays a calm label.
     """
     hovered, hover = _use_hover()
     interactive = is_draft and not disabled and (
-        on_open_workspace is not None or on_select_workspace is not None
+        on_open_workspace is not None
+        or on_select_workspace is not None
+        or on_create_workspace is not None
     )
 
     if interactive:
@@ -125,7 +151,7 @@ def _WorkspaceStrip(
                 disabled=True,
                 content=ft.Text(
                     "PROJECT",
-                    size=9.5,
+                    size=palette.fs(9.5),
                     weight=ft.FontWeight.W_600,
                     color=palette.text_tertiary,
                     style=ft.TextStyle(letter_spacing=1.0),
@@ -160,7 +186,7 @@ def _WorkspaceStrip(
                         [
                             ft.Text(
                                 name,
-                                size=12,
+                                size=palette.fs(12),
                                 weight=(
                                     ft.FontWeight.W_600
                                     if selected
@@ -176,7 +202,7 @@ def _WorkspaceStrip(
                             ),
                             ft.Text(
                                 path or name,
-                                size=10.5,
+                                size=palette.fs(10.5),
                                 font_family=MONO_FONT,
                                 style=mono_style(
                                     palette,
@@ -226,8 +252,9 @@ def _WorkspaceStrip(
                         ),
                     )
                 )
-        if on_open_workspace is not None:
+        if on_create_workspace is not None or on_open_workspace is not None:
             menu_items.append(ft.PopupMenuItem())
+        if on_create_workspace is not None:
             menu_items.append(
                 ft.PopupMenuItem(
                     height=40,
@@ -250,8 +277,45 @@ def _WorkspaceStrip(
                                     ),
                                 ),
                                 ft.Text(
+                                    "New project…",
+                                    size=palette.fs(12),
+                                    weight=ft.FontWeight.W_500,
+                                    color=palette.text,
+                                    expand=True,
+                                ),
+                            ],
+                            spacing=10,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    ),
+                    on_click=lambda _e: on_create_workspace(),
+                )
+            )
+        if on_open_workspace is not None:
+            menu_items.append(
+                ft.PopupMenuItem(
+                    height=40,
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=2),
+                    content=ft.Container(
+                        width=256,
+                        padding=ft.Padding.symmetric(horizontal=7, vertical=4),
+                        content=ft.Row(
+                            [
+                                ft.Container(
+                                    width=26,
+                                    height=26,
+                                    border_radius=6,
+                                    bgcolor=palette.bg,
+                                    alignment=ft.Alignment.CENTER,
+                                    content=ft.Icon(
+                                        ft.Icons.FOLDER_OPEN_OUTLINED,
+                                        size=14,
+                                        color=palette.accent,
+                                    ),
+                                ),
+                                ft.Text(
                                     "Open folder…",
-                                    size=12,
+                                    size=palette.fs(12),
                                     weight=ft.FontWeight.W_500,
                                     color=palette.text,
                                     expand=True,
@@ -277,7 +341,7 @@ def _WorkspaceStrip(
                     ),
                     ft.Text(
                         workspace_name,
-                        size=12,
+                        size=palette.fs(12),
                         weight=ft.FontWeight.W_600,
                         color=palette.accent if hovered else palette.text,
                         max_lines=1,
@@ -322,7 +386,7 @@ def _WorkspaceStrip(
                     ),
                     ft.Text(
                         workspace_name,
-                        size=11.5,
+                        size=palette.fs(11.5),
                         weight=ft.FontWeight.W_600,
                         color=palette.text_secondary,
                         max_lines=1,
@@ -340,7 +404,7 @@ def _WorkspaceStrip(
         strip_controls.append(
             ft.Text(
                 workspace_path,
-                size=11,
+                size=palette.fs(11),
                 font_family=MONO_FONT,
                 style=mono_style(
                     palette, size=11, color=palette.text_tertiary
@@ -403,12 +467,39 @@ def ComposerView(
     is_draft: bool = False,
     on_select_workspace: Callable[[str], None] | None = None,
     on_open_workspace: Callable[[], None] | None = None,
+    on_create_workspace: Callable[[], None] | None = None,
 ):
     def submit() -> None:
         if busy:
             on_stop()
         else:
             on_send()
+
+    submit_ref: ft.Ref[Callable[[], None] | None] = ft.use_ref(None)
+    change_ref: ft.Ref[Callable[[str], None] | None] = ft.use_ref(None)
+    register_ref: ft.Ref[Callable[[ft.TextField], None] | None] = ft.use_ref(None)
+    submit_ref.current = submit
+    change_ref.current = on_change
+    register_ref.current = register_input
+
+    stable_submit = ft.use_callback(
+        lambda: submit_ref.current() if submit_ref.current is not None else None,
+        [],
+    )
+    stable_change = ft.use_callback(
+        lambda text: (
+            change_ref.current(text) if change_ref.current is not None else None
+        ),
+        [],
+    )
+    stable_register = ft.use_callback(
+        lambda field: (
+            register_ref.current(field)
+            if register_ref.current is not None
+            else None
+        ),
+        [],
+    )
 
     locked = busy or not configured
     compact = content_width < 760
@@ -420,7 +511,7 @@ def ComposerView(
     chip_bg = palette.surface_raised
 
     def chip(
-        icon: ft.IconData,
+        icon: ft.IconData | ft.Control,
         label: str,
         color: str,
         *,
@@ -429,13 +520,18 @@ def ComposerView(
         tooltip: str | None = None,
         on_click: Callable[[ft.ControlEvent], None] | None = None,
     ) -> ft.Container:
+        leading: ft.Control = (
+            icon
+            if isinstance(icon, ft.Control)
+            else ft.Icon(icon, size=14, color=color)
+        )
         return ft.Container(
             content=ft.Row(
                 [
-                    ft.Icon(icon, size=14, color=color),
+                    leading,
                     ft.Text(
                         label,
-                        size=11.5,
+                        size=palette.fs(11.5),
                         weight=ft.FontWeight.W_600
                         if label_color is not None
                         else ft.FontWeight.W_500,
@@ -460,23 +556,53 @@ def ComposerView(
             ink=on_click is not None,
         )
 
-    agent_items = [
-        ft.PopupMenuItem(
-            content=ft.Text(
-                name.title(),
-                size=12.5,
-                weight=(
-                    ft.FontWeight.W_600
-                    if name == agent_name
-                    else ft.FontWeight.W_400
+    def agent_item(name: str) -> ft.PopupMenuItem:
+        active = name == agent_name
+        desc = _AGENT_DESCRIPTIONS.get(name, "")
+        item_icon = ft.Icon(
+            _AGENT_ICONS.get(name, ft.Icons.SMART_TOY),
+            size=16,
+            color=palette.accent if active else palette.text_secondary,
+        )
+        title = ft.Text(
+            name.title(),
+            size=palette.fs(12.5),
+            color=palette.accent if active else palette.text,
+            weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_500,
+        )
+        if not desc:
+            return ft.PopupMenuItem(
+                content=title,
+                icon=item_icon,
+                checked=active,
+                on_click=lambda _e, n=name: on_agent(n),
+            )
+        return ft.PopupMenuItem(
+            height=48,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=4),
+            icon=item_icon,
+            checked=active,
+            content=ft.Container(
+                width=216,
+                content=ft.Column(
+                    [
+                        title,
+                        ft.Text(
+                            desc,
+                            size=palette.fs(10.5),
+                            color=palette.text_tertiary,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                    ],
+                    spacing=1.5,
+                    tight=True,
                 ),
             ),
-            icon=_AGENT_ICONS.get(name, ft.Icons.SMART_TOY),
-            checked=name == agent_name,
             on_click=lambda _e, n=name: on_agent(n),
         )
-        for name in agent_names
-    ]
+
+    agent_items = [agent_item(name) for name in agent_names]
     # Web search is a per-session on/off toggle, not a menu: crisp flat tint
     # + hairline border signals the active opt-in state.
     web_on = web_search_enabled
@@ -490,7 +616,7 @@ def ComposerView(
                 ),
                 ft.Text(
                     "Web",
-                    size=11.5,
+                    size=palette.fs(11.5),
                     weight=ft.FontWeight.W_600 if web_on else ft.FontWeight.W_500,
                     color=palette.accent if web_on else palette.text_secondary,
                 ),
@@ -616,7 +742,7 @@ def ComposerView(
                         [
                             ft.Text(
                                 label,
-                                size=12,
+                                size=palette.fs(12),
                                 color=label_color,
                                 weight=(
                                     ft.FontWeight.W_600
@@ -647,14 +773,14 @@ def ComposerView(
                     [
                         ft.Text(
                             "REASONING EFFORT",
-                            size=9,
+                            size=palette.fs(9),
                             color=palette.text_tertiary,
                             weight=ft.FontWeight.W_600,
                             style=ft.TextStyle(letter_spacing=0.8),
                         ),
                         ft.Text(
                             effort.title(),
-                            size=11,
+                            size=palette.fs(11),
                             color=palette.accent,
                             weight=ft.FontWeight.W_600,
                             font_family=MONO_FONT,
@@ -681,20 +807,14 @@ def ComposerView(
         items=effort_items,
         disabled=locked,
     )
-    is_plan = agent_name == "plan"
-    agent_tint = palette.yellow if is_plan else palette.accent
     chips: list[ft.Control] = [
         ft.PopupMenuButton(
             content=chip(
                 _AGENT_ICONS.get(agent_name, ft.Icons.SMART_TOY),
                 agent_name.title(),
-                agent_tint,
-                bgcolor=(
-                    ft.Colors.with_opacity(0.12, palette.yellow)
-                    if is_plan
-                    else palette.accent_soft
-                ),
-                label_color=agent_tint,
+                palette.accent,
+                bgcolor=palette.accent_soft,
+                label_color=palette.accent,
                 tooltip=f"Mode: {agent_name.title()}",
             ),
             items=agent_items,
@@ -713,9 +833,11 @@ def ComposerView(
             None,
         )
         active_model = ""
+        active_provider = "custom"
         current_detail = ""
         if current is not None:
             provider_label = str(current.get("provider_label", "Custom"))
+            active_provider = str(current.get("provider", "custom"))
             active_model = str(current.get("model", ""))
             current_detail = (
                 f"Model: {active_model or 'none'} · "
@@ -728,6 +850,7 @@ def ComposerView(
             # Model first (the actual choice), then the saved name + provider
             # so two same-model endpoints stay distinguishable.
             item_name = str(item.get("name", ""))
+            item_provider = str(item.get("provider", "custom"))
             provider_label = str(item.get("provider_label", "Custom"))
             model = str(item.get("model", "")) or "No model"
             active = item_name == connection_name
@@ -735,32 +858,44 @@ def ComposerView(
                 height=46,
                 padding=ft.Padding.symmetric(horizontal=12, vertical=4),
                 checked=active,
-                content=ft.Column(
+                content=ft.Row(
                     [
-                        ft.Text(
-                            model,
-                            size=12,
-                            weight=(
-                                ft.FontWeight.W_600
-                                if active
-                                else ft.FontWeight.W_500
-                            ),
-                            color=palette.accent if active else palette.text,
-                            font_family=MONO_FONT,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                        ),
-                        ft.Text(
-                            f"{item_name} · {provider_label}",
-                            size=10.5,
-                            color=palette.text_tertiary,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
+                        provider_badge(item_provider, palette, size=26),
+                        ft.Column(
+                            [
+                                ft.Text(
+                                    model,
+                                    size=palette.fs(12),
+                                    weight=(
+                                        ft.FontWeight.W_600
+                                        if active
+                                        else ft.FontWeight.W_500
+                                    ),
+                                    color=(
+                                        palette.accent
+                                        if active
+                                        else palette.text
+                                    ),
+                                    font_family=MONO_FONT,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                                ft.Text(
+                                    f"{item_name} · {provider_label}",
+                                    size=palette.fs(10.5),
+                                    color=palette.text_tertiary,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                            ],
+                            spacing=1.5,
+                            tight=True,
+                            expand=True,
                         ),
                     ],
-                    spacing=1.5,
-                    tight=True,
-                    width=246,
+                    spacing=9,
+                    width=256,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 on_click=lambda _e, n=item_name: on_connection(n),
             )
@@ -768,7 +903,7 @@ def ComposerView(
         chips.append(
             ft.PopupMenuButton(
                 content=chip(
-                    ft.Icons.MEMORY_ROUNDED,
+                    provider_logo(active_provider, palette, size=14),
                     connection_label or "Model",
                     palette.accent,
                     tooltip=(
@@ -808,7 +943,7 @@ def ComposerView(
             # so it reads as composer chrome, not another transcript line.
             status
             if status is not None
-            else ft.Text(hint, size=11, color=palette.text_tertiary),
+            else ft.Text(hint, size=palette.fs(11), color=palette.text_tertiary),
             ft.FilledButton(
                 content=ft.Icon(
                     ft.Icons.STOP_ROUNDED
@@ -843,14 +978,14 @@ def ComposerView(
         # signature) makes the call resolve to Unknown; cast it back.
         cast(
             ft.Control,
-            ComposerInput(
+            _MemoComposerInput(
                 seed_text,
                 palette,
                 locked,
                 max_input_lines,
-                submit,
-                on_change,
-                register_input,
+                stable_submit,
+                stable_change,
+                stable_register,
                 input_hint,
                 # A new nonce remounts the field: this is how the host clears
                 # or fills the input without touching live text.
@@ -898,6 +1033,7 @@ def ComposerView(
                     disabled=busy,
                     on_select_workspace=on_select_workspace,
                     on_open_workspace=on_open_workspace,
+                    on_create_workspace=on_create_workspace,
                 ),
                 composer_box,
             ],

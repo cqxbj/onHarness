@@ -3,4 +3,4 @@
 __version__ = "0.1.0"
 
 # Human-facing label for the current preview (never use it as a PEP 440 version).
-DISPLAY_VERSION = f"preview-v{__version__}"
+DISPLAY_VERSION = f"preview-{__version__}"

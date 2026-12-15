@@ -5,28 +5,35 @@ primitives); frontends never import on_core._internal.
 
 Engine()
   lifecycle:   open(), close(), async with Engine()
-  config:      config, config_dir, skills_dir, mcp_path, update_config(...)
+  config:      config, config_dir, skills_dir, mcp_config_path,
+               permissions_config_path, update_config(...)
+  permissions: permissions(), save_permissions(command_rules),
+               reset_permissions(), reload_permissions(),
+               preview_shell_permission(shell_command, ...)
   connections: provider_presets(), connections(), save_connection(...),
-               delete_connection(name), set_default_connection(name)
+               delete_connection(connection_name),
+               set_default_connection(connection_name)
   sessions:    create_session(workspace), restore_sessions(fallback_workspace),
-               save_session(session_id, extra=...), delete_session(session_id)
-  mcp:         mcp_servers(), save_mcp_server(...), toggle_mcp_server(...),
-               delete_mcp_server(name), reload_mcp()
-  constants:   display_version, effort_choices, shell_mode_choices,
-               mcp_transport_choices, compact_percent_max
+               save_session(session, metadata=...), delete_session(session)
+  mcp:         mcp_servers(), save_mcp_server(...),
+               set_mcp_server_enabled(server_name, enabled),
+               delete_mcp_server(server_name), reload_mcp()
+  constants:   version_label, reasoning_effort_choices,
+               mcp_transport_choices, compact_at_percent_max
 
 Session (created via Engine)
   lifecycle:   open(...), close()
   turns:       submit(text), compact()
-  settings:    switch_agent(name), set_reasoning_effort(effort),
-               set_web_search_enabled(enabled), set_connection(name)
+  settings:    switch_agent(agent_name), set_reasoning_effort(reasoning_effort),
+               set_web_search_enabled(enabled),
+               set_connection(connection_name)
   views:       session_id, busy, snapshot(), context_usage(),
-               commands(), suggest_files(partial), skills()
+               commands(), suggest_files(query), skills()
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Final, Literal
@@ -38,6 +45,8 @@ from ._internal import factory as _factory
 from ._internal import mcp as _mcp
 from ._internal import store as _store
 from ._internal.callbacks import UIBridge as _UIBridge
+from ._internal.input import CommandInfo as _CommandInfo
+from ._internal.policy import engine as _policy_engine
 from ._internal.policy import rules as _policy_rules
 from ._internal.session import SessionRuntime as _SessionRuntime
 from ._internal.session import archive as _archive
@@ -56,11 +65,10 @@ class Engine:
     """
 
     # Static version label and option bounds supported by core.
-    display_version: Final[str] = _version.DISPLAY_VERSION
-    effort_choices: Final[tuple[str, ...]] = _config.EFFORT_CHOICES
-    shell_mode_choices: Final[tuple[str, ...]] = _config.SHELL_MODE_CHOICES
+    version_label: Final[str] = _version.DISPLAY_VERSION
+    reasoning_effort_choices: Final[tuple[str, ...]] = _config.EFFORT_CHOICES
     mcp_transport_choices: Final[tuple[str, ...]] = _mcp.MCP_TRANSPORT_CHOICES
-    compact_percent_max: Final[int] = _config.COMPACT_PERCENT_MAX
+    compact_at_percent_max: Final[int] = _config.COMPACT_PERCENT_MAX
 
     def __init__(self) -> None:
         """Initialize the engine using the active application data directory.
@@ -75,10 +83,15 @@ class Engine:
         self._closed = False
 
     def _require_open(self) -> None:
+        # Used directly by operations allowed while another session runs
+        # (creating, restoring, saving/deleting idle sessions, reloading rules).
         if self._closed:
             raise RuntimeError("Engine is closed")
 
     def _require_idle(self, action: str) -> None:
+        # Check open state first: close() clears _sessions, so an idle scan
+        # alone would silently pass on a closed Engine.
+        self._require_open()
         if any(session.busy for session in list(self._sessions.values())):
             raise RuntimeError(
                 f"Cannot {action} while a conversation is running"
@@ -87,15 +100,22 @@ class Engine:
     # -- lifecycle -------------------------------------------------------
 
     async def open(self) -> tuple[str, ...]:
-        """Open shared services (connect enabled MCP servers).
+        """Open shared services (seed default permissions, connect enabled MCP servers).
 
         Returns:
             ``tuple[str, ...]`` of non-fatal startup warnings (empty when clean).
         """
         self._require_open()
         perm_warnings: list[str] = []
+        perm_path = self.permissions_config_path
+        try:
+            _policy_rules.ensure_permissions_config(perm_path)
+        except OSError as exc:
+            perm_warnings.append(
+                f"permissions.json: could not initialize {perm_path}: {exc}"
+            )
         _policy_rules.load_permissions_config(
-            _config.user_permissions_path(),
+            perm_path,
             perm_warnings,
         )
         mcp_warnings = await self._mcp.start()
@@ -137,15 +157,13 @@ class Engine:
                 {
                     "default_connection": str,   # Name of the default connection ("" if none)
                     "context_window": int,       # Global context token budget
-                    "compact_at_percent": int,   # Compaction threshold (1..compact_percent_max)
-                    "shell_backend_mode": str,   # One of Engine.shell_mode_choices
+                    "compact_at_percent": int,   # Compaction threshold (1..compact_at_percent_max)
                 }
         """
         return {
             "default_connection": self._config.default_connection,
             "context_window": self._config.context_window,
             "compact_at_percent": self._config.compact_at_percent,
-            "shell_backend_mode": self._config.shell_backend_mode,
         }
 
     @property
@@ -163,37 +181,43 @@ class Engine:
         return _config.user_skills_dir()
 
     @property
-    def mcp_path(self) -> Path:
+    def mcp_config_path(self) -> Path:
         """Path to ``mcp.json``."""
         return _config.user_mcp_path()
+
+    @property
+    def permissions_config_path(self) -> Path:
+        """Path to ``permissions.json``."""
+        return _config.user_permissions_path()
 
     def update_config(
         self,
         *,
         context_window: int | None = None,
         compact_at_percent: int | None = None,
-        shell_backend_mode: str | None = None,
-    ) -> dict[str, object]:
-        """Update selected runtime configuration fields, persist to disk, and sync live sessions.
+    ) -> None:
+        """Update selected runtime configuration fields, persist, and sync live sessions.
 
         Refuses updates while any owned session is actively running a turn.
         Only passed keyword arguments are modified; omitted arguments (or
-        ``None``) stay unchanged. Raises ``ValueError`` for invalid values and
-        ``RuntimeError`` if the engine is closed or a conversation is busy.
+        ``None``) stay unchanged. ``default_connection`` is not handled here:
+        change it with :meth:`set_default_connection` or
+        :meth:`save_connection` (``set_default=True``).
+
+        Raises:
+            ValueError: If a supplied value is invalid.
+            RuntimeError: If the engine is closed or a conversation is busy.
 
         Returns:
-            The updated configuration ``dict`` (same shape as :attr:`config`).
+            ``None``. Read the updated values from :attr:`config`.
         """
-        self._require_open()
         self._require_idle("update configuration")
         updated = _config.update_core_config(
             self._config,
             context_window=context_window,
             compact_at_percent=compact_at_percent,
-            shell_backend_mode=shell_backend_mode,
         )
         self._apply_config_update(updated)
-        return self.config
 
     def _apply_config_update(
         self,
@@ -218,16 +242,16 @@ class Engine:
             ``tuple[dict[str, str], ...]`` where each item has keys::
 
                 {
-                    "id": str,          # "opencode" | "deepseek" | "openai" | "custom"
-                    "label": str,       # Display label, e.g. "OpenCode Go"
-                    "base_url": str,    # Pre-filled base URL ("" for OpenAI default / Custom)
-                    "model_hint": str,  # Example model placeholder
+                    "provider": str,        # "opencode" | "deepseek" | "openai" | "custom"
+                    "provider_label": str,  # Display label, e.g. "OpenCode Go"
+                    "base_url": str,        # Pre-filled base URL ("" for OpenAI default / Custom)
+                    "model_hint": str,      # Example model placeholder
                 }
         """
         return tuple(
             {
-                "id": preset.id,
-                "label": preset.label,
+                "provider": preset.id,
+                "provider_label": preset.label,
                 "base_url": preset.base_url,
                 "model_hint": preset.model_hint,
             }
@@ -270,19 +294,19 @@ class Engine:
 
     def save_connection(
         self,
-        spec: Mapping[str, object],
+        connection: Mapping[str, object],
         *,
-        previous_name: str | None = None,
+        existing_name: str | None = None,
         set_default: bool = False,
-    ) -> tuple[dict[str, object], ...]:
+    ) -> None:
         """Add or update one saved connection, persist, and sync live sessions.
 
         Refuses updates while any owned session is actively running a turn.
-        When editing an existing connection (``previous_name`` set), omitting
+        When editing an existing connection (``existing_name`` set), omitting
         ``api_key`` or passing ``""`` preserves the stored key (if one exists).
 
         Args:
-            spec: Dict describing the connection::
+            connection: Dict describing the connection::
 
                 {
                     "name": str,       # Required, unique
@@ -291,53 +315,63 @@ class Engine:
                     "model": str,      # Required
                     "api_key": str,    # Required for new/keyless; optional on edit to keep existing
                 }
+                Unknown fields raise ``ValueError``.
 
-            previous_name: Existing connection name when editing or renaming
+            existing_name: Existing connection name when editing or renaming
                 (``None`` to add).
             set_default: Also mark this connection as the default.
 
+        Raises:
+            ValueError: If the connection spec is invalid, unknown fields are
+                supplied, or a name conflicts.
+            RuntimeError: If the engine is closed or a conversation is busy.
+
         Returns:
-            Updated :meth:`connections` tuple.
+            ``None``. Read the updated list from :meth:`connections`.
         """
-        self._require_open()
         self._require_idle("update connections")
         updated, renamed = _config.save_connection_config(
             self._config,
-            spec,
-            previous_name=previous_name,
+            connection,
+            existing_name=existing_name,
             set_default=set_default,
         )
         self._apply_config_update(updated, renamed_connection=renamed)
-        return self.connections()
 
-    def delete_connection(self, name: str) -> tuple[dict[str, object], ...]:
+    def delete_connection(self, connection_name: str) -> None:
         """Delete one saved connection, persist, and sync live sessions.
 
         Sessions pinned to the deleted connection fall back to the new default.
         Refuses updates while any owned session is actively running a turn.
 
-        Returns:
-            Updated :meth:`connections` tuple.
-        """
-        self._require_open()
-        self._require_idle("delete connections")
-        updated = _config.delete_connection_config(self._config, name)
-        self._apply_config_update(updated)
-        return self.connections()
+        Raises:
+            ValueError: If ``connection_name`` does not exist.
+            RuntimeError: If the engine is closed or a conversation is busy.
 
-    def set_default_connection(self, name: str) -> tuple[dict[str, object], ...]:
+        Returns:
+            ``None``. Read the updated list from :meth:`connections`.
+        """
+        self._require_idle("delete connections")
+        updated = _config.delete_connection_config(self._config, connection_name)
+        self._apply_config_update(updated)
+
+    def set_default_connection(self, connection_name: str) -> None:
         """Set one saved connection as the default for new conversations.
 
         Refuses updates while any owned session is actively running a turn.
 
+        Raises:
+            ValueError: If ``connection_name`` does not exist.
+            RuntimeError: If the engine is closed or a conversation is busy.
+
         Returns:
-            Updated :meth:`connections` tuple.
+            ``None``. Read the updated list from :meth:`connections`.
         """
-        self._require_open()
         self._require_idle("change default connection")
-        updated = _config.set_default_connection_config(self._config, name)
+        updated = _config.set_default_connection_config(
+            self._config, connection_name
+        )
         self._apply_config_update(updated)
-        return self.connections()
 
     # -- sessions & persistence ------------------------------------------
 
@@ -358,7 +392,8 @@ class Engine:
 
         Returns:
             A fresh :class:`Session` wired to this ``Engine``'s config and MCP.
-            Call ``await session.open(...)`` before running turns.
+            Views and settings mutators work immediately; call
+            ``await session.open(...)`` before running turns.
         """
         self._require_open()
         archive = _archive.new_session_archive(workspace)
@@ -385,8 +420,8 @@ class Engine:
 
         Returns:
             2-tuple ``(sessions, warnings)``:
-            - ``sessions``: ``list[(Session, extra_dict)]`` in creation order,
-              where ``extra_dict`` is the host metadata passed to :meth:`save_session`.
+            - ``sessions``: ``list[(Session, metadata)]`` in creation order,
+              where ``metadata`` is the host metadata passed to :meth:`save_session`.
             - ``warnings``: ``list[str]`` of non-fatal restore notices.
         """
         self._require_open()
@@ -403,11 +438,11 @@ class Engine:
             loaded = self._store.read_record(session_id, warnings)
             if loaded is None:
                 continue
-            workspace, archive, extra = loaded
+            workspace, archive, metadata = loaded
 
             existing = self._sessions.get(session_id)
             if existing is not None:
-                sessions.append((existing, extra))
+                sessions.append((existing, metadata))
                 continue
 
             if not workspace.is_dir() and fallback is not None:
@@ -433,14 +468,14 @@ class Engine:
                     f"{type(exc).__name__}: {exc}"
                 )
                 continue
-            sessions.append((session, extra))
+            sessions.append((session, metadata))
 
         return sessions, warnings
 
     def save_session(
         self,
-        session_id: str,
-        extra: Mapping[str, object] | None = None,
+        session: Session | str,
+        metadata: Mapping[str, object] | None = None,
     ) -> None:
         """Atomically persist one tracked idle primary session and keep creation order in sync.
 
@@ -450,42 +485,214 @@ class Engine:
         the saved creation order; already-indexed sessions keep their position.
 
         Args:
-            session_id: Identifier of a live primary :class:`Session` owned by
-                this ``Engine``.
-            extra: Optional JSON-serializable dict owned by the frontend (for
-                example transcript, title, timestamps) returned verbatim by
-                :meth:`restore_sessions`.
+            session: A live primary :class:`Session` owned by this ``Engine``,
+                or its ``session_id`` string.
+            metadata: Optional JSON-serializable dict owned by the frontend
+                (for example transcript, title, timestamps), returned verbatim
+                by :meth:`restore_sessions`.
 
         Raises:
-            ValueError: If ``session_id`` does not belong to an active session
+            ValueError: If ``session`` does not belong to an active session
                 owned by this ``Engine`` (including closed sessions).
-            RuntimeError: If the engine is closed or the session is currently
-                busy.
+            RuntimeError: If the engine is closed, the session is busy, or
+                ``metadata`` cannot be serialized.
         """
         self._require_open()
-        session = self._sessions.get(session_id)
-        if session is None:
-            raise ValueError(f"Unknown session: {session_id!r}")
+        live = self._resolve_live_session(session, required=True)
+        assert live is not None
+        if live.busy:
+            raise RuntimeError("Cannot save a session while a turn is running")
         self._store.save(
-            session.session_id,
-            session._runtime.snapshot().workspace,
-            session._runtime.export_archive(),
-            extra,
+            live.session_id,
+            live._runtime.snapshot().workspace,
+            live._runtime.export_archive(),
+            metadata,
         )
 
-    def delete_session(self, session_id: str) -> None:
+    def delete_session(self, session: Session | str) -> None:
         """Delete one persisted session and remove it from the saved index.
 
-        Refuses deletion while a tracked live session with ``session_id`` is
-        actively running a turn. Updates ``index.json`` **first** and deletes
-        the record file **second** so a crash between writes never leaves the
-        index pointing at a deleted record. Missing record files are ignored.
+        Refuses deletion while a tracked live session is actively running a
+        turn. Updates ``index.json`` **first** and deletes the record file
+        **second** so a crash between writes never leaves the index pointing at
+        a deleted record. Missing record files are ignored. Deleting does not
+        close or detach a live :class:`Session`; callers that own one should
+        close it separately.
+
+        Args:
+            session: A :class:`Session` owned by this ``Engine`` (its id is
+                used), or a persisted session id string.
+
+        Raises:
+            ValueError: If a :class:`Session` object is not tracked by this
+                ``Engine`` (including closed sessions).
+            RuntimeError: If the engine is closed or the live session is busy.
         """
         self._require_open()
+        session_id = (
+            session.session_id if isinstance(session, Session) else session
+        )
         live = self._sessions.get(session_id)
+        if isinstance(session, Session) and live is not session:
+            raise ValueError(f"Unknown session: {session_id!r}")
         if live is not None and live.busy:
             raise RuntimeError("Cannot delete a session while a turn is running")
         self._store.remove(session_id)
+
+    def _resolve_live_session(
+        self,
+        session: Session | str,
+        *,
+        required: bool,
+    ) -> Session | None:
+        """Resolve a Session handle or id to this Engine's tracked live handle."""
+        if isinstance(session, Session):
+            live = self._sessions.get(session.session_id)
+            if live is not session:
+                raise ValueError(f"Unknown session: {session.session_id!r}")
+            return live
+        live = self._sessions.get(session)
+        if live is None and required:
+            raise ValueError(f"Unknown session: {session!r}")
+        return live
+
+    # -- permissions -----------------------------------------------------
+
+    def permissions(self) -> dict[str, object]:
+        """Return configured shell command rules from ``permissions.json``.
+
+        Returns:
+            ``dict`` with keys::
+
+                {
+                    "exists": bool,
+                    "is_default": bool,
+                    "command_rules": {
+                        "deny": tuple[str, ...],
+                        "confirm": tuple[str, ...],
+                        "allow": tuple[str, ...],
+                    },
+                    "default_command_rules": {
+                        "deny": tuple[str, ...],
+                        "confirm": tuple[str, ...],
+                        "allow": tuple[str, ...],
+                    },
+                    "warnings": tuple[str, ...],
+                }
+        """
+        path = self.permissions_config_path
+        command_rules, warnings = _policy_rules.read_permissions_commands(path)
+        defaults = _policy_rules.default_permissions_commands()
+        return {
+            "exists": path.exists(),
+            "is_default": not warnings and command_rules == defaults,
+            "command_rules": command_rules,
+            "default_command_rules": defaults,
+            "warnings": warnings,
+        }
+
+    def _clear_session_allows(self) -> None:
+        # Clear temporary per-session approvals after rule saves/resets so
+        # newly added deny/confirm rules take effect immediately.
+        for session in list(self._sessions.values()):
+            session._runtime.clear_session_allows()
+
+    def save_permissions(
+        self,
+        command_rules: Mapping[str, Sequence[str]],
+    ) -> None:
+        """Validate and atomically write shell command rules to ``permissions.json``.
+
+        Refuses updates while any owned session is actively running a turn.
+        Clears session-scoped temporary approvals on live sessions so updated
+        rules take effect cleanly.
+
+        Args:
+            command_rules: Mapping with optional ``"deny"``, ``"confirm"``,
+                and ``"allow"`` keys, each holding a sequence of rule strings.
+
+        Raises:
+            ValueError: If a rule or the mapping shape is invalid.
+            RuntimeError: If the engine is closed or a conversation is busy.
+
+        Returns:
+            ``None``. Read the normalized result from :meth:`permissions`.
+        """
+        self._require_idle("update permissions")
+        _policy_rules.save_permissions_commands(
+            self.permissions_config_path, command_rules
+        )
+        self._clear_session_allows()
+
+    def reset_permissions(self) -> None:
+        """Reset ``permissions.json`` to built-in defaults while idle.
+
+        Raises:
+            RuntimeError: If the engine is closed or a conversation is busy.
+
+        Returns:
+            ``None``. Read the reset result from :meth:`permissions`.
+        """
+        self._require_idle("reset permissions")
+        _policy_rules.reset_permissions_commands(
+            self.permissions_config_path
+        )
+        self._clear_session_allows()
+
+    def reload_permissions(self) -> tuple[str, ...]:
+        """Re-read ``permissions.json`` from disk and return any warnings.
+
+        Refuses changes while any owned session is actively running a turn.
+
+        Raises:
+            RuntimeError: If the engine is closed or a conversation is busy.
+
+        Returns:
+            ``tuple[str, ...]`` of non-fatal parse warnings (empty when clean).
+        """
+        self._require_idle("reload permissions")
+        warnings: list[str] = []
+        _policy_rules.load_permissions_config(
+            self.permissions_config_path, warnings
+        )
+        return tuple(warnings)
+
+    def preview_shell_permission(
+        self,
+        shell_command: str,
+        *,
+        command_rules: Mapping[str, Sequence[str]] | None = None,
+    ) -> dict[str, dict[str, str]]:
+        """Evaluate one shell command across ``plan``, ``build``, and ``auto``.
+
+        Args:
+            shell_command: Shell command text to evaluate.
+            command_rules: Optional draft rule mapping (same shape as
+                :meth:`save_permissions`) to preview without writing. When
+                ``None``, the rules currently loaded from ``permissions.json``
+                are used (falling back to built-in strict defaults in ``auto``
+                when ``permissions.json`` is unavailable).
+
+        Returns:
+            ``dict`` keyed by mode (``"plan"``, ``"build"``, ``"auto"``), each
+            value a dict with keys::
+
+                {
+                    "action": str,   # "allow" | "confirm" | "deny"
+                    "reason": str,   # Human-readable explanation
+                    "rule_id": str,  # Matched rule id ("" when unmatched)
+                }
+
+            Invalid draft rules are ignored rather than raising.
+        """
+        if command_rules is not None:
+            rules = _policy_rules.compile_command_mapping(command_rules)
+            return _policy_engine.preview_command_policy(shell_command, rules)
+
+        loaded = _policy_rules.load_permissions_cached(
+            self.permissions_config_path
+        )
+        return _policy_engine.preview_command_policy(shell_command, loaded)
 
     # -- MCP -------------------------------------------------------------
 
@@ -516,16 +723,16 @@ class Engine:
 
     async def save_mcp_server(
         self,
-        spec: Mapping[str, object],
+        server: Mapping[str, object],
         *,
-        previous_name: str | None = None,
+        existing_name: str | None = None,
     ) -> tuple[str, ...]:
         """Validate, persist, and reload one MCP server configuration.
 
         Refuses changes while any owned session is actively running a turn.
 
         Args:
-            spec: Dict describing the server::
+            server: Dict describing the server::
 
                 {
                     "name": str,                          # Required, unique
@@ -540,53 +747,66 @@ class Engine:
                     "auto_approve": bool,                 # Default False
                     "timeout_s": float,                   # Default 60.0
                 }
+                Unknown fields raise ``ValueError``.
 
-            previous_name: Existing server name when editing or renaming.
+            existing_name: Existing server name when editing or renaming.
+
+        Raises:
+            ValueError: If the server spec is invalid, unknown fields are
+                supplied, or a name conflicts/does not exist.
+            RuntimeError: If the engine is closed or a conversation is busy.
 
         Returns:
             ``tuple[str, ...]`` of non-fatal reload warnings (empty when clean).
         """
-        self._require_open()
         self._require_idle("change MCP servers")
         return await self._mcp.save_server(
-            _mcp.parse_mcp_server_spec(spec), previous_name=previous_name
+            _mcp.parse_mcp_server_spec(server), existing_name=existing_name
         )
 
-    async def toggle_mcp_server(
-        self, name: str, enabled: bool
+    async def set_mcp_server_enabled(
+        self, server_name: str, enabled: bool
     ) -> tuple[str, ...]:
-        """Enable or disable a configured MCP server and reload connections.
+        """Set one configured MCP server's enabled flag and reload connections.
 
         Refuses changes while any owned session is actively running a turn.
 
+        Raises:
+            ValueError: If ``server_name`` does not exist.
+            RuntimeError: If the engine is closed or a conversation is busy.
+
         Returns:
             ``tuple[str, ...]`` of non-fatal reload warnings (empty when clean).
         """
-        self._require_open()
         self._require_idle("change MCP servers")
-        return await self._mcp.toggle_server(name, enabled)
+        return await self._mcp.toggle_server(server_name, enabled)
 
-    async def delete_mcp_server(self, name: str) -> tuple[str, ...]:
+    async def delete_mcp_server(self, server_name: str) -> tuple[str, ...]:
         """Delete a configured MCP server from ``mcp.json`` and reload connections.
 
         Refuses changes while any owned session is actively running a turn.
 
+        Raises:
+            ValueError: If ``server_name`` does not exist.
+            RuntimeError: If the engine is closed or a conversation is busy.
+
         Returns:
             ``tuple[str, ...]`` of non-fatal reload warnings (empty when clean).
         """
-        self._require_open()
         self._require_idle("change MCP servers")
-        return await self._mcp.delete_server(name)
+        return await self._mcp.delete_server(server_name)
 
     async def reload_mcp(self) -> tuple[str, ...]:
         """Re-read ``mcp.json`` from disk and reconnect all enabled servers.
 
         Refuses changes while any owned session is actively running a turn.
 
+        Raises:
+            RuntimeError: If the engine is closed or a conversation is busy.
+
         Returns:
             ``tuple[str, ...]`` of non-fatal reload warnings (empty when clean).
         """
-        self._require_open()
         self._require_idle("reload MCP servers")
         return await self._mcp.reload()
 
@@ -595,8 +815,14 @@ class Session:
     """Host-facing handle for one conversation.
 
     Strict 3-state lifecycle:
-    ``created`` (read-only snapshot) -> ``open`` (bound UI & active turns)
-    -> ``closed`` (stopped hooks, detached UI & released HTTP client).
+    ``created`` (views and settings usable) -> ``open`` (bound UI & active
+    turns) -> ``closed`` (stopped hooks, detached UI & released HTTP client).
+
+    In ``created`` and ``open`` states views (``snapshot``,
+    ``context_usage``, ``commands``, ``suggest_files``, ``skills``) and
+    settings mutators (``switch_agent``, ``set_reasoning_effort``,
+    ``set_web_search_enabled``, ``set_connection``) work while idle;
+    ``submit`` and ``compact`` require ``open``. ``closed`` is terminal.
 
     Created or restored through :class:`Engine`. Call :meth:`open` once with UI
     callbacks, drive turns via :meth:`submit`, and release via :meth:`close`
@@ -609,6 +835,12 @@ class Session:
         *,
         _detach: Callable[[Session], None] | None = None,
     ) -> None:
+        """Internal constructor: create sessions through :class:`Engine`.
+
+        Do not instantiate directly; use :meth:`Engine.create_session` or
+        :meth:`Engine.restore_sessions` so the session is tracked and
+        persisted correctly.
+        """
         self._runtime = runtime
         self._state: Literal["created", "open", "closed"] = "created"
         self._detach = _detach
@@ -621,7 +853,7 @@ class Session:
     @property
     def busy(self) -> bool:
         """``True`` while a model turn or compaction is actively executing."""
-        return self._runtime._operation_depth > 0
+        return self._runtime.busy
 
     def _require_open(self) -> None:
         if self._state == "closed":
@@ -642,30 +874,38 @@ class Session:
     async def open(
         self,
         *,
-        on_content: Callable[[str], None],
-        on_tool: Callable[[str, dict[str, object], str | None], Awaitable[None]],
-        on_confirm: Callable[[str, dict[str, object]], Awaitable[bool]],
+        on_text: Callable[[str], None],
+        on_tool: Callable[[str, dict[str, object], str | None], None],
+        on_confirm: Callable[[str, dict[str, object]], Awaitable[bool | str]],
         on_tool_result: Callable[[str, str, str | None], None],
         on_thinking: Callable[[str], None] | None = None,
-        on_note: Callable[[str], None] | None = None,
+        on_notice: Callable[[str], None] | None = None,
         on_usage: Callable[[], None] | None = None,
     ) -> None:
         """Bind UI callbacks, warm the shell environment, and open the session.
 
-        Must be called once on a ``created`` session before :meth:`submit`.
-        Transitions the session to ``open``. Raises ``RuntimeError`` if the
-        session is already open or closed. If startup fails, UI bindings are
-        rolled back cleanly so the session remains in ``created`` state.
+        Must be called once on a ``created`` session before :meth:`submit` /
+        :meth:`compact`. Transitions the session to ``open``. Raises
+        ``RuntimeError`` if the session is already open or closed. If startup
+        fails, UI bindings are rolled back cleanly so the session remains in
+        ``created`` state.
 
-        Callbacks:
-            on_content(delta): Streamed assistant text chunk.
-            on_tool(name, args, call_id): Tool invocation started.
-            on_confirm(name, args) -> bool: Interactive approval prompt.
-            on_tool_result(name, output, call_id): Tool execution finished.
+        Callbacks (all synchronous except ``on_confirm``):
+            on_text(delta): Streamed assistant text chunk.
+            on_tool(tool_name, tool_args, tool_call_id): Tool invocation started.
+            on_confirm(tool_name, tool_args) -> Awaitable[bool | str]:
+                Interactive approval prompt. Return values are normalized as:
+                ``True`` / ``"allow_once"`` -> allow once;
+                ``"allow_session"`` -> allow and remember the exact requested
+                target for this session in memory;
+                ``False`` / ``"deny"`` / any other value -> deny.
+            on_tool_result(tool_name, result, tool_call_id): Tool execution
+                finished (always follows a matching ``on_tool``).
             on_thinking(delta): Optional streamed reasoning chunk.
-            on_note(text): Optional informational/status note (e.g. compaction
-                or context limit reached).
-            on_usage(): Optional signal that :meth:`context_usage` changed.
+            on_notice(text): Optional informational/status notice (e.g.
+                command output, compaction result, or startup warnings).
+            on_usage(): Optional signal that :meth:`context_usage` changed;
+                call :meth:`context_usage` to pull the fresh values.
         """
         if self._state == "closed":
             raise RuntimeError("Session is closed")
@@ -673,12 +913,12 @@ class Session:
             raise RuntimeError("Session is already open")
         self._runtime.bind_ui_bridge(
             _UIBridge(
-                on_content=on_content,
+                on_text=on_text,
                 on_tool=on_tool,
                 on_confirm=on_confirm,
                 on_tool_result=on_tool_result,
                 on_thinking=on_thinking,
-                on_note=on_note,
+                on_notice=on_notice,
                 on_usage=on_usage,
             )
         )
@@ -705,84 +945,126 @@ class Session:
     async def submit(self, text: str) -> str | None:
         """Handle one user input (slash command, ``@file`` mention, or prompt).
 
-        Requires the session to be ``open``. If the conversation hits the
-        configured context limit, emits a friendly note via ``on_note`` and
-        returns ``None`` instead of raising.
+        Requires the session to be ``open``. Streamed output and notes are
+        delivered through the callbacks bound in :meth:`open`; a UI that binds
+        callbacks should treat those as the display channel and may ignore the
+        return value.
 
         Returns:
-            ``str`` final assistant reply for a model turn, or ``None`` when
-            handled locally (slash command or context limit notice).
+            ``str`` final assistant reply for a model turn (for non-streaming
+            callers and tests), or ``None`` when handled locally (slash
+            command; its feedback is emitted via ``on_notice``).
+
+        Raises:
+            RuntimeError: If the session is not open.
         """
         self._require_open()
-        try:
-            return await self._runtime.submit(text)
-        except _context.ContextLimitReached as exc:
-            on_note = self._runtime._ui_bridge.on_note
-            if on_note is not None:
-                on_note(f"Context limit reached: {exc}")
-            return None
+        return await self._runtime.submit(text)
 
-    async def compact(self) -> str | None:
+    async def compact(self) -> str:
         """Summarize earlier messages to free context budget.
 
-        Requires the session to be ``open``. Also emits the summary via
-        ``on_note`` when bound.
+        Requires the session to be ``open``. The returned text is identical to
+        the message emitted through ``on_notice`` when bound (including
+        ``"Nothing to compact"`` when history was not changed).
 
         Returns:
-            Human-readable summary string (e.g. ``"Compacted 6 messages..."``),
-            or ``None`` if there was nothing to compact.
+            Human-readable result string (e.g. ``"Compacted 6 messages..."`` or
+            ``"Nothing to compact"``).
+
+        Raises:
+            RuntimeError: If the session is not open.
         """
         self._require_open()
-        return _context.format_compaction_result(await self._runtime.compact()) or None
+        return (
+            _context.format_compaction_result(await self._runtime.compact())
+            or "Nothing to compact"
+        )
 
     # -- settings --------------------------------------------------------
 
-    def switch_agent(self, name: str) -> None:
-        """Switch active agent profile while idle (must be in ``snapshot()["agent_names"]``)."""
-        self._require_mutable()
-        self._runtime.switch_agent(name)
+    def switch_agent(self, agent_name: str) -> None:
+        """Switch active agent profile while idle.
 
-    def set_reasoning_effort(self, effort: str) -> None:
-        """Set reasoning effort while idle (one of ``Engine.effort_choices``)."""
+        Args:
+            agent_name: Must be in ``snapshot()["agent_names"]``.
+
+        Raises:
+            RuntimeError: If the session is closed or busy.
+            ValueError: If ``agent_name`` is unknown.
+        """
         self._require_mutable()
-        self._runtime.set_reasoning_effort(effort)
+        self._runtime.switch_agent(agent_name)
+
+    def set_reasoning_effort(self, reasoning_effort: str) -> None:
+        """Set reasoning effort while idle.
+
+        Args:
+            reasoning_effort: One of ``Engine.reasoning_effort_choices``.
+
+        Raises:
+            RuntimeError: If the session is closed or busy.
+            ValueError: If ``reasoning_effort`` is unknown.
+        """
+        self._require_mutable()
+        self._runtime.set_reasoning_effort(reasoning_effort)
 
     def set_web_search_enabled(self, enabled: bool) -> None:
-        """Toggle opt-in web tools (``web_search`` / ``web_fetch``) while idle."""
+        """Toggle opt-in web tools (``web_search`` / ``web_fetch``) while idle.
+
+        Raises:
+            RuntimeError: If the session is closed or busy.
+            ValueError: If ``enabled`` is not a boolean.
+        """
         self._require_mutable()
         self._runtime.set_web_search_enabled(enabled)
 
-    def set_connection(self, name: str) -> None:
+    def set_connection(self, connection_name: str) -> None:
         """Switch this conversation's saved LLM connection while idle.
 
-        ``name`` must match one entry from :meth:`Engine.connections`. The
-        selection is stored in the session archive when saved.
+        Args:
+            connection_name: Must match one entry from
+                :meth:`Engine.connections`, or ``""`` to clear the pin and
+                follow the default connection. The selection is stored in the
+                session archive when saved.
+
+        Raises:
+            RuntimeError: If the session is closed or busy.
+            ValueError: If ``connection_name`` is unknown (and not ``""``).
         """
         self._require_mutable()
-        self._runtime.set_connection(name)
+        self._runtime.set_connection(connection_name)
 
     # -- views -----------------------------------------------------------
 
     def snapshot(self) -> dict[str, object]:
         """Return a read-only snapshot of live session settings.
 
+        ``connection_name`` is the effective active connection, resolved from
+        the session's pinned connection or the engine default (``""`` when no
+        connections are configured).
+
         Returns:
             ``dict`` with keys::
 
                 {
-                    "agent_names": tuple[str, ...],   # Available profiles, e.g. ("build", "plan")
+                    "agent_names": tuple[str, ...],   # Available profiles
                     "agent_name": str,                # Active profile name
-                    "model_name": str,                # Active model identifier
-                    "connection_name": str,           # Active saved connection name ("" if unset)
-                    "reasoning_effort": str,          # One of Engine.effort_choices
+                    "model": str,                     # Active model identifier
+                    "connection_name": str,           # Effective connection ("" if none)
+                    "reasoning_effort": str,          # One of Engine.reasoning_effort_choices
                     "workspace": str,                 # Resolved workspace directory
-                    "shell_backend": str,             # Active shell backend label
                     "web_search_enabled": bool,       # Whether web tools are enabled
+                    "approval": str,                  # Active mode: "plan" | "build" | "auto"
                 }
         """
         data = asdict(self._runtime.snapshot())
-        data.pop("approval", None)
+        approval = data.pop("approval")
+        data["model"] = data.pop("model_name")
         data["workspace"] = str(data["workspace"])
+        data["approval"] = (
+            approval.value if hasattr(approval, "value") else str(approval)
+        )
         return data
 
     def context_usage(self) -> dict[str, object]:
@@ -792,17 +1074,27 @@ class Session:
             ``dict`` with keys::
 
                 {
-                    "prompt_tokens": int,             # Last turn prompt tokens
-                    "completion_tokens": int,         # Last turn completion tokens
-                    "cached_tokens": int,             # Cumulative cached prompt tokens
-                    "cache_hit_ratio": float | None,  # Cached / prompt ratio, or None
+                    "last_prompt_tokens": int,        # Most recent request prompt tokens
+                    "last_completion_tokens": int,    # Most recent request completion tokens
+                    "total_cached_tokens": int,       # Session-cumulative cached prompt tokens
+                    "cache_hit_ratio": float | None,  # Cached / prompt ratio (cumulative), or None
                     "context_tokens": int,            # Effective tokens currently in context
-                    "window": int,                    # Configured context window limit
-                    "ratio": float,                   # context_tokens / window
+                    "context_window": int,            # Configured context window limit
+                    "context_ratio": float,           # context_tokens / context_window
                     "estimated": bool,                # True before provider usage is observed
                 }
         """
-        return asdict(self._runtime.context_usage())
+        raw = asdict(self._runtime.context_usage())
+        return {
+            "last_prompt_tokens": raw["prompt_tokens"],
+            "last_completion_tokens": raw["completion_tokens"],
+            "total_cached_tokens": raw["cached_tokens"],
+            "cache_hit_ratio": raw["cache_hit_ratio"],
+            "context_tokens": raw["context_tokens"],
+            "context_window": raw["window"],
+            "context_ratio": raw["ratio"],
+            "estimated": raw["estimated"],
+        }
 
     def commands(self) -> tuple[dict[str, object], ...]:
         """Return the slash-command tree for composer autocomplete.
@@ -813,16 +1105,31 @@ class Session:
                 {
                     "name": str,                       # Segment name, e.g. "compact" or "skill"
                     "path": str,                       # Full path without "/", e.g. "skill/demo"
-                    "summary": str,                    # Short description
+                    "description": str,                # Short description
                     "executable": bool,                # True for leaf command, False for group
                     "children": tuple[dict, ...],      # Nested child nodes (same shape)
                 }
         """
-        return tuple(asdict(info) for info in self._runtime.commands())
 
-    def suggest_files(self, partial: str) -> tuple[str, ...]:
-        """Return workspace-relative file paths matching ``partial`` for ``@`` mentions."""
-        return self._runtime.suggest_files(partial)
+        def project(info: _CommandInfo) -> dict[str, object]:
+            return {
+                "name": info.name,
+                "path": info.path,
+                "description": info.summary,
+                "executable": info.executable,
+                "children": tuple(project(child) for child in info.children),
+            }
+
+        return tuple(project(info) for info in self._runtime.commands())
+
+    def suggest_files(self, query: str) -> tuple[str, ...]:
+        """Return workspace-relative file paths matching ``query`` for ``@`` mentions.
+
+        Matching is a case-sensitive substring test over workspace-relative
+        paths; ``query`` does not need a leading ``@``. At most 50 candidates
+        are returned.
+        """
+        return self._runtime.suggest_files(query)
 
     def skills(self) -> tuple[dict[str, str], ...]:
         """Return discovered user and project skills for this session.

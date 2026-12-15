@@ -16,8 +16,8 @@ from ..context import (
     append_tool_result,
     append_user_turn,
     ensure_agent_status,
-    ensure_context_limit,
     format_compaction_result,
+    is_context_overflow_error,
     needs_compaction,
     record_usage,
     summarize_context,
@@ -89,7 +89,7 @@ async def run_turn(
             ui_bridge.on_tool_result(name, result, tool_call_id)
             return tool_call_id, result
         else:
-            await ui_bridge.on_tool(name, tool_args, tool_call_id)
+            ui_bridge.on_tool(name, tool_args, tool_call_id)
             # Once on_tool fired, a matching on_tool_result must always follow —
             # success, tool error, policy denial, or cancellation. Default to
             # the cancellation text so a Stop mid-execute still reports a result
@@ -106,7 +106,9 @@ async def run_turn(
                 if reason:
                     result = str(reason)
                 else:
-                    result = await tool_manager.execute(name, tool_args)
+                    result = await tool_manager.execute(
+                        name, tool_args, call_id=tool_call_id
+                    )
                     executed = True
                 await hooks.emit(
                     PostToolUseEvent(
@@ -211,58 +213,78 @@ async def run_turn(
                     record(call.get("id"), _CANCELLED_TOOL_RESULT)
             raise
 
+    async def _compact() -> bool:
+        reason = await hooks.emit(PreCompactEvent(context))
+        if reason:
+            if ui_bridge.on_notice is not None:
+                ui_bridge.on_notice(f"Context compaction skipped: {reason}")
+            return False
+        result = await summarize_context(
+            context, llm_client, model, COMPACTION_PROMPT
+        )
+        compaction_note = format_compaction_result(result)
+        if compaction_note and ui_bridge.on_notice is not None:
+            ui_bridge.on_notice(compaction_note)
+        return result.changed
+
     # Start the turn with the user message and the current environment status,
     # so the model sees the policy even when compaction runs first.
     append_user_turn(context, user_input, agent_status)
+    turn_tail = (context.messages[-2], context.messages[-1])
 
     # steps is reported to the stop hook, including when the turn fails.
     steps = 0
+    has_assistant_reply = False
     answer: str | None = None
     failure: str | None = None
     try:
         for _ in range(agent.max_steps):
             steps += 1
 
-            # Make room before the request: over the compaction threshold, a
-            # pre_compact hook may veto; otherwise summarize earlier history.
-            # Then enforce the hard stop once, unconditionally, so an
-            # over-budget request is never sent.
+            # Make room before the request when usage crosses the soft
+            # compaction threshold; a pre_compact hook may veto.
+            compacted = False
             if needs_compaction(context):
-                reason = await hooks.emit(PreCompactEvent(context))
-                if reason:
-                    if ui_bridge.on_note is not None:
-                        ui_bridge.on_note(
-                            f"Context compaction skipped: {reason}"
-                        )
-                else:
-                    result = await summarize_context(
-                        context,
-                        llm_client,
-                        model,
-                        COMPACTION_PROMPT,
-                    )
-                    compaction_note = format_compaction_result(result)
-                    if compaction_note and ui_bridge.on_note is not None:
-                        ui_bridge.on_note(compaction_note)
-            ensure_context_limit(context)
+                compacted = await _compact()
 
             # Compaction keeps only the newest tool round, so mid-turn it
             # summarizes the status away. Re-inject it when that happened so
             # the next request still sees the current policy.
             ensure_agent_status(context, agent_status)
 
-            # Ask the model; streaming output goes straight to the UI. Provider
-            # errors propagate as-is, including "request too long": no automatic
-            # compaction/retry here. The user can Compact manually and send again.
-            assistant_message, usage, finish_reason = await llm_client.chat(
-                model,
-                reasoning_effort,
-                context.messages,
-                tool_manager.schemas(),
-                on_content=ui_bridge.on_content,
-                on_thinking=ui_bridge.on_thinking,
-                on_note=ui_bridge.on_note,
-            )
+            # Ask the model; streaming output goes straight to the UI. On a
+            # provider context-length rejection (when we haven't already
+            # compacted this step), compact once and retry.
+            try:
+                assistant_message, usage, finish_reason = await llm_client.chat(
+                    model,
+                    reasoning_effort,
+                    context.messages,
+                    tool_manager.schemas(),
+                    on_content=ui_bridge.on_text,
+                    on_thinking=ui_bridge.on_thinking,
+                    on_note=ui_bridge.on_notice,
+                )
+            except Exception as exc:
+                if (
+                    not compacted
+                    and is_context_overflow_error(exc)
+                    and await _compact()
+                ):
+                    ensure_agent_status(context, agent_status)
+                    assistant_message, usage, finish_reason = (
+                        await llm_client.chat(
+                            model,
+                            reasoning_effort,
+                            context.messages,
+                            tool_manager.schemas(),
+                            on_content=ui_bridge.on_text,
+                            on_thinking=ui_bridge.on_thinking,
+                            on_note=ui_bridge.on_notice,
+                        )
+                    )
+                else:
+                    raise
             record_usage(context, usage)
             # Signal the UI after every request so it can pull fresh usage and
             # track each step live, not only at the turn boundary.
@@ -291,6 +313,7 @@ async def run_turn(
                 # the message before storing it; the returned text still shows
                 # what the model managed to produce.
                 text = append_interrupted_assistant(context, assistant_message)
+                has_assistant_reply = True
 
                 # Reason-specific notice, appended to the returned answer only
                 # (never stored in history).
@@ -313,6 +336,7 @@ async def run_turn(
 
             # stop / tool_calls (or None): a complete reply, normal flow.
             append_assistant_message(context, assistant_message)
+            has_assistant_reply = True
 
             if not tool_calls:
                 content = assistant_message.get("content")
@@ -326,12 +350,48 @@ async def run_turn(
             # Run this reply's tool calls, then loop for the next request.
             await _run_tool_calls(tool_calls)
 
+            # Warn only near the step cap, appended to the newest tool message so
+            # earlier prefix messages stay untouched for prompt caching.
+            remaining = agent.max_steps - steps
+            if remaining == 10 and agent.max_steps > 10:
+                notice = (
+                    "<harness-notice>\n"
+                    f"STEP BUDGET WARNING: 10 steps remaining in this turn "
+                    f"(out of {agent.max_steps}).\n"
+                    "Plan ahead to finish key changes, run essential checks, "
+                    "and prepare to wrap up.\n"
+                    "</harness-notice>"
+                )
+            elif remaining == 1:
+                notice = (
+                    "<harness-notice>\n"
+                    "FINAL STEP WARNING: 1 step remaining (final step in this turn).\n"
+                    "Do NOT call more tools unless strictly necessary; reply directly "
+                    "with a concise summary of completed work and remaining items.\n"
+                    "</harness-notice>"
+                )
+            else:
+                notice = ""
+            if notice and context.messages:
+                last_msg = context.messages[-1]
+                if last_msg["role"] == "tool":
+                    content = last_msg["content"]
+                    last_msg["content"] = (
+                        f"{content}\n\n{notice}" if content else notice
+                    )
+
         answer = (
             f"(Reached max steps ({agent.max_steps}); "
             "the task may be incomplete. Ask a follow-up to continue.)"
         )
+        if ui_bridge.on_notice is not None:
+            ui_bridge.on_notice(answer)
         return answer
     except BaseException as exc:
+        if not has_assistant_reply:
+            for target in reversed(turn_tail):
+                if context.messages and context.messages[-1] is target:
+                    context.messages.pop()
         failure = f"{type(exc).__name__}: {exc}"
         raise
     finally:

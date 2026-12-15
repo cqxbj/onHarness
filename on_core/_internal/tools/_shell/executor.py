@@ -1,25 +1,16 @@
-"""Shell execution backends.
+"""Local shell execution.
 
 Call flow
 ---------
 ::
 
-    ToolManager(workspace, shell_backend_mode=CoreConfig.shell_backend_mode)
-      -> make_shell_backend(workspace, mode)
-      -> run_shell(command, ..., shell_executor=backend.executor)
-      -> backend.executor.run(command, cwd, timeout_s)
+    ToolManager(workspace)
+      -> run_shell(command, ..., shell_executor=...)
+      -> executor.run(command, cwd, timeout_s)
       -> ShellResult -> run_shell formats output / exit code / timeout
 
-``tool_policy.py`` decides *whether* a tool may run. This module decides *where*
-and *how* a shell command runs. A sandbox backend therefore replaces only the
-second half; the permission layer never needs platform sandbox details.
-
-Backends:
-
-- ``LocalShellExecutor``: non-interactive ``bash -c`` (COMSPEC on Windows),
-  no isolation.
-- ``SeatbeltShellExecutor`` (macOS, in ``seatbelt.py``): OS-level SBPL profile.
-- Future bwrap/container backends implement the same ``ShellExecutor`` protocol.
+``tool_policy.py`` decides *whether* a tool may run. This module decides *how*
+a shell command runs.
 
 The command environment comes from ``environment.shell_environment()``: a
 one-time login-shell snapshot on POSIX, or the inherited environment on Windows
@@ -35,12 +26,11 @@ import shutil
 import signal
 import sys
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol
 
-from ...config import SHELL_MODE_CHOICES
 from .environment import shell_environment
 
 # Bound taskkill cleanup so a wedged process tree cannot stall the turn.
@@ -55,6 +45,9 @@ _HEAD_BYTES = 192 * 1024
 _TAIL_BYTES = 96 * 1024
 # Smaller than _TAIL_BYTES so no single chunk can exceed the tail budget.
 _READ_CHUNK = 16 * 1024
+# Hard cap on a single spilled shell output file so a runaway command (e.g. yes)
+# cannot exhaust local disk space.
+SHELL_SPILL_MAX_BYTES = 50 * 1024 * 1024
 # Output written after the command exits (by processes it left running) is not
 # part of its result; bound the wait for pipe EOF so a background process
 # holding the pipe cannot stall the turn.
@@ -84,6 +77,9 @@ class ShellResult:
     timed_out: bool = False
     truncated: bool = False
     omitted_bytes: int = 0
+    spill_path: Path | None = None
+    spill_lines: int = 0
+    spill_capped: bool = False
 
 
 class ShellExecutor(Protocol):
@@ -99,23 +95,9 @@ class ShellExecutor(Protocol):
         command: str,
         cwd: Path,
         timeout_s: float,
+        *,
+        spill_path: Path | None = None,
     ) -> ShellResult: ...
-
-
-@dataclass(frozen=True)
-class ShellBackend:
-    """One selected executor plus the status the model is allowed to see.
-
-    ``status`` is inserted into ``<agent status>`` as ``shell_backend``. It must
-    be honest: "seatbelt (...)" means writes are confined, "local (unsandboxed)"
-    means no OS-level confinement, and "unavailable (sandbox required)" means
-    shell calls fail closed.
-    """
-
-    name: str
-    executor: ShellExecutor
-    sandboxed: bool
-    status: str
 
 
 # ===========================================================================
@@ -197,18 +179,27 @@ class _StreamCapture:
     def snapshot(self) -> tuple[bytes, bytes, int]:
         return bytes(self.head), b"".join(self.tail), self.total
 
+    def lossless_bytes(self) -> bytes:
+        """All captured bytes while ``total <= _HEAD_BYTES + _TAIL_BYTES``."""
+        head, tail, total = self.snapshot()
+        overlap = max(0, len(head) + len(tail) - total)
+        return head + tail[overlap:]
+
 
 async def _drain_stream(
     stream: asyncio.StreamReader,
     capture: _StreamCapture,
+    on_chunk: Callable[[_StreamCapture, bytes], None] | None = None,
 ) -> None:
     """Read one pipe to EOF, keeping only the bounded windows.
 
     Every byte must be read: a full pipe blocks the child on write. Reading
     and retaining are separate concerns here - the middle bytes are consumed
-    and dropped immediately.
+    and dropped immediately (or streamed to a spill file when configured).
     """
     while chunk := await stream.read(_READ_CHUNK):
+        if on_chunk is not None:
+            on_chunk(capture, chunk)
         capture.feed(chunk)
 
 
@@ -233,6 +224,9 @@ def _compose_result(
     *,
     exit_code: int | None,
     timed_out: bool = False,
+    spill_path: Path | None = None,
+    spill_lines: int = 0,
+    spill_capped: bool = False,
 ) -> ShellResult:
     """Rebuild the retained output from the head/tail views of each stream.
 
@@ -259,17 +253,19 @@ def _compose_result(
         timed_out=timed_out,
         truncated=truncated,
         omitted_bytes=omitted,
+        spill_path=spill_path,
+        spill_lines=spill_lines,
+        spill_capped=spill_capped,
     )
 
 
 async def _wait_for_process(
     proc: asyncio.subprocess.Process,
     timeout_s: float,
+    *,
+    spill_path: Path | None = None,
 ) -> ShellResult:
     """Wait for a spawned command and normalize timeout/cancellation.
-
-    This is the single place where local and sandboxed backends share process
-    lifecycle behavior:
 
     - normal exit -> bounded combined output plus exit code;
     - timeout -> kill the process group, reap it, and return the output
@@ -279,15 +275,103 @@ async def _wait_for_process(
 
     Pipes are drained concurrently while the command runs. The timeout wraps
     only ``proc.wait()``: cancelling it must not cancel the readers, or the
-    output captured so far would be lost with the timeout.
+    output captured so far would be lost with the timeout. When ``spill_path``
+    is supplied and either stream exceeds the in-memory retention window, the
+    full byte stream is lazily spilled to disk (0600, capped at
+    ``SHELL_SPILL_MAX_BYTES``) right before any middle bytes would be dropped.
     """
     if proc.stdout is None or proc.stderr is None:
         raise RuntimeError("shell process was started without pipes")
     out = _StreamCapture()
     err = _StreamCapture()
+
+    active_spill_path = spill_path
+    spill_handle: BinaryIO | None = None
+    spill_bytes = 0
+    spill_newlines = 0
+    spill_last_byte = b""
+    spill_capped = False
+
+    def _write_spill(chunk: bytes) -> None:
+        nonlocal spill_bytes, spill_newlines, spill_last_byte, spill_capped
+        if spill_handle is None or not chunk or spill_capped:
+            return
+        remaining = SHELL_SPILL_MAX_BYTES - spill_bytes
+        if len(chunk) > remaining:
+            chunk = chunk[:remaining]
+            spill_capped = True
+        if not chunk:
+            return
+        spill_handle.write(chunk)
+        spill_bytes += len(chunk)
+        spill_newlines += chunk.count(b"\n")
+        spill_last_byte = chunk[-1:]
+
+    def _on_chunk(capture: _StreamCapture, chunk: bytes) -> None:
+        nonlocal active_spill_path, spill_handle
+        if active_spill_path is None:
+            return
+        try:
+            if spill_handle is not None:
+                _write_spill(chunk)
+                return
+            if capture.total + len(chunk) <= _HEAD_BYTES + _TAIL_BYTES:
+                return
+            # Lazily open the spill file right before the first byte would be
+            # dropped; flush both lossless buffers first so nothing is lost.
+            active_spill_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                active_spill_path.parent.chmod(0o700)
+            except OSError:
+                pass
+            fd = os.open(
+                active_spill_path,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                0o600,
+            )
+            spill_handle = os.fdopen(fd, "wb")
+            _write_spill(out.lossless_bytes())
+            _write_spill(err.lossless_bytes())
+            _write_spill(chunk)
+        except OSError:
+            # Best-effort spill: a disk error must not abort the shell command.
+            if spill_handle is not None:
+                try:
+                    spill_handle.close()
+                except OSError:
+                    pass
+                spill_handle = None
+            try:
+                active_spill_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            active_spill_path = None
+
+    def _close_spill(*, unlink: bool = False) -> tuple[Path | None, int, bool]:
+        nonlocal spill_handle
+        opened = spill_handle is not None
+        if spill_handle is not None:
+            try:
+                spill_handle.close()
+            except OSError:
+                pass
+            spill_handle = None
+        if unlink and opened and active_spill_path is not None:
+            try:
+                active_spill_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None, 0, False
+        if not opened or active_spill_path is None:
+            return None, 0, False
+        total_lines = spill_newlines + (
+            1 if spill_bytes > 0 and spill_last_byte != b"\n" else 0
+        )
+        return active_spill_path, total_lines, spill_capped
+
     readers = [
-        asyncio.create_task(_drain_stream(proc.stdout, out)),
-        asyncio.create_task(_drain_stream(proc.stderr, err)),
+        asyncio.create_task(_drain_stream(proc.stdout, out, _on_chunk)),
+        asyncio.create_task(_drain_stream(proc.stderr, err, _on_chunk)),
     ]
     try:
         await asyncio.wait_for(proc.wait(), timeout_s)
@@ -303,7 +387,16 @@ async def _wait_for_process(
         await _kill_process_group(proc)
         await proc.wait()
         await _drain_after_exit(readers)
-        return _compose_result(out, err, exit_code=None, timed_out=True)
+        spilled, lines, capped = _close_spill()
+        return _compose_result(
+            out,
+            err,
+            exit_code=None,
+            timed_out=True,
+            spill_path=spilled,
+            spill_lines=lines,
+            spill_capped=capped,
+        )
     except asyncio.CancelledError:
         # Stop must actually stop the command, not just abandon the await.
         await _kill_process_group(proc)
@@ -311,10 +404,19 @@ async def _wait_for_process(
         for reader in readers:
             reader.cancel()
         await asyncio.gather(*readers, return_exceptions=True)
+        _close_spill(unlink=True)
         raise
     # stdout and stderr are concatenated in exit order; decoding tolerates
     # UTF-8 tools and native Windows code pages.
-    return _compose_result(out, err, exit_code=proc.returncode)
+    spilled, lines, capped = _close_spill()
+    return _compose_result(
+        out,
+        err,
+        exit_code=proc.returncode,
+        spill_path=spilled,
+        spill_lines=lines,
+        spill_capped=capped,
+    )
 
 
 # ===========================================================================
@@ -379,12 +481,10 @@ def _shell_argv(command: str, env: dict[str, str]) -> tuple[str, ...]:
 
 
 class LocalShellExecutor:
-    """Run commands with no OS-level confinement.
+    """Run commands in the local shell without OS sandboxing.
 
-    On POSIX this uses non-interactive ``bash -c`` via ``_shell_argv()`` (the
-    same shell as the seatbelt backend). On Windows it uses COMSPEC. This class
-    is used for ``shell_backend_mode="off"`` and for platforms without a sandbox
-    backend.
+    On POSIX this uses non-interactive ``bash -c`` via ``_shell_argv()``.
+    On Windows it uses COMSPEC.
     """
 
     async def run(
@@ -392,6 +492,8 @@ class LocalShellExecutor:
         command: str,
         cwd: Path,
         timeout_s: float,
+        *,
+        spill_path: Path | None = None,
     ) -> ShellResult:
         # start_new_session makes the shell a session leader, so timeout/Stop
         # can kill the whole process group; on Windows, _kill_process_group
@@ -411,118 +513,4 @@ class LocalShellExecutor:
             proc = await asyncio.create_subprocess_exec(
                 *_shell_argv(command, env), **kwargs
             )
-        return await _wait_for_process(proc, timeout_s)
-
-
-class UnavailableShellExecutor:
-    """Fail closed when ``require`` is selected but no sandbox exists.
-
-    Shell calls raise; ``ToolManager.execute`` converts the exception into an
-    ``Error: ...`` tool result, so the model can fall back to file tools while
-    the session stays alive. The status line says the shell is unavailable.
-    """
-
-    def __init__(self, reason: str) -> None:
-        self._reason = reason
-
-    async def run(
-        self,
-        command: str,
-        cwd: Path,
-        timeout_s: float,
-    ) -> ShellResult:
-        raise RuntimeError(
-            f"shell sandbox required but unavailable: {self._reason}"
-        )
-
-
-# ===========================================================================
-# Backend selection
-# ===========================================================================
-
-
-def _seatbelt_available() -> bool:
-    """Check for the macOS ``sandbox-exec`` binary.
-
-    The binary is deprecated but still shipped. Checking for the executable
-    rather than an OS version keeps the backend usable until Apple removes it,
-    and lets tests force availability deterministically.
-    """
-    if sys.platform != "darwin":
-        return False
-    path = Path("/usr/bin/sandbox-exec")
-    return path.is_file() and os.access(path, os.X_OK)
-
-
-def make_shell_backend(
-    workspace: Path,
-    mode: str,
-    *,
-    sensitive_paths: Sequence[Path] | None = None,
-) -> ShellBackend:
-    """Select the executor and model-facing status for one session.
-
-    Selection order:
-
-    - ``off`` always uses the local shell, without probing the platform;
-    - macOS with ``sandbox-exec`` uses seatbelt (for both ``auto`` and
-      ``require``);
-    - otherwise ``auto`` falls back to local with an explicit unsandboxed
-      status, while ``require`` returns a fail-closed executor.
-
-    The status strings are the only shell-backend signal the model receives, so
-    they must stay accurate about isolation.
-    """
-    # CoreConfig validates this too; keep the factory safe for direct callers.
-    if mode not in SHELL_MODE_CHOICES:
-        choices = ", ".join(SHELL_MODE_CHOICES)
-        raise ValueError(
-            f"unknown shell sandbox mode '{mode}'; expected: {choices}"
-        )
-
-    # Resolve once: sandbox profiles and run_shell both operate on resolved
-    # paths, and macOS resolves /tmp to /private/tmp.
-    workspace = Path(workspace).expanduser().resolve()
-
-    # Explicit opt-out: do not even probe for a sandbox binary.
-    if mode == "off":
-        return ShellBackend(
-            name="local",
-            executor=LocalShellExecutor(),
-            sandboxed=False,
-            status="local (unsandboxed)",
-        )
-
-    if _seatbelt_available():
-        # Import lazily so non-macOS platforms never load the seatbelt module.
-        from .seatbelt import SeatbeltShellExecutor
-
-        return ShellBackend(
-            name="seatbelt",
-            executor=SeatbeltShellExecutor(
-                workspace, sensitive_paths=sensitive_paths
-            ),
-            sandboxed=True,
-            status=(
-                "seatbelt (writes: workspace, temp; sensitive reads/writes denied)"
-            ),
-        )
-
-    reason = f"no shell sandbox backend is available on {sys.platform}"
-    if mode == "require":
-        # require means no silent downgrade: every shell call fails closed.
-        return ShellBackend(
-            name="unavailable",
-            executor=UnavailableShellExecutor(reason),
-            sandboxed=False,
-            status="unavailable (sandbox required)",
-        )
-
-    # auto is best-effort: run locally, but make the lack of isolation explicit
-    # in the status line the model sees.
-    return ShellBackend(
-        name="local",
-        executor=LocalShellExecutor(),
-        sandboxed=False,
-        status="local (unsandboxed; sandbox unavailable)",
-    )
+        return await _wait_for_process(proc, timeout_s, spill_path=spill_path)

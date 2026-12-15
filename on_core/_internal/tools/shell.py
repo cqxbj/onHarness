@@ -5,6 +5,8 @@ The process itself is owned by the injected executor (see ..shell.executor).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..agent import ToolCapability
 from ._base import Tool, absolute_path
 from ._shell.executor import LocalShellExecutor, ShellExecutor
@@ -32,47 +34,66 @@ def _shell_timeout_seconds(timeout: object) -> float:
 
 async def run_shell(
     command: str,
-    workdir: str,
+    workdir: str | None = None,
     timeout: int = SHELL_TIMEOUT_MS,
+    workspace: Path | None = None,
     shell_executor: ShellExecutor | None = None,
+    spill_path: Path | None = None,
 ) -> str:
     """Run a shell command; timeout is in milliseconds (bounded).
 
-    Argument validation and result formatting stay here; the actual process is
-    owned by the injected executor, so a sandbox backend can replace the local
-    one without changing the tool contract.
+    Argument validation and result formatting stay here; process execution is
+    owned by the injected executor.
     """
-    # The model supplies an absolute workdir. The seatbelt profile remains the
-    # shell boundary and limits writes to the workspace/temp roots.
     if not isinstance(command, str):
         raise ValueError("command must be a string")
-    cwd = absolute_path(workdir)
+    if workdir is None:
+        if workspace is None:
+            raise ValueError("workdir is required when workspace is not provided")
+        cwd = Path(workspace).resolve()
+    else:
+        cwd = absolute_path(workdir)
     if not cwd.is_dir():
         raise NotADirectoryError(f"Working directory does not exist: {cwd}")
     timeout_seconds = _shell_timeout_seconds(timeout)
-    # The session injects its selected backend through ToolManager. Direct
-    # callers (tests, hosts) default to the local backend.
     executor = (
         shell_executor if shell_executor is not None else LocalShellExecutor()
     )
 
-    # Backends return an unformatted ShellResult. Keep timeout/exit-code/output
-    # formatting here so local, seatbelt, and future backends share one
-    # model-facing contract.
-    result = await executor.run(command, cwd, timeout_seconds)
+    # Executors return an unformatted ShellResult so timeout/exit-code/output
+    # formatting keeps one model-facing contract.
+    result = await executor.run(
+        command, cwd, timeout_seconds, spill_path=spill_path
+    )
     if result.timed_out:
         message = f"Error: command timed out after {int(timeout_seconds * 1000)} ms"
         partial = result.output.rstrip()
+        if result.spill_path is not None:
+            cap_note = " (truncated at spill cap)" if result.spill_capped else ""
+            message += (
+                f"\n... (partial output saved to {result.spill_path} "
+                f"({result.spill_lines} lines){cap_note} — "
+                "use read tool with offset/limit to inspect) ..."
+            )
         return f"{message}\n{partial}" if partial else message
     output = result.output.rstrip()
     if result.truncated:
         # One honest marker: the executor counted the bytes it had to drop,
         # and head+tail+marker stays under MAX_OUTPUT_CHARS so the dispatcher
         # cap never truncates this a second time.
-        marker = (
-            f"... (output truncated: {result.omitted_bytes} bytes omitted; "
-            f"head and tail kept) ..."
-        )
+        if result.spill_path is not None:
+            cap_note = " (truncated at spill cap)" if result.spill_capped else ""
+            marker = (
+                f"... (output truncated: {result.omitted_bytes} bytes omitted; "
+                f"full output saved to {result.spill_path} "
+                f"({result.spill_lines} lines){cap_note} — "
+                "use read tool with offset/limit to inspect) ..."
+            )
+        else:
+            marker = (
+                f"... (output truncated: {result.omitted_bytes} bytes omitted; "
+                f"head and tail kept) ..."
+            )
         # rstrip() can shrink a whitespace-heavy tail below head+tail; slicing
         # then would overlap and duplicate text. Keep it whole in that case.
         if len(output) > SHELL_HEAD_CHARS + SHELL_TAIL_CHARS:
@@ -92,12 +113,11 @@ SHELL_TOOL_NAME = "shell"
 SHELL_TOOL = Tool(
     name=SHELL_TOOL_NAME,
     description=(
-        "Run a shell command and return its output. It runs through the configured "
-        "shell backend; see `shell_backend` in `<agent status>`. Use absolute "
-        "paths; the sandbox backend governs what the command can access. Prefer "
-        "dedicated tools; use shell only for operations that truly need it, "
-        "such as tests, builds, git, or package managers. "
-        "workdir sets the working directory (do not use cd); "
+        "Run a shell command and return its output in the local shell. "
+        "Use absolute paths. Prefer dedicated tools; use shell only for "
+        "operations that truly need it, such as tests, builds, git, or package "
+        "managers. workdir sets the working directory (optional, defaults to "
+        "the workspace; do not use cd); "
         f"timeout is in milliseconds (default {SHELL_TIMEOUT_MS}, max {SHELL_TIMEOUT_MAX_MS})."
     ),
     parameters={
@@ -113,7 +133,9 @@ SHELL_TOOL = Tool(
             },
             "workdir": {
                 "type": "string",
-                "description": "Absolute working directory",
+                "description": (
+                    "Absolute working directory (optional; defaults to the workspace)"
+                ),
             },
             "timeout": {
                 "type": "integer",
@@ -125,10 +147,10 @@ SHELL_TOOL = Tool(
                 ),
             },
         },
-        "required": ["command", "workdir"],
+        "required": ["command"],
     },
     func=run_shell,
     capability=ToolCapability.EXEC_SHELL,
     path_args=("workdir",),
-    inject=("shell_executor",),
+    inject=("workspace", "shell_executor", "spill_path"),
 )

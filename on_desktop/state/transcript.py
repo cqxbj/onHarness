@@ -71,6 +71,7 @@ class AssistantItem:
     body: list[Segment | ToolGroup]  # committed, in time order
     live: Segment | None  # streaming reply, always rendered last
     loop: bool = False  # owns this turn's tool loop
+    duration_seconds: int | None = None  # elapsed work seconds for this turn
 
 
 Item = UserItem | NoteItem | AssistantItem
@@ -226,7 +227,9 @@ def set_tool_result(
     return t
 
 
-def end_turn(t: Transcript) -> Transcript:
+def end_turn(
+    t: Transcript, duration_seconds: int | None = None
+) -> Transcript:
     """Finalize the open reply; an empty card is dropped, not hidden."""
     items = list(t.items)
     last = items[-1] if items else None
@@ -240,6 +243,17 @@ def end_turn(t: Transcript) -> Transcript:
             items.pop()
         else:
             items[-1] = replace(last, live=None)
+    if duration_seconds is not None:
+        # Stamp the turn's elapsed work time onto its first assistant item so
+        # the collapsed process header keeps its duration after turn end/reload.
+        start = _turn_start(items)
+        for i in range(start, len(items)):
+            item = items[i]
+            if isinstance(item, AssistantItem):
+                items[i] = replace(
+                    item, duration_seconds=max(0, int(duration_seconds))
+                )
+                break
     return replace(t, items=items)
 
 

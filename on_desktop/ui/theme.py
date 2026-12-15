@@ -16,6 +16,13 @@ import flet as ft
 APPEARANCE_CHOICES: tuple[str, ...] = ("system", "light", "dark")
 DEFAULT_APPEARANCE = "system"
 DEFAULT_ACCENT = "violet"
+FONT_SIZE_CHOICES: tuple[str, ...] = ("small", "medium", "large")
+DEFAULT_FONT_SIZE = "medium"
+FONT_SIZE_SCALES: dict[str, float] = {
+    "small": 0.9,
+    "medium": 1.0,
+    "large": 1.15,
+}
 
 SIDEBAR_WIDTH = 248
 
@@ -162,6 +169,11 @@ class Palette:
     red: str
     code_bg: str
     shadow: str
+    font_scale: float = 1.0
+
+    def fs(self, size: float) -> float:
+        """Scale a base font size by the active typography preference."""
+        return round(size * self.font_scale, 1)
 
     @property
     def is_dark(self) -> bool:
@@ -233,11 +245,14 @@ def mono_style(
     letter_spacing: float | None = None,
     bgcolor: str | None = None,
 ) -> ft.TextStyle:
-    """Shared monospace TextStyle with CJK-safe fallback."""
+    """Shared monospace TextStyle with CJK-safe fallback.
+
+    ``size`` is an unscaled base size; it is scaled by ``palette.fs``.
+    """
     return ft.TextStyle(
         font_family=MONO_FONT,
         font_family_fallback=MONO_FALLBACK,
-        size=size,
+        size=palette.fs(size),
         color=color or palette.text_secondary,
         weight=weight,
         height=height,
@@ -278,10 +293,12 @@ def segmented_button_style(palette: Palette) -> ft.ButtonStyle:
         },
         text_style={
             ft.ControlState.SELECTED: ft.TextStyle(
-                size=12.5, weight=ft.FontWeight.W_600, letter_spacing=-0.1
+                size=palette.fs(12.5),
+                weight=ft.FontWeight.W_600,
+                letter_spacing=-0.1,
             ),
             ft.ControlState.DEFAULT: ft.TextStyle(
-                size=12.5, weight=ft.FontWeight.W_500
+                size=palette.fs(12.5), weight=ft.FontWeight.W_500
             ),
         },
         overlay_color=ft.Colors.with_opacity(0.05, palette.accent),
@@ -339,7 +356,9 @@ def build_flet_theme(palette: Palette) -> ft.Theme:
         ),
         tooltip_theme=ft.TooltipTheme(
             text_style=ft.TextStyle(
-                size=11.5, color="#f2f4f8", weight=ft.FontWeight.W_400
+                size=palette.fs(11.5),
+                color="#f2f4f8",
+                weight=ft.FontWeight.W_400,
             ),
             padding=ft.Padding.symmetric(horizontal=9, vertical=5),
             decoration=ft.BoxDecoration(
@@ -379,8 +398,12 @@ def resolve_brightness(appearance: str, platform_brightness: object = None) -> s
     return "dark" if "dark" in str(raw).lower() else "light"
 
 
-def build_palette(brightness: str, accent_key: str = DEFAULT_ACCENT) -> Palette:
-    """Build a resolved palette for one brightness and accent."""
+def build_palette(
+    brightness: str,
+    accent_key: str = DEFAULT_ACCENT,
+    font_size: str = DEFAULT_FONT_SIZE,
+) -> Palette:
+    """Build a resolved palette for one brightness, accent, and font size."""
     brightness = "light" if brightness == "light" else "dark"
     base = _LIGHT_BASE if brightness == "light" else _DARK_BASE
     accent = ACCENTS.get(accent_key, ACCENTS[DEFAULT_ACCENT])
@@ -392,6 +415,7 @@ def build_palette(brightness: str, accent_key: str = DEFAULT_ACCENT) -> Palette:
         accent=accent_color,
         accent_text=accent_text,
         accent_soft=accent_soft,
+        font_scale=font_size_scale(font_size),
         **base,
     )
 
@@ -400,11 +424,13 @@ def resolve_palette(
     appearance: str,
     accent_key: str,
     platform_brightness: object = None,
+    font_size: str = DEFAULT_FONT_SIZE,
 ) -> Palette:
-    """Resolve configured appearance/accent against the OS brightness."""
+    """Resolve configured appearance, accent, and font size against the OS brightness."""
     return build_palette(
         resolve_brightness(appearance, platform_brightness),
         accent_key,
+        font_size=font_size,
     )
 
 
@@ -418,9 +444,23 @@ def accent_label(accent_key: str) -> str:
     return ACCENTS.get(accent_key, ACCENTS[DEFAULT_ACCENT]).label
 
 
+def font_size_label(font_size: str) -> str:
+    return {"small": "Small", "medium": "Medium", "large": "Large"}.get(
+        font_size, "Medium"
+    )
+
+
+def font_size_scale(font_size: str) -> float:
+    return FONT_SIZE_SCALES[normalize_font_size(font_size)]
+
+
 def normalize_appearance(appearance: str) -> str:
     return appearance if appearance in APPEARANCE_CHOICES else DEFAULT_APPEARANCE
 
 
 def normalize_accent(accent_key: str) -> str:
     return accent_key if accent_key in ACCENTS else DEFAULT_ACCENT
+
+
+def normalize_font_size(font_size: str) -> str:
+    return font_size if font_size in FONT_SIZE_CHOICES else DEFAULT_FONT_SIZE

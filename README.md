@@ -1,4 +1,4 @@
-# On Harness
+# onHarness
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white&amp;style=flat-square" alt="Python 3.11+">
@@ -9,11 +9,11 @@
 
 A local-first coding-agent harness built from scratch in Python with a Flet
 desktop app on top — driving any OpenAI-compatible model through a streaming
-agent loop with tools, permissions, sandboxing, subagents, skills, MCP, and
+agent loop with tools, permissions, subagents, skills, MCP, and
 session persistence.
 
 <p align="center">
-  <img src="assets/home.png" alt="On Harness desktop app" width="860">
+  <img src="assets/home.png" alt="onHarness desktop app" width="860">
 </p>
 
 ## Architecture
@@ -55,29 +55,26 @@ manage app-level lifecycle and create conversations through `Engine`, then
 operate on each conversation through its `Session` handle and callbacks, while
 all internal implementation stays behind `on_core/_internal`.
 
-## What's already working
+## Features
 
 - **Agent loop & built-in tools.** Streaming responses with `read`, `write`,
-  `edit`, `glob`, `grep`, and `shell` (with bounded output and cancellation).
+  `edit`, `glob`, `grep`, and `shell` (bounded output with overflow spill and
+  cancellation).
+- **Modes & permissions.** `plan` (read-only), `build` (workspace edits with
+  command/external confirmation), and `auto` (autonomous execution under rules),
+  with session-scoped approvals and live-reloaded `permissions.json` rules.
 - **Opt-in web access.** Per-session **Web** toggle (off by default) enabling
   read-only `web_search` and `web_fetch` in parallel.
-- **Permissions & shell sandbox.** `build` (implementation) and `plan`
-  (read-only) modes, outside-workspace confirmation, destructive command
-  prompts, and macOS seatbelt sandboxing (`require` by default).
 - **Subagents.** Isolated child sessions (`explore` read-only agent) running in
-  parallel batches and returning a single report to the parent.
+  parallel batches and returning a summary to the parent.
 - **Skills, project instructions & compaction.** Workspace `AGENTS.md`,
   on-demand project/user skills (`/skill/<name>`), `@file` mentions, and
   automatic/manual context compaction.
-- **MCP client.** Connect external MCP servers (`stdio`, `streamable_http`,
-  `sse`) configured via `mcp.json` or **Settings → MCP**, exposed to the model
-  through cache-friendly `mcp_list` / `mcp_call` tools (build mode with
-  per-server approval).
-- **Session persistence.** Atomic JSON persistence for primary conversations,
-  tabs, history, usage, and transcripts, restored automatically on launch.
-- **Desktop UI.** Declarative Flet app supporting multiple concurrent
-  conversations per window, streaming reasoning/tool cards, approval diffs,
-  a managed Playwright Chromium browser, and in-app settings.
+- **MCP client.** External `stdio` / `streamable_http` / `sse` MCP servers via
+  `mcp.json` or **Settings → MCP**, exposed through `mcp_list` and `mcp_call`.
+- **Session persistence & Desktop UI.** Atomic JSON session persistence,
+  multi-conversation tabs, streaming reasoning/tool cards, approval diffs, and an
+  isolated Playwright Chromium browser.
 
 ## Getting started
 
@@ -88,43 +85,15 @@ python -m pip install -r requirements.txt
 python -m on_desktop
 ```
 
-On first launch, open **Settings → Connection** and add a named connection:
-pick a provider preset (OpenCode, DeepSeek, OpenAI, or Custom), then set the
-model, API key, and optional `base_url`. Several connections can stay saved at
-once; each conversation picks its provider and model from the chip in the
-composer, and new conversations use the default connection.
+On first launch, open **Settings → Connection** to add a provider connection
+(OpenCode, DeepSeek, OpenAI, or any OpenAI-compatible endpoint). Shell command
+rules can be inspected and customized in **Settings → Permissions** or directly
+in `permissions.json`.
 
-When running from the checkout, all user files live in the project-local
-`.on-harness/` directory (git-ignored), so development never touches installed
-app data. Packaged builds use `~/.on-harness/` (macOS/Linux) or
-`%APPDATA%\.on-harness\` (Windows):
+Runtime data is stored in `.on-harness/` inside the repository:
 
-- `config.json` — connections (provider, base URL, model, API key), context limits, and shell sandbox mode (`config.example.json`)
-- `desktop.json` — window, theme, and workspace (`on_desktop/desktop.example.json`)
-- `mcp.json` — MCP server definitions (`mcp.example.json`)
-- `skills/` and `sessions/` — user-level skills and saved conversations
-- `browsers/` and `browser-profile/` — managed Playwright Chromium binary (downloaded on demand) and isolated browser profile
-
-To build a macOS app bundle (requires Xcode):
-
-```bash
-flet build macos
-```
-
-### Managed Chromium browser
-
-The **Browser** entry launches a dedicated Playwright-managed Chromium runtime
-(macOS, Windows, and Linux) rather than attaching to system browsers:
-
-- **On-demand Chromium binary:** Downloaded once from the Browser page into
-  `.on-harness/browsers/` (checkout) or `~/.on-harness/browsers/` /
-  `%APPDATA%\.on-harness\browsers\` (packaged builds).
-- **Isolated browser data:** All HTTP cache, `localStorage`, IndexedDB, and
-  cookies (including `HttpOnly` login sessions) live exclusively inside
-  `.on-harness/browser-profile/` (checkout) or `~/.on-harness/browser-profile/`
-  / `%APPDATA%\.on-harness\browser-profile\` (packaged builds) — completely
-  separate from Safari, Chrome, Edge, or Firefox.
-- **Full cleanup:** Click **Clear** in the Browser toolbar (or **Clear data**)
-  to close Chromium and completely wipe `browser-profile/` with zero leftover
-  cache, cookies, or login state. You can also reveal or delete the folder
-  directly after closing the browser.
+- `config.json` — connections and context limits (`config.example.json`)
+- `desktop.json` — window, theme, and UI preferences (`on_desktop/desktop.example.json`)
+- `mcp.json` — MCP servers (`mcp.example.json`)
+- `permissions.json` — shell `deny` / `confirm` / `allow` rules (`permissions.example.json`)
+- `skills/`, `sessions/`, `browsers/`, `browser-profile/` — skills, saved conversations, and isolated Chromium data

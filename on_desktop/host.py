@@ -50,24 +50,51 @@ from .state.ui_state import (
     ActivitySnapshot,
     BrowserSnapshot,
     Page,
+    ProjectItem,
     SessionTab,
     Suggestion,
     Suggestions,
     UiState,
 )
-from .ui.approval import approval_content, approval_title
+from .ui.dialogs import (
+    build_approval_dialog,
+    build_new_project_dialog,
+    build_remove_project_dialog,
+)
+from .ui.dropdown import build_autocomplete_dropdown
 from .ui.theme import (
-    MONO_FONT,
-    SIDEBAR_WIDTH,
     Palette,
     build_flet_theme,
-    content_width_for,
-    mono_style,
     normalize_accent,
     normalize_appearance,
-    popover_shadow,
+    normalize_font_size,
     resolve_palette,
 )
+
+
+def _normalize_project_path(path: str | Path) -> str:
+    """Return a canonical absolute path string for project deduplication."""
+    candidate = Path(path).expanduser()
+    try:
+        return str(candidate.resolve())
+    except OSError:
+        return str(candidate)
+
+
+def _resolve_new_project_dir(parent: str | Path, name: str) -> Path:
+    """Validate and resolve a new project folder path without creating it."""
+    folder_name = name.strip()
+    if not folder_name:
+        raise ValueError("Enter a project name.")
+    if folder_name in {".", ".."} or "/" in folder_name or "\\" in folder_name:
+        raise ValueError("Use a single folder name without path separators.")
+    parent_dir = Path(parent).expanduser()
+    if not parent_dir.is_dir():
+        raise ValueError("Choose an existing parent folder.")
+    target = parent_dir / folder_name
+    if target.exists():
+        raise ValueError(f"'{folder_name}' already exists in this folder.")
+    return target
 
 
 def _open_directory(path: Path) -> None:
@@ -84,6 +111,21 @@ def _open_directory(path: Path) -> None:
     )
 
 
+def configure_window(page: ft.Page, config: DesktopConfig) -> None:
+    """Apply initial desktop window size, minimum bounds, and macOS chrome."""
+    window = page.window
+    window.width = config.window_width
+    window.height = config.window_height
+    window.min_width = 960
+    window.min_height = 640
+    window.prevent_close = True
+    if sys.platform == "darwin":
+        # Native macOS unified chrome: traffic lights sit directly inside
+        # the sidebar/topbar drag band with no separate OS titlebar strip.
+        window.title_bar_hidden = True
+        window.title_bar_buttons_hidden = False
+
+
 @dataclass
 class _SessionEntry:
     """One open conversation: its core Session and frontend run state."""
@@ -98,6 +140,7 @@ class _SessionEntry:
     task: TaskFuture | None = None
     activity_started: float | None = None
     activity_last_seconds: int | None = None
+    work_finished_seconds: int | None = None
     activity_phase: str = "Thinking"
     activity_waiting: bool = False
     activity_agents: set[str] = field(default_factory=set)
@@ -146,6 +189,13 @@ class DesktopHost:
             )
         self.desktop_config = desktop_config
         self.desktop_path = desktop_path
+        self._projects: list[str] = []
+        for saved_project in desktop_config.projects:
+            self._track_project(saved_project)
+        if desktop_config.workspace:
+            self._track_project(desktop_config.workspace)
+        for entry in self._entries.values():
+            self._track_project(str(entry.session.snapshot()["workspace"]))
         self.composer_input: ft.TextField | None = None
         self.browser = BrowserManager(
             engine.config_dir,
@@ -250,7 +300,7 @@ class DesktopHost:
         try:
             self.engine.save_session(
                 entry.session.session_id,
-                extra={
+                metadata={
                     "title": entry.title,
                     "last_active_at": float(entry.last_active_at),
                     "transcript": encode_transcript(entry.transcript),
@@ -315,13 +365,45 @@ class DesktopHost:
             normalize_appearance(self.desktop_config.appearance),
             normalize_accent(self.desktop_config.accent),
             self.page.platform_brightness,
+            normalize_font_size(self.desktop_config.font_size),
         )
+
+    def _track_project(self, path: str | Path) -> str:
+        """Record a project directory in ``self._projects`` (deduplicated)."""
+        key = _normalize_project_path(path)
+        if key not in self._projects:
+            self._projects.append(key)
+        return key
+
+    def _save_projects_config(
+        self,
+        *,
+        workspace: str | None | object = ...,
+    ) -> None:
+        """Persist the tracked project list (and optional active workspace)."""
+        if workspace is ...:
+            updated = replace(
+                self.desktop_config,
+                projects=tuple(self._projects),
+            )
+        else:
+            updated = replace(
+                self.desktop_config,
+                workspace=workspace,  # type: ignore[arg-type]
+                projects=tuple(self._projects),
+            )
+        self.desktop_config = updated
+        save_desktop_config(self.desktop_path, self.desktop_config)
+        if self._set_desktop is not None:
+            self._set_desktop(self.desktop_config)
 
     def _snapshot(self) -> UiState:
         entry = self.active
         view = entry.session.snapshot()
         workspace = Path(str(view["workspace"]))
+        active_ws_key = _normalize_project_path(workspace)
         tabs: list[SessionTab] = []
+        sessions_by_key: dict[str, list[SessionTab]] = {}
         for item in self._entries.values():
             # Uncommitted blank drafts live in the main area only and do not
             # appear in the sidebar until the user sends a message.
@@ -329,18 +411,39 @@ class DesktopHost:
                 continue
             item_view = item.session.snapshot()
             item_workspace = Path(str(item_view["workspace"]))
-            tabs.append(
-                SessionTab(
-                    id=item.session.session_id,
-                    title=item.title or "New conversation",
-                    workspace_name=item_workspace.name or str(item_workspace),
-                    workspace_path=format_workspace(item_workspace),
-                    active=item is entry,
-                    busy=item.busy,
-                    unseen=item.unseen,
-                    last_active_at=item.last_active_at,
+            item_key = _normalize_project_path(item_workspace)
+            tab = SessionTab(
+                id=item.session.session_id,
+                title=item.title or "New conversation",
+                workspace_name=item_workspace.name or str(item_workspace),
+                workspace_path=format_workspace(item_workspace),
+                active=item is entry,
+                busy=item.busy,
+                unseen=item.unseen,
+                last_active_at=item.last_active_at,
+            )
+            tabs.append(tab)
+            sessions_by_key.setdefault(item_key, []).append(tab)
+        ordered_keys: list[str] = list(self._projects)
+        for key in sessions_by_key:
+            if key not in ordered_keys:
+                ordered_keys.append(key)
+        projects: list[ProjectItem] = []
+        for key in ordered_keys:
+            ws_path = Path(key)
+            proj_tabs = tuple(sessions_by_key.get(key, ()))
+            projects.append(
+                ProjectItem(
+                    name=ws_path.name or key,
+                    path=format_workspace(ws_path),
+                    raw_path=key,
+                    active=any(t.active for t in proj_tabs)
+                    or key == active_ws_key,
+                    sessions=proj_tabs,
                 )
             )
+        perms = self.engine.permissions()
+        perms["path"] = format_workspace(self.engine.permissions_config_path)
         return UiState(
             busy=entry.busy,
             page=self._page,
@@ -369,14 +472,15 @@ class DesktopHost:
             ),
             activity=self._activity_snapshot(entry),
             title=entry.title or "New conversation",
+            projects=tuple(projects),
             sessions=tuple(tabs),
-            shell_backend=str(view["shell_backend"]),
             skills=entry.session.skills(),
             user_skills_path=format_workspace(self.engine.skills_dir),
             config_dir=format_workspace(self.engine.config_dir),
             any_busy=any(item.busy for item in self._entries.values()),
             mcp_servers=self.engine.mcp_servers(),
-            mcp_config_path=format_workspace(self.engine.mcp_path),
+            mcp_config_path=format_workspace(self.engine.mcp_config_path),
+            permissions=perms,
             browser=self.browser.snapshot,
         )
 
@@ -401,10 +505,8 @@ class DesktopHost:
         self._set_transcript(lambda _t: self.active.transcript)
 
     def after_bind(self) -> None:
-        """First-render follow-up: open settings or focus the composer."""
-        if not self.configured:
-            self.open_settings()
-        else:
+        """First-render follow-up: focus the composer once a model is configured."""
+        if self.configured:
             self.page.run_task(self._focus_composer)
 
     def _push(self, **changes: object) -> None:
@@ -424,6 +526,11 @@ class DesktopHost:
                 model_calls=entry.activity_model_calls,
             )
         elapsed = max(0, int(time.monotonic() - entry.activity_started))
+        work_seconds = (
+            entry.work_finished_seconds
+            if entry.work_finished_seconds is not None
+            else elapsed
+        )
         return ActivitySnapshot(
             active=True,
             elapsed_seconds=elapsed,
@@ -433,6 +540,7 @@ class DesktopHost:
             tool_calls=entry.activity_tool_calls,
             agent_calls=entry.activity_agent_calls,
             model_calls=entry.activity_model_calls,
+            work_seconds=work_seconds,
         )
 
     def _update_activity(
@@ -452,6 +560,20 @@ class DesktopHost:
             self._push(activity=self._activity_snapshot(entry))
 
     def _text(self, entry: _SessionEntry, kind: str, delta: str) -> None:
+        if entry.activity_started is not None:
+            if kind == "answer" and delta.strip():
+                # Freeze the process timer as soon as answer prose starts
+                # streaming; if a tool call follows, _on_tool resumes it.
+                if entry.work_finished_seconds is None:
+                    entry.work_finished_seconds = max(
+                        0, int(time.monotonic() - entry.activity_started)
+                    )
+                    if entry.session.session_id == self._active_id:
+                        self._push(activity=self._activity_snapshot(entry))
+            elif kind == "thinking" and delta and entry.work_finished_seconds is not None:
+                entry.work_finished_seconds = None
+                if entry.session.session_id == self._active_id:
+                    self._push(activity=self._activity_snapshot(entry))
         stream = entry.stream
         if stream is not None:
             stream.emit_text(kind, delta)
@@ -465,12 +587,8 @@ class DesktopHost:
 
     async def _start_session(self, entry: _SessionEntry) -> None:
         await entry.session.open(
-            on_content=lambda text: self._text(entry, "answer", text),
-            on_thinking=(
-                lambda text: self._text(entry, "thinking", text)
-                if self.desktop_config.show_thinking
-                else None
-            ),
+            on_text=lambda text: self._text(entry, "answer", text),
+            on_thinking=lambda text: self._text(entry, "thinking", text),
             on_tool=lambda name, args, call_id: self._on_tool(
                 entry, name, args, call_id
             ),
@@ -478,7 +596,7 @@ class DesktopHost:
             on_tool_result=lambda name, output, call_id: self._on_tool_result(
                 entry, name, output, call_id
             ),
-            on_note=lambda text: self._event(entry, add_note, text),
+            on_notice=lambda text: self._event(entry, add_note, text),
             on_usage=lambda: self._on_usage(entry),
         )
 
@@ -491,7 +609,7 @@ class DesktopHost:
                 activity=self._activity_snapshot(entry),
             )
 
-    async def _on_tool(
+    def _on_tool(
         self,
         entry: _SessionEntry,
         name: str,
@@ -500,6 +618,8 @@ class DesktopHost:
     ) -> None:
         self._event(entry, add_tool, name, args, tool_call_id or "")
         if entry.activity_started is not None:
+            # Any prior prose was a preamble before a tool call; resume ticking.
+            entry.work_finished_seconds = None
             entry.activity_tool_calls += 1
             if name == "subagent":
                 entry.activity_agent_calls += 1
@@ -549,6 +669,7 @@ class DesktopHost:
         # session into components mode, window patches no longer reach the
         # client, so this must happen before render.
         self.page.update()
+        await self._center_window()
 
         self._startup_warnings.extend(await self.engine.open())
 
@@ -569,6 +690,8 @@ class DesktopHost:
         await self._open_session(self._fallback_workspace)
         if not self._entries:
             raise RuntimeError("could not open any session")
+        if not self._projects:
+            self._track_project(self._fallback_workspace)
         if self._startup_warnings:
             self._event(self.active, add_note, "\n".join(self._startup_warnings))
             self._startup_warnings.clear()
@@ -578,25 +701,24 @@ class DesktopHost:
         self.snapshot = self._snapshot()
 
     def _configure_page(self) -> None:
-        self.page.title = "On Harness"
+        self.page.title = "onHarness"
         self._apply_theme_properties()
         self.page.padding = 0
         self.page.spacing = 0
         self.page.on_platform_brightness_change = self._on_brightness_change
         self.page.on_resize = self._on_resize
 
-        window = self.page.window
-        window.width = self.desktop_config.window_width
-        window.height = self.desktop_config.window_height
-        window.min_width = 1080
-        window.min_height = 640
-        window.prevent_close = True
-        if sys.platform == "darwin":
-            # Native macOS unified chrome: traffic lights sit directly inside
-            # the sidebar/topbar drag band with no separate OS titlebar strip.
-            window.title_bar_hidden = True
-            window.title_bar_buttons_hidden = False
-        window.on_event = self._on_window_event
+        configure_window(self.page, self.desktop_config)
+        self.page.window.on_event = self._on_window_event
+
+    async def _center_window(self) -> None:
+        center = getattr(self.page.window, "center", None)
+        if not callable(center):
+            return
+        try:
+            await asyncio.wait_for(center(), timeout=1.0)
+        except Exception:  # noqa: BLE001 - best-effort window positioning
+            pass
 
     def _apply_theme_properties(self) -> None:
         palette = self._palette()
@@ -652,20 +774,31 @@ class DesktopHost:
         # Sending the first message promotes a blank draft into a real session
         # so it immediately appears in the sidebar and persists at turn end.
         entry.draft = False
+        ws_key = self._track_project(str(session.snapshot()["workspace"]))
+        if ws_key not in self.desktop_config.projects:
+            self._save_projects_config()
         self._set_busy(entry, True)
         self._event(entry, add_user, text)
         if entry.title is None:
             entry.title = title_from_text(text)
         self._refresh()
+        note: str | None = None
         try:
             await session.submit(text)
         except asyncio.CancelledError:
-            self._event(entry, add_note, "Task cancelled")
+            note = "Task cancelled"
             raise
         except Exception as exc:  # noqa: BLE001 - keep the turn loop alive
-            self._event(entry, add_note, f"{type(exc).__name__}: {exc}")
+            note = f"{type(exc).__name__}: {exc}"
         finally:
-            self._event(entry, end_turn)
+            elapsed: int | None = None
+            if entry.work_finished_seconds is not None:
+                elapsed = entry.work_finished_seconds
+            elif entry.activity_started is not None:
+                elapsed = max(0, int(time.monotonic() - entry.activity_started))
+            self._event(entry, end_turn, elapsed)
+            if note is not None:
+                self._event(entry, add_note, note)
             self._set_busy(entry, False)
             self._save_entry(entry)
             self._refresh()
@@ -681,7 +814,7 @@ class DesktopHost:
         self._event(entry, add_note, "Compacting context…")
         try:
             # compact emits the result note itself (success / failure /
-            # nothing-to-compact) through on_note, so the UI only displays strings.
+            # nothing-to-compact) through on_notice, so the UI only displays strings.
             await session.compact()
         except asyncio.CancelledError:
             # History is replaced only after a successful summary, so a
@@ -710,6 +843,138 @@ class DesktopHost:
             else Path(str(self.active.session.snapshot()["workspace"]))
         )
         await self._open_session(target)
+        if workspace is not None:
+            key = self._track_project(target)
+            if (
+                self.desktop_config.workspace != key
+                or key not in self.desktop_config.projects
+            ):
+                self._save_projects_config(workspace=key)
+            self._refresh()
+
+    async def _activate_workspace(self, workspace: Path) -> None:
+        """Open a fresh draft session in ``workspace`` and remember it."""
+        if self._closing:
+            return
+        if self._page != "chat":
+            self.close_page()
+        await self._open_session(workspace)
+        key = self._track_project(workspace)
+        self._save_projects_config(workspace=key)
+        self._refresh()
+
+    def open_project_folder(self, path: str | Path) -> None:
+        """Reveal a tracked project folder in the OS file manager."""
+        target = Path(path).expanduser()
+        if target.is_dir():
+            _open_directory(target)
+
+    def _entries_for_project(
+        self, normalized_path: str
+    ) -> list[tuple[str, _SessionEntry]]:
+        return [
+            (sid, item)
+            for sid, item in self._entries.items()
+            if _normalize_project_path(str(item.session.snapshot()["workspace"]))
+            == normalized_path
+        ]
+
+    def request_remove_project(self, path: str | Path) -> None:
+        """Remove a project from onHarness (never deletes files on disk).
+
+        Empty projects are removed immediately; projects with saved
+        conversations show a confirmation dialog first.
+        """
+        if self._closing:
+            return
+        target = _normalize_project_path(path)
+        matching = self._entries_for_project(target)
+        if any(item.busy for _, item in matching):
+            self._event(
+                self.active,
+                add_note,
+                "Stop running conversations in this project before removing it.",
+            )
+            return
+        committed = [item for _, item in matching if not item.draft]
+        if not committed:
+            self.page.run_task(self.remove_project, target)
+            return
+
+        name = Path(target).name or target
+        closed = False
+
+        def close_dialog() -> None:
+            nonlocal closed
+            if not closed:
+                closed = True
+                self.page.pop_dialog()
+
+        def confirm() -> None:
+            close_dialog()
+            self.page.run_task(self.remove_project, target)
+
+        self.page.show_dialog(
+            build_remove_project_dialog(
+                self._palette(),
+                name=name,
+                display_path=format_workspace(target),
+                session_count=len(committed),
+                on_cancel=close_dialog,
+                on_confirm=confirm,
+            )
+        )
+
+    async def remove_project(self, path: str | Path) -> None:
+        """Unregister a project and delete its saved conversation records only.
+
+        Never touches files inside the project directory on disk.
+        """
+        if self._closing:
+            return
+        target = _normalize_project_path(path)
+        matching = self._entries_for_project(target)
+        if any(item.busy for _, item in matching):
+            return
+
+        self._projects = [p for p in self._projects if p != target]
+        matching_ids = {sid for sid, _ in matching}
+        need_replacement = self._active_id in matching_ids or len(
+            matching_ids
+        ) >= len(self._entries)
+        next_workspace = (
+            Path(self._projects[0])
+            if self._projects
+            else self._fallback_workspace
+        )
+        if need_replacement:
+            # Open a replacement draft before dropping the removed project's
+            # sessions so the host always keeps one live active session.
+            await self._open_session(next_workspace)
+
+        for sid, item in matching:
+            if sid not in self._entries:
+                continue
+            del self._entries[sid]
+            if self._persist and item.persisted:
+                try:
+                    self.engine.delete_session(sid)
+                except Exception as exc:  # noqa: BLE001 - record is orphaned
+                    self._note_active_failure("Could not delete session", exc)
+            await self._close_quietly(item.session)
+
+        saved_ws = self.desktop_config.workspace
+        next_saved_ws = (
+            self._projects[0] if self._projects else None
+            if saved_ws is None or _normalize_project_path(saved_ws) == target
+            else saved_ws
+        )
+        self._save_projects_config(workspace=next_saved_ws)
+        if need_replacement and self._entries:
+            if self._set_transcript is not None:
+                self._set_transcript(lambda _t: self.active.transcript)
+            self._seed_composer("")
+        self._refresh()
 
     async def pick_workspace(self) -> None:
         if self._closing or self._picker is None:
@@ -733,15 +998,79 @@ class DesktopHost:
         if not workspace.is_dir():
             self._event(entry, add_note, f"Not a directory: {workspace}")
             return
-        await self._open_session(workspace)
-        self.desktop_config = replace(
-            self.desktop_config,
-            workspace=str(workspace),
+        await self._activate_workspace(workspace)
+
+    async def create_workspace(
+        self, parent: str | Path, name: str
+    ) -> Path:
+        """Create a brand-new project directory and open it as the active workspace."""
+        target = _resolve_new_project_dir(parent, name)
+        target.mkdir(parents=False, exist_ok=False)
+        await self._activate_workspace(target)
+        return target
+
+    def open_new_project_dialog(self) -> None:
+        """Open a modal dialog to create a new project folder and open it."""
+        if self._closing:
+            return
+        current_ws = Path(
+            str(self.active.session.snapshot()["workspace"])
+        ).expanduser()
+        parent_dir = (
+            current_ws.parent
+            if current_ws.parent != current_ws and current_ws.parent.is_dir()
+            else Path.home()
         )
-        save_desktop_config(self.desktop_path, self.desktop_config)
-        if self._set_desktop is not None:
-            self._set_desktop(self.desktop_config)
-        self._refresh()
+        closed = False
+
+        def close_dialog() -> None:
+            nonlocal closed
+            if not closed:
+                closed = True
+                self.page.pop_dialog()
+
+        async def browse_parent() -> None:
+            nonlocal parent_dir
+            if self._picker is None:
+                return
+            try:
+                picked = await self._picker.get_directory_path(
+                    dialog_title="Choose parent folder",
+                    initial_directory=str(parent_dir),
+                )
+            except Exception as exc:  # noqa: BLE001 - platform picker failures
+                set_error(f"Could not open folder picker: {exc}")
+                return
+            if not picked:
+                return
+            chosen = Path(picked).expanduser()
+            if not chosen.is_dir():
+                set_error("Choose an existing parent folder.")
+                return
+            parent_dir = chosen
+            set_location(format_workspace(parent_dir), str(parent_dir))
+
+        def submit(name: str) -> None:
+            try:
+                target = _resolve_new_project_dir(parent_dir, name)
+                target.mkdir(parents=False, exist_ok=False)
+            except (ValueError, OSError) as exc:
+                set_error(str(exc))
+                return
+            close_dialog()
+            self.page.run_task(self._activate_workspace, target)
+
+        dialog, set_location, set_error = build_new_project_dialog(
+            self._palette(),
+            initial_location=format_workspace(parent_dir),
+            initial_tooltip=str(parent_dir),
+            can_browse=self._picker is not None,
+            on_browse=lambda: self.page.run_task(browse_parent),
+            on_submit=submit,
+            on_cancel=close_dialog,
+            on_update=self.page.update,
+        )
+        self.page.show_dialog(dialog)
 
     async def _discard_drafts(self, *, keep: str = "") -> None:
         """Close and drop any unused blank drafts other than ``keep``."""
@@ -928,75 +1257,19 @@ class DesktopHost:
         snap = self.browser.refresh_status()
         self._push(page="browser", browser=snap)
 
-    async def install_browser(self) -> None:
-        await self.browser.install_chromium()
-
-    async def cancel_browser_install(self) -> None:
-        await self.browser.cancel_install()
-
-    async def launch_browser(self, url: str | None = None) -> None:
-        await self.browser.launch(url)
-
-    async def navigate_browser(self, url: str) -> None:
-        await self.browser.navigate(url)
-
-    async def browser_back(self) -> None:
-        await self.browser.go_back()
-
-    async def browser_forward(self) -> None:
-        await self.browser.go_forward()
-
-    async def browser_reload(self) -> None:
-        await self.browser.reload()
-
-    async def browser_home(self) -> None:
-        await self.browser.navigate("")
-
-    async def browser_new_tab(self) -> None:
-        await self.browser.new_tab()
-
-    async def browser_activate_tab(self, index: int) -> None:
-        await self.browser.activate_tab(index)
-
-    async def browser_close_tab(self, index: int) -> None:
-        await self.browser.close_tab(index)
-
-    async def browser_focus(self) -> None:
-        await self.browser.focus_window()
-
-    async def close_browser(self) -> None:
-        await self.browser.close_browser()
-
-    async def clear_browser_data(self) -> None:
-        await self.browser.clear_data()
-
-    def dismiss_browser_message(self) -> None:
-        self.browser.clear_messages()
-
     def open_browser_profile_folder(self) -> None:
         """Open the managed Chromium profile directory in the OS file manager."""
-        self.browser.profile_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            _open_directory(self.browser.profile_dir)
-        except Exception:  # noqa: BLE001 - best-effort OS launcher
-            pass
+        self._open_folder(self.browser.profile_dir, ignore_errors=True)
 
     def open_browser_binaries_folder(self) -> None:
         """Open the managed Chromium binaries directory in the OS file manager."""
-        self.browser.browsers_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            _open_directory(self.browser.browsers_dir)
-        except Exception:  # noqa: BLE001 - best-effort OS launcher
-            pass
+        self._open_folder(self.browser.browsers_dir, ignore_errors=True)
 
     def open_settings(self) -> None:
         if self._closing or any(entry.busy for entry in self._entries.values()):
             return
         self._page = "settings"
-        self._push(
-            page="settings",
-            shell_backend=str(self.session.snapshot()["shell_backend"]),
-        )
+        self._push(page="settings")
 
     def close_page(self) -> None:
         if self._page == "chat":
@@ -1061,7 +1334,7 @@ class DesktopHost:
             items = [
                 Suggestion(
                     f"/{info['path']}{'' if info['executable'] else '/'}  ·  "
-                    f"{info['summary']}",
+                    f"{info['description']}",
                     str(info["path"]),
                     bool(info["executable"]),
                 )
@@ -1162,182 +1435,14 @@ class DesktopHost:
             self._dropdown = None
         suggestions = self._suggestions
         if suggestions is not None and suggestions.items:
-            palette = self._palette()
-            # Sit directly above the composer inside the framed canvas pane.
-            page_width = float(getattr(self.page, "width", 0) or 0)
-            sidebar_w = SIDEBAR_WIDTH if self._sidebar_open else 0
-            left_frame = 0 if self._sidebar_open else 8
-            right_frame = 8
-            if page_width > sidebar_w + left_frame + right_frame:
-                main_width = page_width - sidebar_w - left_frame - right_frame
-                column = content_width_for(
-                    page_width, sidebar_open=self._sidebar_open
-                )
-                side = max(24.0, (main_width - column) / 2)
-                left = sidebar_w + left_frame + side
-                right = right_frame + side
-            else:
-                left = sidebar_w + left_frame + 24
-                right = right_frame + 24
-            lines = min(8, max(1, self._composer_text.count("\n") + 1))
-            bottom = 152 + (lines - 1) * 21
-            is_command = suggestions.mode == "command"
-            mode_icon = (
-                ft.Icons.TERMINAL_ROUNDED
-                if is_command
-                else ft.Icons.INSERT_DRIVE_FILE_OUTLINED
-            )
-            header = ft.Container(
-                content=ft.Row(
-                    [
-                        ft.Text(
-                            "COMMANDS" if is_command else "WORKSPACE FILES",
-                            size=9.5,
-                            weight=ft.FontWeight.W_600,
-                            color=palette.text_tertiary,
-                            style=ft.TextStyle(letter_spacing=1.0),
-                            expand=True,
-                        ),
-                        ft.Text(
-                            "↑↓ navigate · ↵ select",
-                            size=9.5,
-                            font_family=MONO_FONT,
-                            style=mono_style(
-                                palette, size=9.5, color=palette.text_tertiary
-                            ),
-                        ),
-                    ],
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-                padding=ft.Padding.only(left=10, right=10, top=6, bottom=6),
-                border=ft.Border.only(
-                    bottom=ft.BorderSide(1, palette.border)
-                ),
-            )
-            rows = []
-            for index, item in enumerate(suggestions.items):
-                selected = index == self._highlight
-                if is_command and "  ·  " in item.label:
-                    cmd_part, desc_part = item.label.split("  ·  ", 1)
-                    label_controls: list[ft.Control] = [
-                        ft.Text(
-                            cmd_part,
-                            size=12,
-                            font_family=MONO_FONT,
-                            style=mono_style(
-                                palette,
-                                size=12,
-                                weight=ft.FontWeight.W_600,
-                                color=(
-                                    palette.accent
-                                    if selected
-                                    else palette.text
-                                ),
-                            ),
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                        ),
-                        ft.Text(
-                            desc_part,
-                            size=11.5,
-                            color=palette.text_tertiary,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                            expand=True,
-                        ),
-                    ]
-                else:
-                    label_controls = [
-                        ft.Text(
-                            item.label,
-                            size=12,
-                            font_family=MONO_FONT,
-                            style=mono_style(
-                                palette,
-                                size=12,
-                                weight=(
-                                    ft.FontWeight.W_600
-                                    if selected
-                                    else ft.FontWeight.W_400
-                                ),
-                                color=(
-                                    palette.text
-                                    if selected
-                                    else palette.text_secondary
-                                ),
-                            ),
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                            expand=True,
-                        )
-                    ]
-                rows.append(
-                    ft.Container(
-                        content=ft.Row(
-                            [
-                                ft.Container(
-                                    width=2.5,
-                                    height=14,
-                                    border_radius=2,
-                                    bgcolor=(
-                                        palette.accent
-                                        if selected
-                                        else "transparent"
-                                    ),
-                                ),
-                                ft.Icon(
-                                    mode_icon,
-                                    size=14,
-                                    color=(
-                                        palette.accent
-                                        if selected
-                                        else palette.text_tertiary
-                                    ),
-                                ),
-                                *label_controls,
-                            ],
-                            spacing=8,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        ),
-                        padding=ft.Padding.only(
-                            left=6, right=10, top=7, bottom=7
-                        ),
-                        border_radius=7,
-                        ink=True,
-                        bgcolor=(palette.accent_soft if selected else None),
-                        on_click=lambda _e, v=item.value: self.pick_suggestion(v),
-                    )
-                )
-            self._dropdown = ft.Container(
-                content=ft.Column(
-                    [
-                        header,
-                        ft.Container(
-                            content=ft.Column(
-                                rows,
-                                spacing=2,
-                                tight=True,
-                                scroll=ft.ScrollMode.AUTO,
-                                # Grow with content, cap so a long list scrolls
-                                # instead of overflowing the window.
-                                height=min(len(rows) * 35 + 4, 320),
-                            ),
-                            padding=ft.Padding.all(5),
-                        ),
-                    ],
-                    spacing=0,
-                    tight=True,
-                ),
-                left=left,
-                right=right,
-                bottom=bottom,
-                bgcolor=palette.surface_raised
-                if palette.is_dark
-                else palette.surface,
-                border=ft.Border.all(1, palette.border_strong),
-                border_radius=10,
-                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
-                shadow=popover_shadow(palette),
+            self._dropdown = build_autocomplete_dropdown(
+                self._palette(),
+                suggestions=suggestions,
+                highlight=self._highlight,
+                page_width=float(getattr(self.page, "width", 0) or 0),
+                sidebar_open=self._sidebar_open,
+                composer_text=self._composer_text,
+                on_pick=self.pick_suggestion,
             )
             overlay.append(self._dropdown)
         self.page.update()
@@ -1360,8 +1465,8 @@ class DesktopHost:
         entry: _SessionEntry,
         name: str,
         args: dict[str, object],
-    ) -> bool:
-        """Ask the user to approve a mutating tool call."""
+    ) -> str:
+        """Ask the user to approve a tool call (deny, allow_once, or allow_session)."""
         previous_phase = entry.activity_phase
         self._update_activity(
             entry,
@@ -1370,7 +1475,7 @@ class DesktopHost:
         )
         palette = self._palette()
         loop = asyncio.get_running_loop()
-        decision: asyncio.Future[bool] = loop.create_future()
+        decision: asyncio.Future[str] = loop.create_future()
 
         closed = False
 
@@ -1380,75 +1485,19 @@ class DesktopHost:
                 closed = True
                 self.page.pop_dialog()
 
-        def resolve(allowed: bool) -> None:
+        def resolve(choice: str) -> None:
             if decision.done():
                 return
-            decision.set_result(allowed)
+            decision.set_result(choice)
             close_dialog()
 
         view = entry.session.snapshot()
-        dialog = ft.AlertDialog(
-            modal=True,
-            bgcolor=palette.surface,
-            elevation=4,
-            shape=ft.RoundedRectangleBorder(
-                radius=14, side=ft.BorderSide(1, palette.border_strong)
-            ),
-            title_padding=ft.Padding.only(left=22, right=22, top=20, bottom=8),
-            content_padding=ft.Padding.symmetric(horizontal=22, vertical=8),
-            actions_padding=ft.Padding.only(
-                left=22, right=22, top=14, bottom=18
-            ),
-            title=ft.Text(
-                approval_title(name),
-                color=palette.text,
-                size=17,
-                weight=ft.FontWeight.W_700,
-                style=ft.TextStyle(letter_spacing=-0.3),
-            ),
-            content=approval_content(
-                palette,
-                name,
-                args,
-                Path(str(view["workspace"])),
-                str(view["shell_backend"]),
-            ),
-            actions=[
-                ft.OutlinedButton(
-                    "Deny",
-                    style=ft.ButtonStyle(
-                        color=palette.text_secondary,
-                        bgcolor=palette.code_bg,
-                        side=ft.BorderSide(1, palette.border_strong),
-                        shape=ft.RoundedRectangleBorder(radius=9),
-                        padding=ft.Padding.symmetric(
-                            horizontal=18, vertical=11
-                        ),
-                        text_style=ft.TextStyle(
-                            size=12.5, weight=ft.FontWeight.W_500
-                        ),
-                    ),
-                    on_click=lambda _e: resolve(False),
-                ),
-                ft.FilledButton(
-                    "Allow once",
-                    bgcolor=palette.accent,
-                    color=palette.accent_text,
-                    style=ft.ButtonStyle(
-                        elevation=0,
-                        shape=ft.RoundedRectangleBorder(radius=9),
-                        padding=ft.Padding.symmetric(
-                            horizontal=20, vertical=11
-                        ),
-                        text_style=ft.TextStyle(
-                            size=12.5, weight=ft.FontWeight.W_600
-                        ),
-                    ),
-                    on_click=lambda _e: resolve(True),
-                ),
-            ],
-            actions_alignment=ft.MainAxisAlignment.END,
-            on_dismiss=lambda _e: resolve(False),
+        dialog = build_approval_dialog(
+            palette,
+            name=name,
+            args=args,
+            workspace=Path(str(view["workspace"])),
+            on_decision=resolve,
         )
         self.page.show_dialog(dialog)
         try:
@@ -1466,10 +1515,7 @@ class DesktopHost:
     # -- settings callbacks ---------------------------------------------
 
     def save_appearance(self, desktop: DesktopConfig) -> None:
-        self.desktop_config = desktop
-        save_desktop_config(self.desktop_path, desktop)
-        if self._set_desktop is not None:
-            self._set_desktop(desktop)
+        self.save_chat_options(desktop)
         self._apply_theme_properties()
         self.page.update()
 
@@ -1481,9 +1527,9 @@ class DesktopHost:
 
     def _update_core(self, **changes: object) -> None:
         """Persist selected core config fields; Engine pushes them to live sessions."""
-        updated = self.engine.update_config(**changes)  # type: ignore[arg-type]
+        self.engine.update_config(**changes)  # type: ignore[arg-type]
         if self._set_core is not None:
-            self._set_core(updated)
+            self._set_core(self.engine.config)
 
     def save_context(self, changes: Mapping[str, object]) -> None:
         self._update_core(
@@ -1492,69 +1538,84 @@ class DesktopHost:
         )
         self._refresh()
 
-    def _run_connection_action(
+    def _run_settings_action(
         self,
         action: Callable[[], object],
         *,
         success: str,
-        failure: str,
+        closed_message: str = "Settings are not available",
+        busy_message: str | None = None,
+        failure_prefix: str = "",
+        returns_warnings: bool = False,
     ) -> tuple[str, bool]:
-        """Run one synchronous Engine connection mutation and refresh the UI."""
+        """Run one synchronous Engine settings mutation and refresh the UI."""
         if self._closing:
-            return ("Settings are not available", True)
+            return (closed_message, True)
+        if busy_message is not None and any(
+            item.busy for item in self._entries.values()
+        ):
+            return (busy_message, True)
         try:
-            action()
+            result = action()
         except Exception as exc:  # noqa: BLE001 - surface validation/save errors
-            return (f"{failure}: {exc}", True)
+            msg = f"{failure_prefix}: {exc}" if failure_prefix else str(exc)
+            return (msg, True)
         self._refresh()
+        if returns_warnings and isinstance(result, tuple) and result:
+            return ("; ".join(str(item) for item in result), True)
         return (success, False)
 
     def save_connection(
         self,
-        spec: Mapping[str, object],
-        previous_name: str | None = None,
+        connection: Mapping[str, object],
+        existing_name: str | None = None,
         set_default: bool = False,
     ) -> tuple[str, bool]:
         """Add or update one saved connection; returns a (message, error) status."""
-        return self._run_connection_action(
+        return self._run_settings_action(
             lambda: self.engine.save_connection(
-                spec,
-                previous_name=previous_name,
+                connection,
+                existing_name=existing_name,
                 set_default=set_default,
             ),
             success="Saved",
-            failure="Save failed",
+            failure_prefix="Save failed",
         )
 
-    def delete_connection(self, name: str) -> tuple[str, bool]:
+    def delete_connection(self, connection_name: str) -> tuple[str, bool]:
         """Delete one saved connection; returns a (message, error) status."""
-        return self._run_connection_action(
-            lambda: self.engine.delete_connection(name),
+        return self._run_settings_action(
+            lambda: self.engine.delete_connection(connection_name),
             success="Deleted",
-            failure="Delete failed",
+            failure_prefix="Delete failed",
         )
 
-    def set_default_connection(self, name: str) -> tuple[str, bool]:
+    def set_default_connection(
+        self, connection_name: str
+    ) -> tuple[str, bool]:
         """Mark one saved connection as the default; returns a status tuple."""
-        return self._run_connection_action(
-            lambda: self.engine.set_default_connection(name),
+        return self._run_settings_action(
+            lambda: self.engine.set_default_connection(connection_name),
             success="Saved",
-            failure="Update failed",
+            failure_prefix="Update failed",
         )
 
-    def save_shell(self, shell_backend_mode: str) -> str:
-        """Persist sandbox mode, apply it to the live session, return the backend."""
-        self._update_core(shell_backend_mode=shell_backend_mode)
-        self._refresh()
-        return str(self.session.snapshot()["shell_backend"])
+    def _open_folder(self, folder: Path, *, ignore_errors: bool = False) -> None:
+        # The directory may not exist before first use; create it so opening works.
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            _open_directory(folder)
+        except Exception:  # noqa: BLE001 - best-effort OS launcher
+            if not ignore_errors:
+                raise
 
     def open_config_folder(self) -> None:
         """Open the folder holding config.json and desktop.json."""
-        folder = self.engine.config_dir
-        # The files appear only after the first save; opening the folder should
-        # still work before that.
-        folder.mkdir(parents=True, exist_ok=True)
-        _open_directory(folder)
+        self._open_folder(self.engine.config_dir)
+
+    def open_skills_folder(self) -> None:
+        """Open the user skills folder (~/.on-harness/skills)."""
+        self._open_folder(self.engine.skills_dir)
 
     # -- MCP settings callbacks ------------------------------------------
 
@@ -1578,30 +1639,70 @@ class DesktopHost:
 
     async def save_mcp_server(
         self,
-        spec: Mapping[str, object],
-        previous_name: str | None = None,
+        server: Mapping[str, object],
+        existing_name: str | None = None,
     ) -> tuple[str, bool]:
         return await self._run_mcp_action(
-            lambda: self.engine.save_mcp_server(spec, previous_name=previous_name),
+            lambda: self.engine.save_mcp_server(
+                server, existing_name=existing_name
+            ),
             "Saved and connected",
         )
 
-    async def toggle_mcp_server(
-        self, name: str, enabled: bool
+    async def set_mcp_server_enabled(
+        self, server_name: str, enabled: bool
     ) -> tuple[str, bool]:
         return await self._run_mcp_action(
-            lambda: self.engine.toggle_mcp_server(name, enabled),
+            lambda: self.engine.set_mcp_server_enabled(server_name, enabled),
             "Saved and connected",
         )
 
-    async def delete_mcp_server(self, name: str) -> tuple[str, bool]:
+    async def delete_mcp_server(self, server_name: str) -> tuple[str, bool]:
         return await self._run_mcp_action(
-            lambda: self.engine.delete_mcp_server(name),
+            lambda: self.engine.delete_mcp_server(server_name),
             "Saved and connected",
         )
 
     async def reload_mcp(self) -> tuple[str, bool]:
         return await self._run_mcp_action(self.engine.reload_mcp, "Reloaded")
+
+    # -- permissions settings callbacks ----------------------------------
+
+    def save_permissions(
+        self, command_rules: Mapping[str, Sequence[str]]
+    ) -> tuple[str, bool]:
+        return self._run_settings_action(
+            lambda: self.engine.save_permissions(command_rules),
+            success="Saved",
+            closed_message="Permissions are not available",
+            busy_message="Stop active conversations before changing permissions",
+        )
+
+    def reset_permissions(self) -> tuple[str, bool]:
+        return self._run_settings_action(
+            self.engine.reset_permissions,
+            success="Reset to defaults",
+            closed_message="Permissions are not available",
+            busy_message="Stop active conversations before changing permissions",
+        )
+
+    def reload_permissions(self) -> tuple[str, bool]:
+        return self._run_settings_action(
+            self.engine.reload_permissions,
+            success="Reloaded",
+            closed_message="Permissions are not available",
+            busy_message="Stop active conversations before changing permissions",
+            returns_warnings=True,
+        )
+
+    def preview_shell_permission(
+        self,
+        shell_command: str,
+        command_rules: Mapping[str, Sequence[str]] | None = None,
+    ) -> dict[str, dict[str, str]]:
+        return self.engine.preview_shell_permission(
+            shell_command, command_rules=command_rules
+        )
 
     # -- state -----------------------------------------------------------
 
@@ -1635,6 +1736,7 @@ class DesktopHost:
         if busy:
             entry.unseen = False
             entry.activity_started = time.monotonic()
+            entry.work_finished_seconds = None
             entry.activity_phase = phase
             entry.activity_waiting = False
             entry.activity_agents.clear()
@@ -1648,6 +1750,7 @@ class DesktopHost:
                     0, int(time.monotonic() - entry.activity_started)
                 )
             entry.activity_started = None
+            entry.work_finished_seconds = None
             entry.activity_waiting = False
             # A turn finishing in the background is the signal the row needs.
             if entry.session.session_id != self._active_id:

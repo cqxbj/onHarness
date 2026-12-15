@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
+import atexit
+from concurrent.futures import ThreadPoolExecutor
+
 from ..agent import ToolCapability
 from ._base import Tool, ToolSchedule
-from ._web.search import MAX_RESULTS, search
+from ._web.search import MAX_RESULTS, SEARCH_TIMEOUT_SECONDS, search
 
 WEB_SEARCH_DEFAULT_RESULTS = 5
+WEB_SEARCH_WALL_TIMEOUT_S = float(SEARCH_TIMEOUT_SECONDS) + 5.0
+
+# Dedicated pool so cancelled or slow ddgs calls never starve file tools on
+# the event loop's default executor.
+_SEARCH_POOL = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="web-search"
+)
+atexit.register(_SEARCH_POOL.shutdown, wait=False, cancel_futures=True)
 
 
 def search_web(query: str, max_results: int = WEB_SEARCH_DEFAULT_RESULTS) -> str:
@@ -24,6 +36,22 @@ def search_web(query: str, max_results: int = WEB_SEARCH_DEFAULT_RESULTS) -> str
             block.append(f"Snippet: {result.snippet}")
         blocks.append("\n".join(block))
     return "\n\n".join(blocks)
+
+
+async def _search_web_async(
+    query: str, max_results: int = WEB_SEARCH_DEFAULT_RESULTS
+) -> str:
+    """Run ``search_web`` on a dedicated pool with wall-clock timeout and instant cancel."""
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_SEARCH_POOL, search_web, query, max_results),
+            timeout=WEB_SEARCH_WALL_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError as exc:
+        raise TimeoutError(
+            f"web search timed out after {WEB_SEARCH_WALL_TIMEOUT_S:g}s"
+        ) from exc
 
 
 WEB_SEARCH_TOOL = Tool(
@@ -55,7 +83,7 @@ WEB_SEARCH_TOOL = Tool(
         },
         "required": ["query"],
     },
-    func=search_web,
+    func=_search_web_async,
     capability=ToolCapability.WEB,
     schedule=ToolSchedule.PARALLEL,
 )

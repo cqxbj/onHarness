@@ -3,7 +3,7 @@
 All platforms (macOS, Windows, Linux) share the same dedicated Chromium binary
 downloaded on demand into ``<config_dir>/browsers/`` and isolated user profile
 stored in ``<config_dir>/browser-profile/``. No system-browser switching is
-offered: On Harness strictly manages its own Chromium instance so browsing,
+offered: onHarness strictly manages its own Chromium instance so browsing,
 cleanup, and future AI browser automation stay deterministic everywhere.
 """
 
@@ -130,7 +130,7 @@ def _ActionButton(
     children.append(
         ft.Text(
             label,
-            size=12.5,
+            size=palette.fs(12.5),
             weight=ft.FontWeight.W_500,
             color=fg,
             no_wrap=True,
@@ -175,10 +175,10 @@ def _AddressField(
         filled=False,
         disabled=disabled,
         border=ft.NoInputBorder(),
-        text_size=12.5,
+        text_size=palette.fs(12.5),
         text_style=mono_style(palette, size=12, color=palette.text),
         color=palette.text,
-        hint_style=ft.TextStyle(size=12.5, color=palette.text_tertiary),
+        hint_style=ft.TextStyle(size=palette.fs(12.5), color=palette.text_tertiary),
         content_padding=ft.Padding.symmetric(horizontal=2, vertical=6),
         on_submit=on_submit,
         on_change=lambda e: on_change(str(e.control.value or "")),
@@ -230,7 +230,7 @@ def _TabRow(
                     [
                         ft.Text(
                             tab.title or display_browser_host(tab.url),
-                            size=13,
+                            size=palette.fs(13),
                             weight=(
                                 ft.FontWeight.W_600
                                 if tab.active
@@ -273,7 +273,7 @@ def _TabRow(
 def _section_label(palette: Palette, text: str) -> ft.Control:
     return ft.Text(
         text.upper(),
-        size=10.5,
+        size=palette.fs(10.5),
         weight=ft.FontWeight.W_600,
         color=palette.text_tertiary,
         style=ft.TextStyle(letter_spacing=0.8),
@@ -290,7 +290,7 @@ def _meta_row(
 ) -> ft.Control:
     value_control = ft.Text(
         value,
-        size=12 if mono else 12.5,
+        size=palette.fs(12 if mono else 12.5),
         style=mono_style(palette, size=11.5, color=palette.text_secondary)
         if mono
         else None,
@@ -304,7 +304,7 @@ def _meta_row(
             width=108,
             content=ft.Text(
                 label,
-                size=11.5,
+                size=palette.fs(11.5),
                 weight=ft.FontWeight.W_500,
                 color=palette.text_tertiary,
             ),
@@ -507,7 +507,7 @@ def BrowserView(
                         ),
                         ft.Text(
                             snapshot.notice,
-                            size=12,
+                            size=palette.fs(12),
                             color=palette.green,
                             max_lines=1,
                             overflow=ft.TextOverflow.ELLIPSIS,
@@ -548,7 +548,7 @@ def BrowserView(
                         ),
                         ft.Text(
                             snapshot.error,
-                            size=12,
+                            size=palette.fs(12),
                             color=palette.red,
                             max_lines=2,
                             overflow=ft.TextOverflow.ELLIPSIS,
@@ -599,14 +599,14 @@ def BrowserView(
                     ),
                     ft.Text(
                         "Playwright is not installed",
-                        size=18,
+                        size=palette.fs(18),
                         weight=ft.FontWeight.W_600,
                         color=palette.text,
                     ),
                     ft.Text(
-                        "Install playwright to download and run On Harness's "
+                        "Install playwright to download and run onHarness's "
                         "managed Chromium runtime.",
-                        size=13,
+                        size=palette.fs(13),
                         color=palette.text_secondary,
                     ),
                 ],
@@ -633,13 +633,13 @@ def BrowserView(
                         [
                             ft.Text(
                                 "Managed Chromium",
-                                size=18,
+                                size=palette.fs(18),
                                 weight=ft.FontWeight.W_600,
                                 color=palette.text,
                             ),
                             ft.Text(
                                 f"{version_label} · Dedicated isolated runtime",
-                                size=12.5,
+                                size=palette.fs(12.5),
                                 color=palette.text_secondary,
                             ),
                         ],
@@ -651,11 +651,11 @@ def BrowserView(
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             ft.Text(
-                "On Harness downloads and manages its own Chromium binary "
+                "onHarness downloads and manages its own Chromium binary "
                 "with a fully isolated profile. It never shares cookies, "
                 "cache, or logins with your system browsers, and is ready "
                 "for direct AI control across macOS, Windows, and Linux.",
-                size=13,
+                size=palette.fs(13),
                 color=palette.text_secondary,
                 style=ft.TextStyle(height=1.5),
             ),
@@ -680,7 +680,7 @@ def BrowserView(
                                     ft.Text(
                                         snapshot.download_detail
                                         or "Downloading Chromium…",
-                                        size=12.5,
+                                        size=palette.fs(12.5),
                                         weight=ft.FontWeight.W_500,
                                         color=palette.text,
                                         max_lines=1,
@@ -846,13 +846,13 @@ def BrowserView(
                                 [
                                     ft.Text(
                                         status_heading,
-                                        size=17,
+                                        size=palette.fs(17),
                                         weight=ft.FontWeight.W_600,
                                         color=palette.text,
                                     ),
                                     ft.Text(
                                         status_subtitle,
-                                        size=12.5,
+                                        size=palette.fs(12.5),
                                         color=palette.text_secondary,
                                     ),
                                 ],
@@ -1035,7 +1035,7 @@ def BrowserView(
                                 "Clearing wipes cache, localStorage, "
                                 "IndexedDB, and all cookies including "
                                 "HttpOnly login sessions.",
-                                size=11.5,
+                                size=palette.fs(11.5),
                                 color=palette.text_tertiary,
                                 style=ft.TextStyle(height=1.45),
                             ),

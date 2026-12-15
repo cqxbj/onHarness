@@ -48,7 +48,7 @@ def _description(name: str, args: dict[str, object]) -> str:
         tool = str(args.get("tool") or "unknown")
         return f"Calls '{tool}' on external MCP server '{server}'."
     if name == "shell":
-        return "Runs a command through the configured shell backend."
+        return "Runs a command in the local shell."
     if name == "write":
         return "Writes a file on disk."
     if name == "edit":
@@ -73,7 +73,7 @@ def _outside_paths(
         ("workdir",)
         if name == "shell"
         else ("path",)
-        if name in ("read", "write", "edit", "list", "glob", "grep")
+        if name in ("read", "write", "edit", "glob", "grep")
         else ()
     )
     workspace = workspace.resolve()
@@ -113,7 +113,7 @@ def _warning(text: str, color: str, palette: Palette) -> ft.Container:
                 ft.Icon(ft.Icons.WARNING_AMBER_ROUNDED, size=16, color=color),
                 ft.Text(
                     text,
-                    size=11.5,
+                    size=palette.fs(11.5),
                     color=palette.text,
                     style=ft.TextStyle(height=1.48),
                     expand=True,
@@ -132,7 +132,7 @@ def _warning(text: str, color: str, palette: Palette) -> ft.Container:
 def _label(text: str, palette: Palette) -> ft.Text:
     return ft.Text(
         text.upper(),
-        size=10,
+        size=palette.fs(10),
         weight=ft.FontWeight.W_600,
         color=palette.text_tertiary,
         style=ft.TextStyle(letter_spacing=0.9),
@@ -155,7 +155,7 @@ def _mono(
 ) -> ft.Text:
     return ft.Text(
         text,
-        size=11,
+        size=palette.fs(11),
         color=color or palette.text_secondary,
         font_family=MONO_FONT,
         style=mono_style(
@@ -174,7 +174,7 @@ def _code_block(text: str, palette: Palette) -> ft.Container:
     return ft.Container(
         content=ft.Text(
             text,
-            size=11,
+            size=palette.fs(11),
             color=palette.text_secondary,
             font_family=MONO_FONT,
             style=mono_style(
@@ -198,7 +198,7 @@ def _side_cell(
     return ft.Container(
         content=ft.Text(
             text if text is not None else "",
-            size=11,
+            size=palette.fs(11),
             color=color or palette.text_secondary,
             font_family=MONO_FONT,
             style=mono_style(
@@ -319,7 +319,7 @@ def _side_by_side(
         rows.append(
             ft.Text(
                 f"… {hidden} more diff rows",
-                size=11,
+                size=palette.fs(11),
                 color=palette.text_tertiary,
                 style=mono_style(
                     palette, size=11, color=palette.text_tertiary
@@ -389,13 +389,13 @@ def _header(palette: Palette, name: str, args: dict[str, object]) -> ft.Containe
                     [
                         ft.Text(
                             _description(name, args),
-                            size=12.5,
+                            size=palette.fs(12.5),
                             weight=ft.FontWeight.W_500,
                             color=palette.text,
                         ),
                         ft.Text(
                             f"{name} tool",
-                            size=11,
+                            size=palette.fs(11),
                             font_family=MONO_FONT,
                             style=mono_style(
                                 palette, size=11, color=palette.text_tertiary
@@ -406,7 +406,7 @@ def _header(palette: Palette, name: str, args: dict[str, object]) -> ft.Containe
                     tight=True,
                     expand=True,
                 ),
-                tag(name, tint, tint_bg),
+                tag(name, tint, tint_bg, palette=palette),
             ],
             spacing=12,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -526,7 +526,6 @@ def approval_content(
     name: str,
     args: dict[str, object],
     workspace: Path,
-    shell_backend: str,
 ) -> ft.Control:
     sections: list[ft.Control] = [_header(palette, name, args)]
 
@@ -542,19 +541,16 @@ def approval_content(
     if name == "mcp_call":
         sections.append(
             _warning(
-                "Runs on an external MCP server outside the harness shell sandbox.",
+                "Runs on an external MCP server outside the local workspace.",
                 palette.yellow,
                 palette,
             )
         )
-    if name == "shell" and (
-        "unsandboxed" in shell_backend.lower()
-        or shell_backend.lower().startswith("local")
-    ):
+    if name == "shell":
         sections.append(
             _warning(
-                "Shell is unsandboxed; this command can affect files "
-                "outside the workspace.",
+                "Runs directly in the local shell; this command can access "
+                "files outside the workspace.",
                 palette.red,
                 palette,
             )

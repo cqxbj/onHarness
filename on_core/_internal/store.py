@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
-import os
+import shutil
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from uuid import uuid4
 
+from .atomic_io import atomic_write_bytes
 from .session.archive import is_valid_session_id
 
 STORE_VERSION = 1
 INDEX_NAME = "index.json"
+RECORD_NAME = "session.json"
+OUTPUTS_DIR_NAME = "outputs"
 MAX_RECORD_BYTES = 128 * 1024 * 1024
 
 
@@ -30,8 +32,17 @@ class SessionStore:
     def index_path(self) -> Path:
         return self.root / INDEX_NAME
 
+    def session_dir(self, session_id: str) -> Path:
+        return self.root / session_id
+
     def record_path(self, session_id: str) -> Path:
+        return self.session_dir(session_id) / RECORD_NAME
+
+    def legacy_record_path(self, session_id: str) -> Path:
         return self.root / f"{session_id}.json"
+
+    def outputs_dir(self, session_id: str) -> Path:
+        return self.session_dir(session_id) / OUTPUTS_DIR_NAME
 
     def read_index(
         self, warnings: list[str]
@@ -60,6 +71,10 @@ class SessionStore:
             )
             return None
         path = self.record_path(session_id)
+        if not path.exists():
+            legacy = self.legacy_record_path(session_id)
+            if legacy.exists():
+                path = legacy
         try:
             if path.stat().st_size > MAX_RECORD_BYTES:
                 warnings.append(
@@ -102,23 +117,29 @@ class SessionStore:
         session_id: str,
         workspace: Path,
         archive: Mapping[str, object],
-        extra: Mapping[str, object],
+        metadata: Mapping[str, object],
     ) -> None:
         if not is_valid_session_id(session_id):
             raise SessionStoreError(f"invalid session id: {session_id!r}")
         if not isinstance(workspace, Path):
             raise SessionStoreError("workspace must be a Path")
-        if not isinstance(extra, Mapping):
-            raise SessionStoreError("extra must be a mapping")
+        if not isinstance(metadata, Mapping):
+            raise SessionStoreError("metadata must be a mapping")
         payload = {
             "version": STORE_VERSION,
             "session_id": session_id,
             "workspace": str(workspace),
             "updated_at": time.time(),
             "archive": archive,
-            "extra": dict(extra),
+            "extra": dict(metadata),
         }
         self._write_json(self.record_path(session_id), payload)
+        # Clean up any legacy flat ``<session_id>.json`` once the directory
+        # record is safely on disk so upgrades do not leave stale duplicates.
+        try:
+            self.legacy_record_path(session_id).unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def write_index(self, order: Sequence[str]) -> None:
         unique_order = list(dict.fromkeys(order))
@@ -138,11 +159,11 @@ class SessionStore:
         session_id: str,
         workspace: Path,
         archive: Mapping[str, object],
-        extra: Mapping[str, object] | None = None,
+        metadata: Mapping[str, object] | None = None,
     ) -> None:
         """Write record first, then append to index if not yet tracked."""
         self.write_record(
-            session_id, workspace, archive, {} if extra is None else extra
+            session_id, workspace, archive, {} if metadata is None else metadata
         )
         order = self.read_index([])
         if session_id not in order:
@@ -161,7 +182,10 @@ class SessionStore:
         if not is_valid_session_id(session_id):
             raise SessionStoreError(f"invalid session id: {session_id!r}")
         try:
-            self.record_path(session_id).unlink(missing_ok=True)
+            session_dir = self.session_dir(session_id)
+            if session_dir.exists():
+                shutil.rmtree(session_dir)
+            self.legacy_record_path(session_id).unlink(missing_ok=True)
         except OSError as exc:
             raise SessionStoreError(
                 f"could not delete session {session_id}: {exc}"
@@ -169,8 +193,8 @@ class SessionStore:
 
     def _write_json(self, path: Path, payload: Mapping[str, object]) -> None:
         try:
-            data = json.dumps(
-                payload, ensure_ascii=False, separators=(",", ":")
+            data = (
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
             ).encode("utf-8")
         except (TypeError, ValueError) as exc:
             raise SessionStoreError(
@@ -182,31 +206,7 @@ class SessionStore:
             )
 
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                path.parent.chmod(0o700)
-            except OSError:
-                pass
-            temp = path.with_name(
-                f".{path.name}.{os.getpid()}.{uuid4().hex}.tmp"
-            )
-            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(data)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temp, path)
-                try:
-                    path.chmod(0o600)
-                except OSError:
-                    pass
-            except BaseException:
-                try:
-                    temp.unlink()
-                except OSError:
-                    pass
-                raise
+            atomic_write_bytes(path, data)
         except OSError as exc:
             raise SessionStoreError(
                 f"could not write {path.name}: {exc}"

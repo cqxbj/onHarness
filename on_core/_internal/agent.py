@@ -11,6 +11,7 @@ from enum import Enum
 
 
 class ApprovalMode(str, Enum):
+    AUTO = "auto"
     BUILD = "build"
     PLAN = "plan"
 
@@ -32,12 +33,6 @@ class ToolPermission(str, Enum):
     DENY = "deny"
 
 
-class AgentMode(str, Enum):
-    PRIMARY = "primary"
-    SUBAGENT = "subagent"
-    ALL = "all"
-
-
 @dataclass(frozen=True)
 class AgentProfile:
     """One agent: its prompt template, limits, and approval mode.
@@ -50,7 +45,6 @@ class AgentProfile:
     prompt_template: str
     max_steps: int
     approval: ApprovalMode = ApprovalMode.BUILD
-    mode: AgentMode = AgentMode.PRIMARY
     description: str = ""
 
 
@@ -58,18 +52,24 @@ def default_agent_profiles(
     prompt_template: str,
     max_steps: int,
 ) -> dict[str, AgentProfile]:
-    """Build the built-in build/plan roster from caller-supplied inputs.
-
-    Insertion order matters: the first profile is the SessionRuntime's default.
-    """
+    """Build the built-in auto/build/plan roster from caller-supplied inputs."""
     return {
+        "auto": AgentProfile(
+            prompt_template=prompt_template,
+            max_steps=max_steps,
+            approval=ApprovalMode.AUTO,
+            description=(
+                "Shell commands (except deny/confirm rules) and MCP calls run "
+                "automatically; outside-workspace targets ask."
+            ),
+        ),
         "build": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
             approval=ApprovalMode.BUILD,
             description=(
-                "In-workspace tools run; outside-workspace targets and "
-                "destructive shell commands ask."
+                "In-workspace tools and allowlisted commands run; "
+                "outside-workspace targets, MCP, and unlisted commands ask."
             ),
         ),
         "plan": AgentProfile(
@@ -91,19 +91,6 @@ def default_subagent_profiles(
             prompt_template=prompt_template,
             max_steps=max_steps,
             approval=ApprovalMode.PLAN,
-            mode=AgentMode.SUBAGENT,
             description="Read-only codebase exploration, search, and analysis.",
         ),
     }
-
-
-def copy_agent_profiles(
-    agents: dict[str, AgentProfile],
-) -> dict[str, AgentProfile]:
-    """Return an independent roster for one session.
-
-    Profiles are frozen, so the values cannot change; the copy only detaches the
-    roster mapping, letting a session swap a profile without touching the
-    module-level default.
-    """
-    return dict(agents)

@@ -4,13 +4,29 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
+from typing import Literal
 
 from ..agent import ApprovalMode, ToolPermission
 from ..tools._base import Tool
-from .engine import build_policy_request, evaluate_policy
-from .rules import EMPTY_RULES, PolicyRuleSet
+from .engine import (
+    build_policy_request,
+    derive_session_allow_rules,
+    evaluate_policy,
+)
+from .rules import EMPTY_RULES, CommandPolicyRule, PolicyRuleSet
 
-ConfirmTool = Callable[[str, dict[str, object]], Awaitable[bool]]
+ConfirmTool = Callable[[str, dict[str, object]], Awaitable[bool | str]]
+
+
+def _parse_confirm_result(
+    raw: object,
+) -> Literal["allow_once", "allow_session", "deny"]:
+    """Normalize ``bool | str`` confirmation outcomes; unknown values deny."""
+    if raw is True or raw == "allow_once":
+        return "allow_once"
+    if raw == "allow_session":
+        return "allow_session"
+    return "deny"
 
 _TYPE_CHECKS: dict[str, tuple[str, tuple[type, ...]]] = {
     "string": ("a string", (str,)),
@@ -102,17 +118,20 @@ async def enforce_tool_policy(
     confirm: ConfirmTool,
     web_search_enabled: bool = True,
     session_allows: PolicyRuleSet = EMPTY_RULES,
-    rule_overrides: PolicyRuleSet = EMPTY_RULES,
+    command_rules: tuple[CommandPolicyRule, ...] = (),
+    default_ruleset: PolicyRuleSet | None = None,
     mcp_auto_approve: Callable[[str], bool] | None = None,
+    on_session_allow: Callable[[PolicyRuleSet], None] | None = None,
 ) -> str | None:
-    """Run the four-layer policy engine and apply DENY / CONFIRM / ALLOW."""
+    """Run the policy engine and apply DENY / CONFIRM / ALLOW."""
     request = build_policy_request(tool, args, workspace)
     decision = evaluate_policy(
         request,
         approval=approval,
         web_search_enabled=web_search_enabled,
         session_allows=session_allows,
-        rule_overrides=rule_overrides,
+        command_rules=command_rules,
+        default_ruleset=default_ruleset,
         mcp_auto_approve=mcp_auto_approve,
     )
 
@@ -122,11 +141,22 @@ async def enforce_tool_policy(
         return f"Error: tool '{tool.name}' denied: {decision.reason}"
 
     if decision.action is ToolPermission.CONFIRM:
-        if await confirm(tool.name, args):
-            return None
-        return (
-            "The user declined this tool call. "
-            "Consider another approach or ask the user."
-        )
+        outcome = _parse_confirm_result(await confirm(tool.name, args))
+        if outcome == "deny":
+            return (
+                "The user declined this tool call. "
+                "Consider another approach or ask the user."
+            )
+        if outcome == "allow_session" and on_session_allow is not None:
+            added = derive_session_allow_rules(
+                request,
+                decision,
+                approval=approval,
+                command_rules=command_rules,
+                default_ruleset=default_ruleset,
+            )
+            if added != EMPTY_RULES:
+                on_session_allow(added)
+        return None
 
     return None

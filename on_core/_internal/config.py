@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlparse
 
+from .atomic_io import atomic_write_bytes
+
 APP_DIR = ".on-harness"  # user-level directory on every platform
 CONFIG_NAME = "config.json"
 PERMISSIONS_NAME = "permissions.json"
@@ -23,14 +25,13 @@ WINDOW_DEFAULT = 300_000  # config.json can override context_window
 
 # Soft trigger default and upper bound: leave >=20% free for compaction output.
 COMPACT_PERCENT_MAX = 80
-# Hard stop: refuse the next request at or above this share of context_window.
-CONTEXT_STOP_PERCENT = 90
 
 # ---------------------------------------------------------------------------
 # Agent & tool defaults
 # ---------------------------------------------------------------------------
 
-DEFAULT_MAX_STEPS = 100
+DEFAULT_MAX_STEPS = 300
+SUBAGENT_MAX_STEPS = 100
 SUBAGENT_MAX_PARALLEL = 3
 PARALLEL_TOOL_MAX = 4
 SUBAGENT_TIMEOUT_S = 600
@@ -43,9 +44,6 @@ READ_DEFAULT_LIMIT = 5_000
 # ---------------------------------------------------------------------------
 # Public option choices
 # ---------------------------------------------------------------------------
-
-SHELL_MODE_CHOICES = ("auto", "off", "require")
-SHELL_MODE_DEFAULT = "require"
 
 EFFORT_DEFAULT = "medium"
 EFFORT_CHOICES = ("none", "low", "medium", "high", "xhigh", "max")
@@ -156,7 +154,6 @@ class _CoreConfigValues(TypedDict, total=False):
 
     context_window: int
     compact_at_percent: int
-    shell_backend_mode: str
 
 
 @dataclass(frozen=True)
@@ -167,15 +164,6 @@ class CoreConfig:
     default_connection: str = ""
     context_window: int = WINDOW_DEFAULT
     compact_at_percent: int = COMPACT_PERCENT_MAX
-    shell_backend_mode: str = SHELL_MODE_DEFAULT
-
-    def __post_init__(self) -> None:
-        if self.shell_backend_mode not in SHELL_MODE_CHOICES:
-            choices = ", ".join(SHELL_MODE_CHOICES)
-            raise ValueError(
-                f"unknown shell backend mode '{self.shell_backend_mode}'; "
-                f"expected: {choices}"
-            )
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, object]) -> "CoreConfig":
@@ -192,18 +180,6 @@ class CoreConfig:
             and compact_at_percent <= COMPACT_PERCENT_MAX
         ):
             values["compact_at_percent"] = compact_at_percent
-
-        backend_mode = data.get("shell_backend_mode")
-        if not (
-            isinstance(backend_mode, str)
-            and backend_mode in SHELL_MODE_CHOICES
-        ):
-            backend_mode = data.get("shell_sandbox")
-        if (
-            isinstance(backend_mode, str)
-            and backend_mode in SHELL_MODE_CHOICES
-        ):
-            values["shell_backend_mode"] = backend_mode
 
         # Invalid or duplicate entries are dropped instead of failing the load.
         conns: dict[str, ConnectionConfig] = {}
@@ -248,7 +224,6 @@ class CoreConfig:
             "default_connection": self.default_connection,
             "context_window": self.context_window,
             "compact_at_percent": self.compact_at_percent,
-            "shell_backend_mode": self.shell_backend_mode,
         }
 
 
@@ -274,11 +249,14 @@ def resolve_connection(
     return default if default is not None else config.connections[0]
 
 
+_CONNECTION_FIELDS = ("name", "provider", "base_url", "model", "api_key")
+
+
 def save_connection_config(
     current: CoreConfig,
-    spec: Mapping[str, object],
+    connection: Mapping[str, object],
     *,
-    previous_name: str | None = None,
+    existing_name: str | None = None,
     set_default: bool = False,
 ) -> tuple[CoreConfig, tuple[str, str] | None]:
     """Validate and add or update one named connection.
@@ -286,24 +264,31 @@ def save_connection_config(
     Returns ``(updated_config, renamed)`` where ``renamed`` is
     ``(old_name, new_name)`` when an existing connection was renamed, else None.
     """
-    if not isinstance(spec, Mapping):
+    if not isinstance(connection, Mapping):
         raise ValueError("connection spec must be a mapping")
-    conn = _parse_connection_spec(spec)
+    unknown = sorted(
+        str(key) for key in connection if key not in _CONNECTION_FIELDS
+    )
+    if unknown:
+        raise ValueError(
+            f"unknown connection field(s): {', '.join(unknown)}"
+        )
+    conn = _parse_connection_spec(connection)
     if not conn.model:
         raise ValueError("model is required")
 
     conns = list(current.connections)
     index: int | None = None
-    if previous_name is not None:
-        if not isinstance(previous_name, str):
-            raise ValueError("previous_name must be a string")
+    if existing_name is not None:
+        if not isinstance(existing_name, str):
+            raise ValueError("existing_name must be a string")
         index = next(
-            (i for i, c in enumerate(conns) if c.name == previous_name),
+            (i for i, c in enumerate(conns) if c.name == existing_name),
             None,
         )
         if index is None:
-            raise ValueError(f"unknown connection '{previous_name}'")
-    if conn.name != previous_name and any(c.name == conn.name for c in conns):
+            raise ValueError(f"unknown connection '{existing_name}'")
+    if conn.name != existing_name and any(c.name == conn.name for c in conns):
         raise ValueError(f"connection '{conn.name}' already exists")
 
     if index is None:
@@ -320,12 +305,12 @@ def save_connection_config(
     prev_default = current.default_connection
     next_default = (
         conn.name
-        if set_default or not prev_default or prev_default == previous_name
+        if set_default or not prev_default or prev_default == existing_name
         else prev_default
     )
     renamed = (
-        (previous_name, conn.name)
-        if previous_name is not None and previous_name != conn.name
+        (existing_name, conn.name)
+        if existing_name is not None and existing_name != conn.name
         else None
     )
     return (
@@ -366,7 +351,6 @@ def update_core_config(
     *,
     context_window: int | None = None,
     compact_at_percent: int | None = None,
-    shell_backend_mode: str | None = None,
 ) -> CoreConfig:
     """Validate and apply partial runtime updates onto ``current``."""
     next_window = current.context_window
@@ -390,11 +374,6 @@ def update_core_config(
         current,
         context_window=next_window,
         compact_at_percent=next_compact,
-        shell_backend_mode=(
-            current.shell_backend_mode
-            if shell_backend_mode is None
-            else shell_backend_mode
-        ),
     )
 
 
@@ -424,19 +403,15 @@ def save_core_config(path: Path, config: CoreConfig) -> None:
         "model",
         "reasoning_effort",
         "shell_sandbox",
+        "shell_backend_mode",
     ):
         payload.pop(obsolete, None)
     payload.update(config.to_mapping())
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode(
+        "utf-8"
     )
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+    atomic_write_bytes(path, raw)
 
 
 def _is_windows() -> bool:

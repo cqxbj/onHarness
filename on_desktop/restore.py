@@ -43,10 +43,10 @@ def load_restored(
 
     warnings.extend(store_warnings)
     restored: list[RestoredSession] = []
-    for session, extra in loaded:
+    for session, metadata in loaded:
         try:
-            transcript = decode_transcript(extra.get("transcript"))
-            title_val = extra.get("title")
+            transcript = decode_transcript(metadata.get("transcript"))
+            title_val = metadata.get("title")
             if title_val is not None and not isinstance(title_val, str):
                 raise ValueError("title must be a string or null")
             title = (
@@ -61,7 +61,7 @@ def load_restored(
                     None,
                 )
             )
-            raw_active = extra.get("last_active_at", 0.0)
+            raw_active = metadata.get("last_active_at", 0.0)
             if isinstance(raw_active, bool) or not isinstance(
                 raw_active, (int, float)
             ):

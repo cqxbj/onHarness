@@ -48,6 +48,63 @@ def _normalize_schema(raw: object) -> dict[str, object]:
     return schema
 
 
+def _matches_json_type(value: object, expected: str) -> bool:
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected == "array":
+        return isinstance(value, list)
+    if expected == "object":
+        return isinstance(value, dict)
+    if expected == "null":
+        return value is None
+    return True
+
+
+def _validate_mcp_arguments(
+    schema: object, arguments: Mapping[str, object]
+) -> str | None:
+    """Lightweight preflight check for required keys and top-level JSON types."""
+    if not isinstance(schema, Mapping):
+        return None
+    required = schema.get("required")
+    if isinstance(required, list):
+        missing = [
+            key
+            for key in required
+            if isinstance(key, str) and key not in arguments
+        ]
+        if missing:
+            names = ", ".join(missing)
+            return f"Error: missing required MCP argument(s): {names}"
+    properties = schema.get("properties")
+    if isinstance(properties, Mapping):
+        for key, value in arguments.items():
+            prop = properties.get(key)
+            if not isinstance(prop, Mapping):
+                continue
+            declared = prop.get("type")
+            types = (
+                [declared]
+                if isinstance(declared, str)
+                else [t for t in declared if isinstance(t, str)]
+                if isinstance(declared, list)
+                else []
+            )
+            if types and not any(_matches_json_type(value, t) for t in types):
+                expected = " | ".join(types)
+                return (
+                    f"Error: MCP argument '{key}' expected {expected}, "
+                    f"got {type(value).__name__}"
+                )
+    return None
+
+
 def _format_call_result(result: mcp_types.Result) -> str:
     if not isinstance(result, mcp_types.CallToolResult):
         return f"Error: unexpected MCP response ({type(result).__name__})"
@@ -72,8 +129,13 @@ def _format_call_result(result: mcp_types.Result) -> str:
         else:
             parts.append(str(block))
 
-    if not parts and result.structured_content is not None:
-        parts.append(json.dumps(result.structured_content, ensure_ascii=False))
+    if result.structured_content is not None:
+        structured = json.dumps(result.structured_content, ensure_ascii=False)
+        joined = "\n".join(parts).strip()
+        if not parts:
+            parts.append(structured)
+        elif structured != joined and result.structured_content != {"result": joined}:
+            parts.append(f"Structured output:\n{structured}")
 
     text = "\n".join(parts).strip() or "(empty MCP tool result)"
     if result.is_error and not text.startswith("Error:"):
@@ -92,7 +154,28 @@ class _ServerConnection:
         self._session: ClientSession | None = None
         self._ready = asyncio.Event()
         self._stop = asyncio.Event()
+        self._reconnect_lock = asyncio.Lock()
         self._owner_task: asyncio.Task[None] | None = None
+
+    def _is_alive(self) -> bool:
+        return (
+            self._session is not None
+            and self.state == "connected"
+            and (self._owner_task is None or not self._owner_task.done())
+        )
+
+    async def reconnect(self) -> bool:
+        """Reconnect once under lock when the underlying transport has dropped."""
+        async with self._reconnect_lock:
+            if self._is_alive():
+                return True
+            if not self.config.enabled:
+                return False
+            await self.close()
+            self._ready.clear()
+            self._stop.clear()
+            await self.connect()
+            return self._is_alive()
 
     async def connect(self) -> None:
         if not self.config.enabled:
@@ -183,14 +266,14 @@ class _ServerConnection:
             raise
         except Exception as exc:  # noqa: BLE001 - isolate bad server from app
             detail = f"{type(exc).__name__}: {exc}"
-            if errlog is not None:
+            if errlog is not None and not errlog.closed:
                 try:
                     errlog.flush()
                     errlog.seek(0)
                     tail = errlog.read()[-_STDERR_TAIL_CHARS:].strip()
                     if tail:
                         detail = f"{detail} ({tail.splitlines()[-1]})"
-                except OSError:
+                except (OSError, ValueError):
                     pass
             self.state = "error"
             self.error = detail
@@ -199,29 +282,37 @@ class _ServerConnection:
             self._session = None
 
     async def call_tool(self, tool_name: str, arguments: dict[str, object]) -> str:
-        session = self._session
-        if session is None or self.state != "connected":
+        if not self._is_alive() and not await self.reconnect():
             reason = self.error or self.state
             return f"Error: MCP server '{self.config.name}' is not connected ({reason})"
-        try:
-            result = await asyncio.wait_for(
-                session.call_tool(tool_name, arguments=arguments),
-                timeout=self.config.timeout_s,
-            )
-        except asyncio.TimeoutError:
-            return (
-                f"Error: MCP tool '{tool_name}' on server '{self.config.name}' "
-                f"timed out after {self.config.timeout_s:g}s"
-            )
-        except Exception as exc:  # noqa: BLE001 - return error text to model
-            if self._owner_task is not None and self._owner_task.done():
-                self.state = "error"
-                self.error = f"{type(exc).__name__}: {exc}"
-            return (
-                f"Error: MCP server '{self.config.name}' tool '{tool_name}' "
-                f"failed: {type(exc).__name__}: {exc}"
-            )
-        return _format_call_result(result)
+        for attempt in range(2):
+            session = self._session
+            if session is None:
+                break
+            try:
+                result = await asyncio.wait_for(
+                    session.call_tool(tool_name, arguments=arguments),
+                    timeout=self.config.timeout_s,
+                )
+            except asyncio.TimeoutError:
+                return (
+                    f"Error: MCP tool '{tool_name}' on server '{self.config.name}' "
+                    f"timed out after {self.config.timeout_s:g}s"
+                )
+            except Exception as exc:  # noqa: BLE001 - return error text to model
+                dropped = self._owner_task is not None and self._owner_task.done()
+                if dropped:
+                    self.state = "error"
+                    self.error = f"{type(exc).__name__}: {exc}"
+                    if attempt == 0 and await self.reconnect():
+                        continue
+                return (
+                    f"Error: MCP server '{self.config.name}' tool '{tool_name}' "
+                    f"failed: {type(exc).__name__}: {exc}"
+                )
+            return _format_call_result(result)
+        reason = self.error or self.state
+        return f"Error: MCP server '{self.config.name}' is not connected ({reason})"
 
     async def close(self) -> None:
         self._stop.set()
@@ -273,21 +364,26 @@ class McpManager:
         self,
         config: McpServerConfig,
         *,
-        previous_name: str | None = None,
+        existing_name: str | None = None,
     ) -> tuple[str, ...]:
         """Persist an added/edited server to ``mcp.json`` and reload."""
         if self._config_path is None:
             raise RuntimeError("McpManager has no config_path")
         current = list(self._configs)
-        if previous_name is not None:
-            for idx, item in enumerate(current):
-                if item.name == previous_name:
-                    current[idx] = config
-                    break
-            else:
-                current.append(config)
+        names = [item.name for item in current]
+        if existing_name is not None:
+            index = next(
+                (i for i, item in enumerate(current) if item.name == existing_name),
+                None,
+            )
+            if index is None:
+                raise ValueError(f"unknown MCP server '{existing_name}'")
+            if config.name != existing_name and config.name in names:
+                raise ValueError(f"MCP server '{config.name}' already exists")
+            current[index] = config
         else:
-            current = [item for item in current if item.name != config.name]
+            if config.name in names:
+                raise ValueError(f"MCP server '{config.name}' already exists")
             current.append(config)
         save_mcp_config(self._config_path, current)
         return await self.reload()
@@ -296,6 +392,8 @@ class McpManager:
         """Persist a server's enabled flag to ``mcp.json`` and reload."""
         if self._config_path is None:
             raise RuntimeError("McpManager has no config_path")
+        if not any(item.name == name for item in self._configs):
+            raise ValueError(f"unknown MCP server '{name}'")
         current = [
             replace(item, enabled=enabled) if item.name == name else item
             for item in self._configs
@@ -307,6 +405,8 @@ class McpManager:
         """Remove a server from ``mcp.json`` and reload."""
         if self._config_path is None:
             raise RuntimeError("McpManager has no config_path")
+        if not any(item.name == name for item in self._configs):
+            raise ValueError(f"unknown MCP server '{name}'")
         current = [item for item in self._configs if item.name != name]
         save_mcp_config(self._config_path, current)
         return await self.reload()
@@ -501,14 +601,19 @@ class McpManager:
             )
             hint = f" Connected servers: {', '.join(connected)}" if connected else ""
             return f"Error: unknown MCP server '{server}'.{hint}"
-        if conn.state != "connected":
+        if not conn._is_alive() and not await conn.reconnect():
             return f"Error: MCP server '{server}' is not connected ({conn.error or conn.state})"
-        if not any(item.name == tool for item in conn.discovered):
+        spec = next((item for item in conn.discovered if item.name == tool), None)
+        if spec is None:
             return (
                 f"Error: unknown tool '{tool}' on MCP server '{server}'. "
                 "Use mcp_list to inspect available tools."
             )
-        return await conn.call_tool(tool, arguments or {})
+        args = arguments or {}
+        validation_error = _validate_mcp_arguments(spec.input_schema, args)
+        if validation_error is not None:
+            return validation_error
+        return await conn.call_tool(tool, args)
 
     async def _connect_current(self) -> tuple[str, ...]:
         warnings: list[str] = []

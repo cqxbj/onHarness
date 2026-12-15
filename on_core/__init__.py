@@ -1,4 +1,4 @@
-"""On Harness core: minimal public entry point for all frontends and hosts.
+"""onHarness core: minimal public entry point for all frontends and hosts.
 
 Frontends depend on only two classes — ``Engine`` (app coordinator) and
 ``Session`` (one conversation) — plus ``__version__``. Every option, status,

@@ -16,8 +16,8 @@ import flet as ft
 
 from on_core import Engine
 
-from .config import DESKTOP_CONFIG_NAME, load_desktop_config
-from .host import DesktopHost
+from .config import DESKTOP_CONFIG_NAME, DesktopConfig, load_desktop_config
+from .host import DesktopHost, configure_window
 from .restore import load_restored
 from .state.transcript import Transcript
 from .ui.browser import (
@@ -33,6 +33,7 @@ from .ui.theme import (
     input_max_lines_for,
     normalize_accent,
     normalize_appearance,
+    normalize_font_size,
     resolve_palette,
 )
 from .ui.topbar import TopBarView
@@ -55,8 +56,9 @@ def App(host: DesktopHost):
             normalize_appearance(desktop.appearance),
             normalize_accent(desktop.accent),
             brightness,
+            normalize_font_size(desktop.font_size),
         ),
-        [desktop.appearance, desktop.accent, brightness],
+        [desktop.appearance, desktop.accent, desktop.font_size, brightness],
     )
     content_width = ft.use_memo(
         lambda: content_width_for(
@@ -101,14 +103,11 @@ def App(host: DesktopHost):
             content_width=content_width,
             core=core,
             desktop=desktop,
-            shell_backend=ui.shell_backend,
-            shell_mode_choices=host.engine.shell_mode_choices,
-            compact_percent_max=host.engine.compact_percent_max,
+            compact_at_percent_max=host.engine.compact_at_percent_max,
             mcp_transport_choices=host.engine.mcp_transport_choices,
             on_appearance=host.save_appearance,
             on_chat_options=host.save_chat_options,
             on_save_context=host.save_context,
-            on_save_shell=host.save_shell,
             connections=ui.connections,
             provider_presets=host.engine.provider_presets(),
             on_save_connection=host.save_connection,
@@ -116,19 +115,24 @@ def App(host: DesktopHost):
             on_set_default_connection=host.set_default_connection,
             skills=ui.skills,
             user_skills_path=ui.user_skills_path,
+            on_open_skills_folder=host.open_skills_folder,
             config_dir=ui.config_dir,
             on_open_config_folder=host.open_config_folder,
             any_busy=ui.any_busy,
             mcp_servers=ui.mcp_servers,
             mcp_config_path=ui.mcp_config_path,
             on_save_mcp_server=host.save_mcp_server,
-            on_toggle_mcp_server=host.toggle_mcp_server,
+            on_set_mcp_server_enabled=host.set_mcp_server_enabled,
             on_delete_mcp_server=host.delete_mcp_server,
             on_reload_mcp=host.reload_mcp,
+            permissions=ui.permissions,
+            on_save_permissions=host.save_permissions,
+            on_reload_permissions=host.reload_permissions,
+            on_preview_shell_permission=host.preview_shell_permission,
         )
         title, subtitle = (
             "Settings",
-            "Appearance, connection, runtime, skills, and MCP",
+            "Appearance, connection, runtime, skills, MCP, and permissions",
         )
     elif page == "browser":
         bsnap = ui.browser
@@ -136,21 +140,21 @@ def App(host: DesktopHost):
             palette,
             snapshot=bsnap,
             content_width=content_width,
-            on_install=host.install_browser,
-            on_cancel_install=host.cancel_browser_install,
-            on_launch=host.launch_browser,
-            on_navigate=host.navigate_browser,
-            on_back=host.browser_back,
-            on_forward=host.browser_forward,
-            on_reload=host.browser_reload,
-            on_home=host.browser_home,
-            on_new_tab=host.browser_new_tab,
-            on_activate_tab=host.browser_activate_tab,
-            on_close_tab=host.browser_close_tab,
-            on_focus=host.browser_focus,
-            on_close_browser=host.close_browser,
-            on_clear_data=host.clear_browser_data,
-            on_dismiss_message=host.dismiss_browser_message,
+            on_install=host.browser.install_chromium,
+            on_cancel_install=host.browser.cancel_install,
+            on_launch=host.browser.launch,
+            on_navigate=host.browser.navigate,
+            on_back=host.browser.go_back,
+            on_forward=host.browser.go_forward,
+            on_reload=host.browser.reload,
+            on_home=lambda: host.browser.navigate(""),
+            on_new_tab=host.browser.new_tab,
+            on_activate_tab=host.browser.activate_tab,
+            on_close_tab=host.browser.close_tab,
+            on_focus=host.browser.focus_window,
+            on_close_browser=host.browser.close_browser,
+            on_clear_data=host.browser.clear_data,
+            on_dismiss_message=host.browser.clear_messages,
             on_open_profile_folder=host.open_browser_profile_folder,
             on_open_browsers_folder=host.open_browser_binaries_folder,
         )
@@ -180,11 +184,14 @@ def App(host: DesktopHost):
             configured=ui.configured,
             on_connect=host.open_settings,
             busy=ui.busy,
+            activity=ui.activity,
+            show_work=desktop.show_work,
         )
         title, subtitle = ui.title, ui.workspace_name
 
     macos_inset = sys.platform == "darwin" and not ui.window_fullscreen
 
+    is_chat = page == "chat"
     is_browser = page == "browser"
     # STRETCH on every column in the chain: without it a Column sizes to
     # its widest child and left-aligns, which pins the shared content column
@@ -197,8 +204,12 @@ def App(host: DesktopHost):
             content_width=content_width,
             title=title,
             subtitle=subtitle,
-            show_back=page != "chat",
-            on_back=host.close_page,
+            show_back=(not is_chat) or (not ui.is_draft),
+            on_back=(lambda: new_chat(None)) if is_chat else host.close_page,
+            back_tooltip=(
+                "Back to new session" if is_chat else "Back to conversation"
+            ),
+            is_chat=is_chat,
             sidebar_open=ui.sidebar_open,
             on_toggle_sidebar=host.toggle_sidebar,
             on_new_chat=lambda: new_chat(None),
@@ -219,7 +230,6 @@ def App(host: DesktopHost):
                         palette,
                         usage=ui.usage,
                         activity=ui.activity,
-                        shell_backend=ui.shell_backend,
                     )
                     if ui.configured
                     else None
@@ -229,7 +239,7 @@ def App(host: DesktopHost):
                 agent_names=ui.agent_names,
                 agent_name=ui.agent_name,
                 effort=ui.effort,
-                effort_choices=host.engine.effort_choices,
+                effort_choices=host.engine.reasoning_effort_choices,
                 web_search_enabled=ui.web_search_enabled,
                 seed_nonce=seed[0],
                 seed_text=seed[1],
@@ -246,12 +256,12 @@ def App(host: DesktopHost):
                 workspace_name=ui.workspace_name,
                 workspace_path=ui.workspace_path,
                 workspaces=tuple(
-                    (tab.workspace_name, tab.workspace_path)
-                    for tab in ui.sessions
+                    (project.name, project.path) for project in ui.projects
                 ),
                 is_draft=ui.is_draft,
                 on_select_workspace=new_chat,
                 on_open_workspace=pick_workspace,
+                on_create_workspace=host.open_new_project_dialog,
             ),
             visible=page == "chat",
         ),
@@ -260,14 +270,18 @@ def App(host: DesktopHost):
         ft.Container(
             content=SidebarView(
                 palette,
-                version=host.engine.display_version,
+                version=host.engine.version_label,
                 busy=ui.busy,
                 settings_selected=page == "settings",
                 browser_selected=page == "browser",
+                projects=ui.projects,
                 sessions=ui.sessions,
                 active_workspace_path=ui.workspace_path,
                 on_new_chat=new_chat,
                 on_workspace=pick_workspace,
+                on_create_project=host.open_new_project_dialog,
+                on_remove_project=host.request_remove_project,
+                on_reveal_project=host.open_project_folder,
                 on_browser=host.open_browser,
                 on_settings=host.open_settings,
                 on_select_session=host.switch_session,
@@ -307,20 +321,39 @@ def App(host: DesktopHost):
 
 def main() -> None:
     """Launch the desktop app with the user-level config files."""
+    boot_state: dict[int, tuple[Engine, Path, DesktopConfig]] = {}
+
+    def _prepare_runtime() -> tuple[Engine, Path, DesktopConfig]:
+        engine = Engine()
+        desktop_path = engine.config_dir / DESKTOP_CONFIG_NAME
+        desktop_config = load_desktop_config(desktop_path)
+        return engine, desktop_path, desktop_config
+
+    def before_main(page: ft.Page) -> None:
+        engine, desktop_path, desktop_config = _prepare_runtime()
+        configure_window(page, desktop_config)
+        boot_state[id(page)] = (engine, desktop_path, desktop_config)
 
     async def app_main(page: ft.Page) -> None:
         # Restore the last stable sessions on startup (and on a page
         # reconnect); the host opens a fresh conversation when nothing is
         # restorable. Restore policy lives in .restore, lifecycle in .host.
-        engine = Engine()
-        desktop_path = engine.config_dir / DESKTOP_CONFIG_NAME
-        desktop_config = load_desktop_config(desktop_path)
+        engine, desktop_path, desktop_config = (
+            boot_state.pop(id(page), None) or _prepare_runtime()
+        )
 
         workspace = Path.cwd()
-        if desktop_config.workspace:
-            saved = Path(desktop_config.workspace).expanduser()
+        saved_candidates = (
+            desktop_config.workspace,
+            *desktop_config.projects,
+        )
+        for saved_path in saved_candidates:
+            if not saved_path:
+                continue
+            saved = Path(saved_path).expanduser()
             if saved.is_dir():
                 workspace = saved
+                break
         if workspace == Path("/") and not desktop_config.workspace:
             workspace = Path.home()
 
@@ -337,7 +370,7 @@ def main() -> None:
         await host.mount()
         page.render(App, host=host)
 
-    ft.run(app_main)
+    ft.run(app_main, before_main=before_main)
 
 
 if __name__ == "__main__":

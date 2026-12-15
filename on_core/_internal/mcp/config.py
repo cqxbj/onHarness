@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
-from uuid import uuid4
+
+from ..atomic_io import atomic_write_bytes
 
 __all__ = [
     "MCP_CONNECT_TIMEOUT_DEFAULT",
@@ -210,8 +210,32 @@ def _parse_pairs(raw: object, field: str) -> tuple[tuple[str, str], ...]:
     raise ValueError(f"'{field}' must be a mapping or sequence of pairs")
 
 
+_MCP_SERVER_FIELDS = (
+    "name",
+    "transport",
+    "command",
+    "args",
+    "env",
+    "cwd",
+    "url",
+    "headers",
+    "enabled",
+    "auto_approve",
+    "timeout_s",
+)
+
+
 def parse_mcp_server_spec(spec: Mapping[str, object]) -> McpServerConfig:
     """Validate a plain-dict MCP server spec into an ``McpServerConfig``."""
+    if not isinstance(spec, Mapping):
+        raise ValueError("MCP server spec must be a mapping")
+    unknown = sorted(
+        str(key) for key in spec if key not in _MCP_SERVER_FIELDS
+    )
+    if unknown:
+        raise ValueError(
+            f"unknown MCP server field(s): {', '.join(unknown)}"
+        )
     raw_transport = str(spec.get("transport", "stdio"))
     if raw_transport not in MCP_TRANSPORT_CHOICES:
         raise ValueError(f"unknown MCP transport '{raw_transport}'")
@@ -328,26 +352,4 @@ def save_mcp_config(path: Path, servers: Sequence[McpServerConfig]) -> None:
     payload["mcpServers"] = serialized
 
     raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.parent.chmod(0o700)
-    except OSError:
-        pass
-    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex}.tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(raw)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, path)
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
-    except BaseException:
-        try:
-            temp.unlink()
-        except OSError:
-            pass
-        raise
+    atomic_write_bytes(path, raw)

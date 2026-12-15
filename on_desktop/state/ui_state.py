@@ -21,6 +21,7 @@ class ActivitySnapshot:
     tool_calls: int = 0
     agent_calls: int = 0
     model_calls: int = 0
+    work_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,17 @@ class SessionTab:
     busy: bool = False
     unseen: bool = False  # finished while in the background
     last_active_at: float = 0.0  # wall-clock seconds since epoch
+
+
+@dataclass(frozen=True)
+class ProjectItem:
+    """One tracked project in the sidebar and workspace switcher."""
+
+    name: str
+    path: str
+    raw_path: str = ""
+    active: bool = False
+    sessions: tuple[SessionTab, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,14 +107,15 @@ class UiState:
     usage: Mapping[str, object] | None = None
     activity: ActivitySnapshot = ActivitySnapshot()
     title: str = "New conversation"
+    projects: tuple[ProjectItem, ...] = ()
     sessions: tuple[SessionTab, ...] = ()
-    shell_backend: str = ""
     skills: tuple[Mapping[str, object], ...] = ()
     user_skills_path: str = ""
     config_dir: str = ""
     any_busy: bool = False
     mcp_servers: tuple[Mapping[str, object], ...] = ()
     mcp_config_path: str = ""
+    permissions: Mapping[str, object] | None = None
     browser: BrowserSnapshot = BrowserSnapshot()
 
 

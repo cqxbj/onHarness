@@ -69,7 +69,7 @@ def _status_dot_and_label(
                     width=6, height=6, bgcolor=color, border_radius=999
                 ),
                 ft.Text(
-                    label, size=10.5, weight=ft.FontWeight.W_600, color=color
+                    label, size=palette.fs(10.5), weight=ft.FontWeight.W_600, color=color
                 ),
             ],
             spacing=5,
@@ -93,7 +93,7 @@ def McpPanel(
     on_open_config_folder: Callable[[], None] | None = None,
     on_save_server: Callable[[dict[str, object], str | None], Awaitable[tuple[str, bool]]]
     | None = None,
-    on_toggle_server: Callable[[str, bool], Awaitable[tuple[str, bool]]] | None = None,
+    on_set_server_enabled: Callable[[str, bool], Awaitable[tuple[str, bool]]] | None = None,
     on_delete_server: Callable[[str], Awaitable[tuple[str, bool]]] | None = None,
     on_reload: Callable[[], Awaitable[tuple[str, bool]]] | None = None,
 ):
@@ -142,12 +142,12 @@ def McpPanel(
         finally:
             set_working(False)
 
-    async def handle_toggle(name: str, enabled: bool) -> None:
-        if on_toggle_server is None or working:
+    async def handle_set_enabled(name: str, enabled: bool) -> None:
+        if on_set_server_enabled is None or working:
             return
         set_working(True)
         try:
-            set_status(await on_toggle_server(name, enabled))
+            set_status(await on_set_server_enabled(name, enabled))
         finally:
             set_working(False)
 
@@ -170,8 +170,8 @@ def McpPanel(
         if not name:
             set_status(("Server name is required", True))
             return
-        previous_name = editing_target if editing_target else None
-        if name in server_by_name and name != previous_name:
+        existing_name = editing_target if editing_target else None
+        if name in server_by_name and name != existing_name:
             set_status((f"Server '{name}' already exists", True))
             return
 
@@ -231,7 +231,7 @@ def McpPanel(
         set_working(True)
         set_status(("Saving and connecting…", False))
         try:
-            result = await on_save_server(updated, previous_name)
+            result = await on_save_server(updated, existing_name)
             set_status(result)
             if not result[1]:
                 set_editing_target(None)
@@ -274,14 +274,17 @@ def McpPanel(
                     [
                         ft.Text(
                             "MCP Servers",
-                            size=15,
+                            size=palette.fs(15),
                             weight=ft.FontWeight.W_600,
                             color=palette.text,
                             style=ft.TextStyle(letter_spacing=-0.25),
                         ),
                         ft.Text(
-                            "External tools available in build mode (disabled in plan mode).",
-                            size=12,
+                            (
+                                "External tools available in auto and build modes "
+                                "(disabled in plan mode)."
+                            ),
+                            size=palette.fs(12),
                             color=palette.text_secondary,
                         ),
                     ],
@@ -304,7 +307,7 @@ def McpPanel(
                     ),
                     ft.Text(
                         config_path or "~/.on-harness/mcp.json",
-                        size=11,
+                        size=palette.fs(11),
                         color=palette.text_tertiary,
                         font_family=MONO_FONT,
                         style=mono_style(
@@ -328,7 +331,7 @@ def McpPanel(
         header_rows.append(
             ft.Text(
                 "Stop active conversations before changing or reloading MCP servers.",
-                size=11.5,
+                size=palette.fs(11.5),
                 weight=ft.FontWeight.W_500,
                 color=palette.yellow,
             )
@@ -337,7 +340,7 @@ def McpPanel(
         header_rows.append(
             ft.Text(
                 status_text,
-                size=11.5,
+                size=palette.fs(11.5),
                 weight=ft.FontWeight.W_500,
                 color=palette.red if status_error else palette.green,
             )
@@ -446,7 +449,7 @@ def McpPanel(
                         f"Edit · {editing_target}"
                         if editing_target
                         else "New MCP Server",
-                        size=13.5,
+                        size=palette.fs(13.5),
                         weight=ft.FontWeight.W_600,
                         color=palette.text,
                         style=ft.TextStyle(letter_spacing=-0.15),
@@ -611,7 +614,7 @@ def McpPanel(
             ft.Container(
                 content=ft.Text(
                     "No MCP servers configured yet. Click 'Add server' to connect one.",
-                    size=12,
+                    size=palette.fs(12),
                     color=palette.text_tertiary,
                 ),
                 bgcolor=(
@@ -631,7 +634,7 @@ def McpPanel(
             meta: list[ft.Control] = [
                 ft.Text(
                     srv_name,
-                    size=13.5,
+                    size=palette.fs(13.5),
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
                     style=ft.TextStyle(letter_spacing=-0.15),
@@ -640,6 +643,7 @@ def McpPanel(
                     _TRANSPORT_LABELS.get(st_transport, st_transport),
                     palette.accent,
                     palette.accent_soft,
+                    palette=palette,
                 ),
                 _status_dot_and_label(st, palette),
             ]
@@ -649,12 +653,13 @@ def McpPanel(
                         "auto-approve",
                         palette.yellow,
                         ft.Colors.with_opacity(0.12, palette.yellow),
+                        palette=palette,
                     )
                 )
 
-            def _make_toggle(server_name: str):
+            def _make_set_enabled(server_name: str):
                 async def _on_change(e: ft.Event[ft.Switch]) -> None:
-                    await handle_toggle(server_name, bool(e.control.value))
+                    await handle_set_enabled(server_name, bool(e.control.value))
 
                 return _on_change
 
@@ -669,8 +674,8 @@ def McpPanel(
                     value=bool(st.get("enabled", True)),
                     scale=0.72,
                     active_color=palette.accent,
-                    disabled=working or any_busy or on_toggle_server is None,
-                    on_change=_make_toggle(srv_name),
+                    disabled=working or any_busy or on_set_server_enabled is None,
+                    on_change=_make_set_enabled(srv_name),
                 ),
                 ft.IconButton(
                     icon=ft.Icons.EDIT_OUTLINED,
@@ -722,7 +727,7 @@ def McpPanel(
                     ft.Container(
                         content=ft.Text(
                             target_text,
-                            size=11,
+                            size=palette.fs(11),
                             color=palette.text_secondary,
                             font_family=MONO_FONT,
                             style=mono_style(
@@ -746,7 +751,7 @@ def McpPanel(
                     ft.Container(
                         content=ft.Text(
                             st_error,
-                            size=11,
+                            size=palette.fs(11),
                             color=palette.red,
                             font_family=MONO_FONT,
                             style=mono_style(
@@ -765,7 +770,7 @@ def McpPanel(
                 card_lines.append(
                     ft.Text(
                         f"Tools: {tool_names}",
-                        size=11,
+                        size=palette.fs(11),
                         color=palette.text_secondary,
                         font_family=MONO_FONT,
                         style=mono_style(

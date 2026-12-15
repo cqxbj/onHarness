@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import platform
+import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,10 +12,9 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from ..agent import AgentProfile, ApprovalMode, copy_agent_profiles
+from ..agent import AgentProfile, ApprovalMode
 from ..callbacks import UIBridge, silent_ui
 from ..config import (
-    CONTEXT_STOP_PERCENT,
     EFFORT_CHOICES,
     EFFORT_DEFAULT,
     SUBAGENT_TIMEOUT_S,
@@ -38,13 +38,21 @@ from ..context import (
 )
 from ..input import CommandInfo, CommandSpec, InputInterpreter, InputOutcome
 from ..llm import LLMClient, build_llm_client
+from ..policy.engine import merge_rule_sets
 from ..policy.hook import (
     HookDispatcher,
     PreToolUseEvent,
     SessionStartEvent,
     SessionStopEvent,
 )
-from ..policy.rules import EMPTY_RULES, PolicyRuleSet
+from ..policy.rules import (
+    EMPTY_RULES,
+    CommandPolicyRule,
+    PolicyRuleSet,
+    default_rules,
+    default_strict_command_rules,
+    load_permissions_cached,
+)
 from ..policy.tool_policy import enforce_tool_policy, validate_tool_call
 from ..prompts import COMPACTION_PROMPT, INIT_PROMPT, render_system_prompt
 from ..skills import SkillInfo, SkillMeta
@@ -72,6 +80,10 @@ class ChildSessionFactory(Protocol):
         *,
         parent_id: str | None = None,
         agents: dict[str, AgentProfile] | None = None,
+        llm_client: LLMClient | None = None,
+        skills: list[SkillMeta] | None = None,
+        project_instructions: str | None = None,
+        command_rules: tuple[CommandPolicyRule, ...] | None = None,
     ) -> SessionRuntime: ...
 
 
@@ -85,9 +97,6 @@ class SessionSnapshot:
     model_name: str
     reasoning_effort: str
     workspace: Path
-    # Active shell backend and its confinement, e.g.
-    # "seatbelt (writes: workspace, temp; sensitive reads/writes denied)".
-    shell_backend: str
     # Per-session opt-in; when false the web tools are hidden from model schemas.
     web_search_enabled: bool = False
     connection_name: str = ""
@@ -103,7 +112,7 @@ class SessionRuntime:
         archive: SessionArchive,
         llm_client: LLMClient,
         tool_manager: ToolManager,
-        input_interpreter: InputInterpreter,
+        input_interpreter: InputInterpreter | None,
         skills: list[SkillMeta],
         project_instructions: str,
         agents: dict[str, AgentProfile],
@@ -111,15 +120,20 @@ class SessionRuntime:
         subagent_profiles: dict[str, AgentProfile] | None = None,
         child_factory: ChildSessionFactory | None = None,
         mcp_status: Callable[[], str] | None = None,
-        rule_overrides: PolicyRuleSet = EMPTY_RULES,
+        command_rules: tuple[CommandPolicyRule, ...] | None = None,
+        permissions_path: Path | None = None,
+        outputs_dir: Path | None = None,
+        owns_llm_client: bool = True,
     ):
         self.session_id = archive.session_id
         self.parent_id = parent_id
 
         # Independent roster; profiles are frozen, so only the mapping is copied.
-        self._agents = copy_agent_profiles(agents)
+        self._agents = dict(agents)
         if archive.agent and archive.agent in self._agents:
             self._agent_name = archive.agent
+        elif "build" in self._agents:
+            self._agent_name = "build"
         else:
             self._agent_name = next(iter(self._agents))
         self._core_config = core_config
@@ -143,6 +157,7 @@ class SessionRuntime:
 
         # Injected collaborators, assembled by the internal factory.
         self._llm_client = llm_client
+        self._owns_llm_client = owns_llm_client
         self._tool_manager = tool_manager
         # Web search is opt-in per session; the pre_tool_use hook gates calls.
         self._web_search_enabled = bool(archive.web_search_enabled)
@@ -152,7 +167,7 @@ class SessionRuntime:
         self._child_factory = child_factory
         self._mcp_status = mcp_status
         self._subagent_profiles = (
-            copy_agent_profiles(subagent_profiles) if subagent_profiles else {}
+            dict(subagent_profiles) if subagent_profiles else {}
         )
         if parent_id is None and child_factory is not None:
             self._tool_manager.set_subagent_runner(self._run_subagent)
@@ -167,7 +182,6 @@ class SessionRuntime:
                 archive.messages,
                 core_config.context_window,
                 core_config.compact_at_percent,
-                CONTEXT_STOP_PERCENT,
                 **archive.usage,
             )
         else:
@@ -175,20 +189,24 @@ class SessionRuntime:
                 self._render_system_prompt(),
                 core_config.context_window,
                 core_config.compact_at_percent,
-                CONTEXT_STOP_PERCENT,
             )
 
         self._ui_bridge = silent_ui()
         self._ui_bound = False
         self._session_allows: PolicyRuleSet = EMPTY_RULES
-        self._rule_overrides: PolicyRuleSet = rule_overrides
+        self._command_rules: tuple[CommandPolicyRule, ...] | None = command_rules
+        self._permissions_path = permissions_path
+        self._outputs_dir = (
+            outputs_dir.expanduser().resolve() if outputs_dir is not None else None
+        )
         self.hooks = HookDispatcher()
         self._register_hooks()
         self._opened = False
         # Operations that mutate conversation state or drive a turn. Export is
         # allowed only at depth zero, i.e. at an idle boundary.
         self._operation_depth = 0
-        self._register_commands()
+        if self._input is not None:
+            self._register_commands()
 
     # ------------------------------------------------------------------
     # Runtime: lifecycle
@@ -228,8 +246,11 @@ class SessionRuntime:
                 self._opened = False
                 await self.hooks.emit(SessionStopEvent("shutdown"))
         finally:
+            if self.parent_id is not None and self._outputs_dir is not None:
+                shutil.rmtree(self._outputs_dir, ignore_errors=True)
             try:
-                await self._llm_client.close()
+                if self._owns_llm_client:
+                    await self._llm_client.close()
             finally:
                 self.unbind_ui_bridge()
 
@@ -271,6 +292,29 @@ class SessionRuntime:
         )
         return encode_archive(archive)
 
+    @property
+    def busy(self) -> bool:
+        """Whether a turn or compaction operation is currently active."""
+        return self._operation_depth > 0
+
+    def cache_usage_totals(self) -> tuple[int, int]:
+        """Return cumulative ``(cached_tokens, cache_prompt_tokens)``."""
+        return (
+            self._context.total_cached_tokens,
+            self._context.total_cache_prompt_tokens,
+        )
+
+    def latest_assistant_text(self, limit: int = 2_000) -> str:
+        """Return the latest non-empty assistant text produced so far."""
+        for message in reversed(self._context.messages):
+            if message.get("role") != "assistant":
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content.strip():
+                text = content.strip()
+                return text if len(text) <= limit else text[:limit] + "…"
+        return ""
+
     @contextmanager
     def _operation(self) -> Iterator[None]:
         """Mark a state-mutating operation; export requires depth zero."""
@@ -309,7 +353,7 @@ class SessionRuntime:
     async def compact(self) -> CompactionResult:
         """Manual compaction, regardless of threshold.
 
-        Emits the result note via on_note (same channel as automatic compaction),
+        Emits the result note via on_notice (same channel as automatic compaction),
         so the host displays a string and never formats the result itself.
         """
         conn = self._active_connection()
@@ -321,8 +365,8 @@ class SessionRuntime:
                 COMPACTION_PROMPT,
             )
             note = format_compaction_result(result) or "Nothing to compact"
-            if self._ui_bridge.on_note is not None:
-                self._ui_bridge.on_note(note)
+            if self._ui_bridge.on_notice is not None:
+                self._ui_bridge.on_notice(note)
             return result
 
     def switch_agent(self, name: str) -> None:
@@ -353,15 +397,22 @@ class SessionRuntime:
             raise ValueError("enabled must be a boolean")
         self._web_search_enabled = enabled
 
-    def set_connection(self, name: str) -> None:
-        """Pin this session to one saved connection and rebuild its client if needed."""
-        target = find_connection(self._core_config, name)
+    def set_connection(self, connection_name: str) -> None:
+        """Pin this session to one saved connection, or ``""`` to follow default."""
+        if connection_name == "":
+            if self._connection_name == "":
+                return
+            previous = self._active_connection()
+            self._connection_name = ""
+            self._rebind_llm_client(previous)
+            return
+        target = find_connection(self._core_config, connection_name)
         if target is None:
             available = ", ".join(
                 conn.name for conn in self._core_config.connections
             ) or "(none)"
             raise ValueError(
-                f"unknown connection '{name}'; available: {available}"
+                f"unknown connection '{connection_name}'; available: {available}"
             )
         previous = self._active_connection()
         self._connection_name = target.name
@@ -400,7 +451,6 @@ class SessionRuntime:
         if core_config == self._core_config:
             return
 
-        old = self._core_config
         previous = self._active_connection()
         if (
             renamed_connection is not None
@@ -420,14 +470,6 @@ class SessionRuntime:
             core_config.context_window,
             core_config.compact_at_percent,
         )
-        # A sandbox-mode change is live: the ToolManager rebuilds its backend.
-        # Context/history are untouched, so the next shell call uses the new
-        # backend without losing the conversation. If "require" cannot be
-        # satisfied, the new executor fails closed.
-        if old.shell_backend_mode != core_config.shell_backend_mode:
-            self._tool_manager.set_shell_backend_mode(
-                core_config.shell_backend_mode
-            )
         # Clear session-scoped temporary allows whenever core config changes.
         self._session_allows = EMPTY_RULES
 
@@ -449,7 +491,6 @@ class SessionRuntime:
             model_name=conn.model if conn is not None else "",
             reasoning_effort=self._reasoning_effort,
             workspace=self._tool_manager.workspace,
-            shell_backend=self._tool_manager.shell_backend_status,
             web_search_enabled=self._web_search_enabled,
             connection_name=conn.name if conn is not None else "",
         )
@@ -470,9 +511,11 @@ class SessionRuntime:
         final answer. The UI calls only this, never individual command methods.
         """
         with self._operation():
+            if self._input is None:
+                return await self.run_prompt(text)
             outcome = await self._input.handle(text)
-            if outcome.note and self._ui_bridge.on_note is not None:
-                self._ui_bridge.on_note(outcome.note)
+            if outcome.note and self._ui_bridge.on_notice is not None:
+                self._ui_bridge.on_notice(outcome.note)
             if outcome.prompt is None:
                 return None
             try:
@@ -484,10 +527,14 @@ class SessionRuntime:
 
     def commands(self) -> tuple[CommandInfo, ...]:
         """Available command tree for the UI's hierarchical / menu and /help."""
+        if self._input is None:
+            return ()
         return self._input.command_infos()
 
     def suggest_files(self, partial: str) -> tuple[str, ...]:
         """Project-level file candidates for @ completion."""
+        if self._input is None:
+            return ()
         return self._input.suggest_files(partial)
 
     def skills(self) -> tuple[SkillInfo, ...]:
@@ -521,15 +568,11 @@ class SessionRuntime:
 
     def _render_agent_status(self) -> str:
         """Environment and policy metadata injected before each request."""
-        # shell_backend is the model's only signal about shell confinement, so
-        # it is emitted every turn (including after a settings change) and the
-        # static prompt tells the model to read it.
         lines = [
             f"cwd: {self._tool_manager.workspace}",
             f"os: {platform.system()}",
             f"approval_mode: {self._agent.approval.value}",
             f"web_search: {'on' if self._web_search_enabled else 'off'}",
-            f"shell_backend: {self._tool_manager.shell_backend_status}",
         ]
         if self._mcp_status is not None:
             mcp_summary = self._mcp_status()
@@ -545,6 +588,7 @@ class SessionRuntime:
 
     def _register_commands(self) -> None:
         """Register the built-in command tree with concrete no-arg handlers."""
+        assert self._input is not None
         register = self._input.register
         register(CommandSpec(
             "compact", "Summarize earlier history to free context",
@@ -623,6 +667,9 @@ class SessionRuntime:
 
     async def _cmd_clear(self) -> InputOutcome:
         clear_context(self._context)
+        self._session_allows = EMPTY_RULES
+        if self._outputs_dir is not None:
+            shutil.rmtree(self._outputs_dir, ignore_errors=True)
         return InputOutcome(note="Conversation cleared")
 
     async def _cmd_help(self) -> InputOutcome:
@@ -654,10 +701,33 @@ class SessionRuntime:
             self._tool_manager.workspace,
         )
 
+    def clear_session_allows(self) -> None:
+        """Reset session-scoped temporary approvals after permissions change."""
+        self._session_allows = EMPTY_RULES
+
+    def _remember_session_allows(self, added: PolicyRuleSet) -> None:
+        self._session_allows = merge_rule_sets(self._session_allows, added)
+
+    def _active_command_rules(self) -> tuple[CommandPolicyRule, ...]:
+        if self._command_rules is not None:
+            return self._command_rules
+        if self._permissions_path is not None:
+            loaded = load_permissions_cached(self._permissions_path)
+            if loaded is not None:
+                return loaded
+            if self._agent.approval is ApprovalMode.AUTO:
+                return default_strict_command_rules()
+        return ()
+
     async def _enforce_tool_policy(self, event: PreToolUseEvent) -> str | None:
         tool = self._tool_manager.get(event.name)
         if tool is None:
             return None  # _validate_tool_call already rejected unknown tools
+        default_ruleset = (
+            default_rules(read_only_roots=(self._outputs_dir,))
+            if self._outputs_dir is not None
+            else None
+        )
         return await enforce_tool_policy(
             tool,
             event.args,
@@ -666,8 +736,12 @@ class SessionRuntime:
             confirm=self._ui_bridge.on_confirm,
             web_search_enabled=self._web_search_enabled,
             session_allows=self._session_allows,
-            rule_overrides=self._rule_overrides,
+            command_rules=self._active_command_rules(),
+            default_ruleset=default_ruleset,
             mcp_auto_approve=self._tool_manager.mcp_auto_approve,
+            on_session_allow=(
+                self._remember_session_allows if self.parent_id is None else None
+            ),
         )
 
     async def _run_subagent(
@@ -698,6 +772,10 @@ class SessionRuntime:
             child_archive,
             parent_id=self.session_id,
             agents={name: profile},
+            llm_client=self._llm_client,
+            skills=self._skills,
+            project_instructions=self._project_instructions,
+            command_rules=self._active_command_rules(),
         )
         child.bind_ui_bridge(silent_ui())
         try:
@@ -707,10 +785,23 @@ class SessionRuntime:
                 child.run_prompt(prompt), timeout=SUBAGENT_TIMEOUT_S
             )
         except asyncio.TimeoutError:
+            partial = child.latest_assistant_text()
+            if partial:
+                return (
+                    f"Error: subagent '{name}' timed out after "
+                    f"{SUBAGENT_TIMEOUT_S}s and was cancelled. "
+                    f"Partial findings before timeout:\n\n{partial}"
+                )
             return (
                 f"Error: subagent '{name}' timed out after "
                 f"{SUBAGENT_TIMEOUT_S}s and was cancelled. "
                 "Try a narrower task or split it up."
             )
         finally:
+            cached, cache_prompt = child.cache_usage_totals()
+            if cache_prompt > 0:
+                self._context.total_cached_tokens += cached
+                self._context.total_cache_prompt_tokens += cache_prompt
+                if self._ui_bridge.on_usage is not None:
+                    self._ui_bridge.on_usage()
             await child.close()

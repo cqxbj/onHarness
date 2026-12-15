@@ -8,8 +8,8 @@ the implementation function followed directly by the module-level ``Tool``
 constant that names it, describes it to the model, declares its path rule /
 injected dependencies / schedule, and points at the function. The skill tool
 wraps ``skills.loader.load_skill`` directly.
-``_shell/`` owns shell execution, sandbox backend selection, and the
-login-shell environment; ``ToolManager`` is the only entry point into it.
+``_shell/`` owns local shell execution and the login-shell environment;
+``ToolManager`` is the only entry point into it.
 ``_web/`` owns web search (ddgs), fetch transport (httpx), and HTML extraction
 (trafilatura); the web tool modules only see its normalized results.
 ``default_tools()`` in _manager.py is only the ordered collection of those

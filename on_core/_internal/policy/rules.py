@@ -46,7 +46,6 @@ class CommandPolicyRule:
     action: ToolPermission
     pattern: str
     reason: str
-    prefix: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,13 +116,6 @@ def default_permissions_config() -> dict[str, object]:
                 "wget * | sh",
                 "wget * | bash",
                 "wget * | zsh",
-            ],
-            "allow": [
-                "pwd",
-                "ls *",
-                "git status *",
-                "git diff *",
-                "pytest *",
             ],
         }
     }
@@ -206,7 +198,6 @@ def match_path_rule(
 _CONFIG_ACTIONS = (
     ToolPermission.DENY,
     ToolPermission.CONFIRM,
-    ToolPermission.ALLOW,
 )
 
 
@@ -310,27 +301,17 @@ def _compile_wildcard_phrase(pattern: str) -> str:
     return "".join(parts)
 
 
-def _compile_command_rule(
-    pattern: str, action: ToolPermission
-) -> tuple[str, tuple[str, ...]]:
-    """Compile a ``permissions.json`` command rule into ``(regex, tokens)``.
+def _compile_command_rule(pattern: str) -> str:
+    """Compile one ``permissions.json`` deny/confirm rule into a regex.
 
-    Plain text is the default (never silently treated as regex):
-    - ``allow``: token pattern tuple matched per shell segment in ``engine.py``
-      (exact match without ``*``; trailing `` *`` allows zero or more args;
-      bare ``"*"`` is rejected).
-    - ``deny`` / ``confirm``: case-insensitive wildcard phrase with word/token
-      boundaries (standalone ``*`` = 0+ same-line args, inline ``*`` = ``\\S*``).
-    Prefix with ``re:`` to supply an explicit regular expression.
+    Plain text is the default (never silently treated as regex): a
+    case-insensitive wildcard phrase with word/token boundaries (standalone
+    ``*`` = 0+ same-line args, inline ``*`` = ``\\S*``). Prefix with ``re:``
+    to supply an explicit regular expression.
     """
     if pattern.startswith("re:"):
-        return pattern[3:].strip(), ()
-    if action is ToolPermission.ALLOW:
-        tokens = tuple(tok.lower() for tok in pattern.split())
-        if not tokens or all(tok == "*" for tok in tokens):
-            return "", ()
-        return "", tokens
-    return _compile_wildcard_phrase(pattern), ()
+        return pattern[3:].strip()
+    return _compile_wildcard_phrase(pattern)
 
 
 def _compile_command_section(
@@ -366,8 +347,8 @@ def _compile_command_section(
                 if warnings is not None:
                     warnings.append(f"permissions.json: ignored invalid entry at {loc}")
                 continue
-            compiled, prefix = _compile_command_rule(pattern, action)
-            if not compiled and not prefix:
+            compiled = _compile_command_rule(pattern)
+            if not compiled:
                 if warnings is not None:
                     warnings.append(f"permissions.json: ignored empty rule at {loc}")
                 continue
@@ -388,7 +369,6 @@ def _compile_command_section(
                     action=action,
                     pattern=compiled,
                     reason=f"configured command {action.value}: {pattern}",
-                    prefix=prefix,
                 )
             )
     return tuple(commands)
@@ -446,22 +426,19 @@ def _parse_permissions_file(
 
 
 def validate_command_pattern(action: str, raw_pattern: object) -> str:
-    """Validate and normalize one command rule string, or raise ``ValueError``."""
-    try:
-        perm = ToolPermission(action)
-    except ValueError as exc:
-        raise ValueError(f"unknown permission action '{action}'") from exc
+    """Validate and normalize one deny/confirm command rule string."""
+    if action not in {perm.value for perm in _CONFIG_ACTIONS}:
+        raise ValueError(f"unknown permission action '{action}'")
     if not isinstance(raw_pattern, str) or not raw_pattern.strip():
         raise ValueError(f"{action} rule must be a non-empty string")
     pattern = raw_pattern.strip()
-    compiled, prefix = _compile_command_rule(pattern, perm)
-    if not compiled and not prefix:
+    compiled = _compile_command_rule(pattern)
+    if not compiled:
         raise ValueError(f"invalid {action} rule '{pattern}'")
-    if compiled:
-        try:
-            re.compile(compiled, re.IGNORECASE)
-        except re.error as exc:
-            raise ValueError(f"invalid regex in {action} rule '{pattern}': {exc}") from exc
+    try:
+        re.compile(compiled, re.IGNORECASE)
+    except re.error as exc:
+        raise ValueError(f"invalid regex in {action} rule '{pattern}': {exc}") from exc
     return pattern
 
 
@@ -475,7 +452,7 @@ def compile_command_mapping(
 def read_permissions_commands(
     path: Path,
 ) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
-    """Return ``({"deny": ..., "confirm": ..., "allow": ...}, warnings)``."""
+    """Return ``({"deny": ..., "confirm": ...}, warnings)``."""
     raw_lists: dict[str, list[str]] = {a.value: [] for a in _CONFIG_ACTIONS}
     warnings: list[str] = []
     _parse_permissions_file(path, warnings, raw_patterns=raw_lists)
@@ -542,7 +519,7 @@ def load_permissions_config(
 ) -> tuple[CommandPolicyRule, ...]:
     """Load command rules from ``permissions.json``.
 
-    Only the ``commands`` section (``deny`` / ``confirm`` / ``allow``) is read;
+    Only the ``commands`` section (``deny`` / ``confirm``) is read;
     file paths and MCP approvals are governed by code defaults and ``mcp.json``.
     Missing files silently return ``()``; malformed entries are skipped.
     """

@@ -586,12 +586,10 @@ class Engine:
                     "command_rules": {
                         "deny": tuple[str, ...],
                         "confirm": tuple[str, ...],
-                        "allow": tuple[str, ...],
                     },
                     "default_command_rules": {
                         "deny": tuple[str, ...],
                         "confirm": tuple[str, ...],
-                        "allow": tuple[str, ...],
                     },
                     "warnings": tuple[str, ...],
                 }
@@ -624,8 +622,8 @@ class Engine:
         rules take effect cleanly.
 
         Args:
-            command_rules: Mapping with optional ``"deny"``, ``"confirm"``,
-                and ``"allow"`` keys, each holding a sequence of rule strings.
+            command_rules: Mapping with optional ``"deny"`` and ``"confirm"``
+                keys, each holding a sequence of rule strings.
 
         Raises:
             ValueError: If a rule or the mapping shape is invalid.
@@ -679,7 +677,7 @@ class Engine:
         *,
         command_rules: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, dict[str, str]]:
-        """Evaluate one shell command across ``plan``, ``build``, and ``auto``.
+        """Evaluate one shell command across ``plan``, ``confirm``, and ``auto``.
 
         Args:
             shell_command: Shell command text to evaluate.
@@ -690,7 +688,7 @@ class Engine:
                 when ``permissions.json`` is unavailable).
 
         Returns:
-            ``dict`` keyed by mode (``"plan"``, ``"build"``, ``"auto"``), each
+            ``dict`` keyed by mode (``"plan"``, ``"confirm"``, ``"auto"``), each
             value a dict with keys::
 
                 {
@@ -1086,7 +1084,7 @@ class Session:
                     "reasoning_effort": str,          # One of Engine.reasoning_effort_choices
                     "workspace": str,                 # Resolved workspace directory
                     "web_search_enabled": bool,       # Whether web tools are enabled
-                    "approval": str,                  # Active mode: "plan" | "build" | "auto"
+                    "approval": str,                  # Active mode: "plan" | "confirm" | "auto"
                 }
         """
         data = asdict(self._runtime.snapshot())

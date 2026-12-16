@@ -58,7 +58,7 @@ MCP_CALL_TOOL = Tool(
         "required": ["server", "tool"],
     },
     func=call_mcp_tool,
-    # Plan forbids MCP; auto allows directly; build confirms unless auto_approve.
+    # Plan forbids MCP; auto allows directly; confirm mode asks unless auto_approve.
     capability=ToolCapability.MCP_CALL,
     inject=("mcp_manager",),
     schedule=ToolSchedule.SERIAL,

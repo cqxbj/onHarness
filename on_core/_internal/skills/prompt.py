@@ -16,7 +16,7 @@ Available skills are listed below with their scope and description. When a task
 matches one, call the `skill` tool with its name to load the full instructions
 before acting. Loading a skill also returns a bounded structure of its bundled
 files. Read a bundled file with the `skill` tool's `file` argument; run scripts
-with the shell tool (build mode only).
+with the shell tool (confirm or auto mode only).
 
 Skills may be project-level (inside the workspace) or user-level (outside it).
 The `skill` tool reads bundled files from either scope; its `file` argument is

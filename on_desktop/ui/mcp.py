@@ -281,7 +281,7 @@ def McpPanel(
                         ),
                         ft.Text(
                             (
-                                "External tools available in auto and build modes "
+                                "External tools available in auto and confirm modes "
                                 "(disabled in plan mode)."
                             ),
                             size=palette.fs(12),

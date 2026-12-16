@@ -16,84 +16,53 @@ from .widgets import (
     tag,
 )
 
-_BUCKETS: tuple[str, ...] = ("deny", "confirm", "allow")
+_BUCKETS: tuple[str, ...] = ("deny", "confirm")
 
 _BUCKET_META: dict[str, tuple[str, str, str]] = {
     "deny": (
         "Deny",
-        "Blocked immediately in Build and Auto, even if an Allow rule also matches. "
+        "Blocked immediately in Confirm and Auto. "
         "Wildcards: * (same-line args/chars), \\* (literal *), re: (regex).",
         "e.g. terraform destroy or re:^rm\\b",
     ),
     "confirm": (
         "Confirm",
-        "Always prompts in Build and Auto (never memorized by 'Allow for session'). "
-        "Takes precedence over Allow.",
+        "Always prompts in Confirm and Auto (never memorized by 'Allow for session').",
         "e.g. git push * --force* or npm publish",
-    ),
-    "allow": (
-        "Allow",
-        "Auto-runs without asking in Build mode "
-        "(Auto already runs unmatched commands). "
-        "Exact command, trailing ' *' for args, or re: regex; "
-        "every segment in && / | must match.",
-        "e.g. pytest * or npm run build",
     ),
 }
 
-# Mode comparison rows: (mode_id, title, subtitle, weights, tagline)
-_MODE_BARS: tuple[
-    tuple[str, str, str, tuple[int, int, int], str], ...
-] = (
-    (
-        "plan",
-        "Plan",
-        "Read-only",
-        (3, 2, 7),
-        "Read-only; edits and commands are blocked.",
-    ),
-    (
-        "build",
-        "Build",
-        "Default · Ask first",
-        (5, 6, 1),
-        "Workspace edits run; shell & MCP ask unless allowed.",
-    ),
-    (
-        "auto",
-        "Auto",
-        "Mostly automatic",
-        (9, 2, 1),
-        "Runs automatically; Confirm & Deny rules still apply.",
-    ),
-)
-
 _MODE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("plan", "Plan"),
-    ("build", "Build"),
+    ("confirm", "Confirm"),
     ("auto", "Auto"),
 )
 
 _MODE_LABELS: dict[str, str] = dict(_MODE_OPTIONS)
+
+# Relative allow / ask / deny widths for each mode's compact permission bar.
+_MODE_WEIGHTS: dict[str, tuple[int, int, int]] = {
+    "plan": (3, 2, 7),
+    "confirm": (5, 6, 1),
+    "auto": (9, 2, 1),
+}
 
 _MODE_PIPELINES: dict[str, tuple[tuple[str, str, str], ...]] = {
     "plan": (
         ("1. Mode gate", "Plan: Block", "red"),
         ("2. Deny rules", "Not reached", "muted"),
         ("3. Confirm rules", "Not reached", "muted"),
-        ("4. Allow rules", "Not reached", "muted"),
     ),
-    "build": (
+    "confirm": (
         ("1. Deny rules", "Block", "red"),
         ("2. Confirm rules", "Always ask", "yellow"),
-        ("3. Allow rules", "Auto-run", "green"),
+        ("3. Session allows", "Auto-run", "green"),
         ("4. Unmatched", "Ask", "yellow"),
     ),
     "auto": (
         ("1. Deny rules", "Block", "red"),
         ("2. Confirm rules", "Always ask", "yellow"),
-        ("3. Allow rules", "Bypassed", "muted"),
-        ("4. Unmatched", "Auto-run", "green"),
+        ("3. Unmatched", "Auto-run", "green"),
     ),
 }
 
@@ -105,9 +74,11 @@ def _matched_pipeline_step(mode_id: str, action: str, rule_id: str) -> int:
         return 0
     if rule_id and "confirm" in rule_id and rule_id != "default.shell":
         return 1
-    if mode_id == "build" and (
-        "allow" in rule_id or (not rule_id and action == "allow")
-    ):
+    if mode_id == "confirm":
+        if "allow" in rule_id or (not rule_id and action == "allow"):
+            return 2
+        return 3
+    if mode_id == "auto":
         return 2
     return 3
 
@@ -136,18 +107,11 @@ def _copy_commands(
     return {bucket: tuple(commands.get(bucket, ())) for bucket in _BUCKETS}
 
 
-def _pattern_kind(bucket: str, pattern: str) -> str:
-    if pattern.startswith("re:"):
-        return "regex"
-    if bucket == "allow":
-        tokens = pattern.split()
-        if tokens and tokens[-1] == "*":
-            return "prefix"
-        return "exact"
-    return "wildcard"
+def _pattern_kind(pattern: str) -> str:
+    return "regex" if pattern.startswith("re:") else "wildcard"
 
 
-def _validate_local_pattern(bucket: str, raw: str) -> str:
+def _validate_local_pattern(raw: str) -> str:
     pattern = raw.strip()
     if not pattern:
         raise ValueError("Rule cannot be empty")
@@ -181,6 +145,53 @@ def _action_colors(action: str, palette: Palette) -> tuple[str, str]:
     if action == "confirm":
         return palette.yellow, ft.Colors.with_opacity(0.12, palette.yellow)
     return palette.red, ft.Colors.with_opacity(0.12, palette.red)
+
+
+def _legend_dot(label: str, color: str, palette: Palette) -> ft.Row:
+    return ft.Row(
+        [
+            ft.Container(width=8, height=8, border_radius=999, bgcolor=color),
+            ft.Text(
+                label,
+                size=palette.fs(11),
+                weight=ft.FontWeight.W_500,
+                color=palette.text_secondary,
+            ),
+        ],
+        spacing=5,
+        tight=True,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+
+
+def _permission_bar(
+    weights: tuple[int, int, int], palette: Palette
+) -> ft.Container:
+    """Inset capsule track with rounded, evenly spaced allow/ask/deny segments."""
+    colors = (palette.green, palette.yellow, palette.red)
+    segments = [
+        ft.Container(
+            height=8,
+            bgcolor=color,
+            border_radius=999,
+            expand=weight,
+        )
+        for weight, color in zip(weights, colors)
+        if weight > 0
+    ]
+    return ft.Container(
+        content=ft.Row(
+            segments,
+            spacing=2,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        height=12,
+        padding=ft.Padding.all(2),
+        border_radius=999,
+        bgcolor=palette.surface_hover,
+        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+        expand=True,
+    )
 
 
 def _status_badge(
@@ -219,41 +230,6 @@ def _status_badge(
         bgcolor=bg,
         border_radius=999,
         padding=ft.Padding.symmetric(horizontal=9, vertical=3.5),
-    )
-
-
-def _legend_dot(label: str, color: str, palette: Palette) -> ft.Row:
-    return ft.Row(
-        [
-            ft.Container(width=8, height=8, border_radius=999, bgcolor=color),
-            ft.Text(
-                label,
-                size=palette.fs(11),
-                weight=ft.FontWeight.W_500,
-                color=palette.text_secondary,
-            ),
-        ],
-        spacing=5,
-        tight=True,
-        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-    )
-
-
-def _segmented_bar(
-    weights: tuple[int, int, int], palette: Palette
-) -> ft.Container:
-    colors = (palette.green, palette.yellow, palette.red)
-    segments = [
-        ft.Container(height=8, bgcolor=color, expand=weight)
-        for weight, color in zip(weights, colors)
-        if weight > 0
-    ]
-    return ft.Container(
-        content=ft.Row(segments, spacing=2),
-        height=8,
-        border_radius=5,
-        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
-        bgcolor=palette.code_bg,
     )
 
 
@@ -397,7 +373,7 @@ def PermissionsPanel(
     advanced_open, set_advanced_open = ft.use_state(
         lambda: (not is_default) or bool(load_warnings)
     )
-    test_mode, set_test_mode = ft.use_state("build")
+    test_mode, set_test_mode = ft.use_state("confirm")
     bucket, set_bucket = ft.use_state("confirm")
     add_nonce, set_add_nonce = ft.use_state(0)
     probe_cmd, set_probe_cmd = ft.use_state("")
@@ -448,7 +424,7 @@ def PermissionsPanel(
         field = add_field_ref.current
         raw_text = field.value if field is not None and field.value else ""
         try:
-            pattern = _validate_local_pattern(bucket, raw_text)
+            pattern = _validate_local_pattern(raw_text)
         except ValueError as exc:
             set_status((str(exc), True))
             return
@@ -517,77 +493,49 @@ def PermissionsPanel(
             set_advanced_open(True)
 
     # ------------------------------------------------------------------
-    # Card 1: Mode Behavior spectrum (click any mode to inspect & test)
+    # Header card: status + compact per-mode permission bars (no prose
+    # explanations of the modes).
     # ------------------------------------------------------------------
     mode_rows: list[ft.Control] = []
-    for mode_id, mode_title, summary, weights, tagline in _MODE_BARS:
-        is_selected = mode_id == test_mode
-        badges: list[ft.Control] = [
-            ft.Text(
-                mode_title,
-                size=palette.fs(13.5),
-                weight=ft.FontWeight.W_600,
-                color=palette.accent if is_selected else palette.text,
-            )
-        ]
-        if is_selected:
-            badges.append(
-                tag("Selected", palette.accent, palette.accent_soft, palette=palette)
-            )
+    label_column_width = 68
+    row_spacing = 12
+    for mode_id, mode_title in _MODE_OPTIONS:
+        selected_mode = mode_id == test_mode
         mode_rows.append(
             ft.Container(
                 data=f"perm-mode-{mode_id}",
-                content=ft.Column(
+                content=ft.Row(
                     [
-                        ft.Row(
-                            [
-                                ft.Row(
-                                    badges,
-                                    spacing=8,
-                                    tight=True,
-                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ft.Container(
+                            width=label_column_width,
+                            content=ft.Text(
+                                mode_title,
+                                size=palette.fs(12.5),
+                                weight=(
+                                    ft.FontWeight.W_600
+                                    if selected_mode
+                                    else ft.FontWeight.W_500
                                 ),
-                                ft.Text(
-                                    summary,
-                                    size=palette.fs(11.5),
-                                    color=(
-                                        palette.text_secondary
-                                        if is_selected
-                                        else palette.text_tertiary
-                                    ),
-                                    weight=ft.FontWeight.W_500,
+                                color=(
+                                    palette.accent
+                                    if selected_mode
+                                    else palette.text_secondary
                                 ),
-                            ],
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
                         ),
-                        _segmented_bar(weights, palette),
-                        ft.Text(
-                            tagline,
-                            size=palette.fs(11.5),
-                            color=palette.text_secondary,
-                        ),
+                        _permission_bar(_MODE_WEIGHTS[mode_id], palette),
                     ],
-                    spacing=7,
-                    tight=True,
+                    spacing=row_spacing,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                bgcolor=(
-                    (palette.surface_raised if palette.is_dark else palette.surface)
-                    if is_selected
-                    else palette.code_bg
-                ),
+                bgcolor=palette.accent_soft if selected_mode else "transparent",
                 border_radius=8,
-                border=(
-                    ft.Border.all(1.2, palette.accent)
-                    if is_selected
-                    else ft.Border.all(1, palette.border)
-                ),
-                padding=ft.Padding.symmetric(horizontal=14, vertical=11),
-                ink=not is_selected,
+                padding=ft.Padding.symmetric(horizontal=8, vertical=6),
                 animate=HOVER_ANIM,
+                ink=not selected_mode,
                 on_click=(
                     None
-                    if is_selected
+                    if selected_mode
                     else (lambda _e, m=mode_id: set_test_mode(m))
                 ),
             )
@@ -598,40 +546,35 @@ def PermissionsPanel(
         [
             ft.Row(
                 [
-                    ft.Column(
-                        [
-                            ft.Text(
-                                "Mode Behavior",
-                                size=palette.fs(15),
-                                weight=ft.FontWeight.W_600,
-                                color=palette.text,
-                                style=ft.TextStyle(letter_spacing=-0.25),
-                            ),
-                            ft.Text(
-                                "Pick a mode to inspect or test rules.",
-                                size=palette.fs(12.5),
-                                color=palette.text_secondary,
-                            ),
-                        ],
-                        spacing=3,
-                        tight=True,
-                        expand=True,
+                    ft.Text(
+                        "Permissions",
+                        size=palette.fs(15),
+                        weight=ft.FontWeight.W_600,
+                        color=palette.text,
+                        style=ft.TextStyle(letter_spacing=-0.25),
                     ),
                     _status_badge(palette, is_default=is_default, dirty=dirty),
                 ],
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                vertical_alignment=ft.CrossAxisAlignment.START,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            ft.Divider(height=1, thickness=1, color=palette.border),
-            ft.Column(mode_rows, spacing=8, tight=True),
+            ft.Column(mode_rows, spacing=2, tight=True),
             ft.Row(
                 [
-                    _legend_dot("Allow", palette.green, palette),
-                    _legend_dot("Ask", palette.yellow, palette),
-                    _legend_dot("Deny", palette.red, palette),
+                    ft.Container(width=label_column_width),
+                    ft.Row(
+                        [
+                            _legend_dot("Allow", palette.green, palette),
+                            _legend_dot("Ask", palette.yellow, palette),
+                            _legend_dot("Deny", palette.red, palette),
+                        ],
+                        spacing=12,
+                        tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
                 ],
-                alignment=ft.MainAxisAlignment.END,
-                spacing=12,
+                spacing=row_spacing,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
         ],
     )
@@ -687,7 +630,7 @@ def PermissionsPanel(
                             wrap=True,
                         ),
                         ft.Text(
-                            "Customize shell deny / confirm / allow rules "
+                            "Customize shell deny / confirm rules "
                             "or test commands by mode.",
                             size=palette.fs(12),
                             color=palette.text_secondary,
@@ -750,7 +693,7 @@ def PermissionsPanel(
     if probe_cmd.strip() and on_preview is not None:
         outcomes = on_preview(probe_cmd, draft)
 
-    pipeline_steps = _MODE_PIPELINES.get(test_mode, _MODE_PIPELINES["build"])
+    pipeline_steps = _MODE_PIPELINES.get(test_mode, _MODE_PIPELINES["confirm"])
     active_info = outcomes.get(test_mode, {}) if outcomes else {}
     matched_idx: int | None = None
     active_action = str(active_info.get("action", "confirm"))
@@ -967,7 +910,7 @@ def PermissionsPanel(
 
     rule_rows: list[ft.Control] = []
     for idx, pattern in enumerate(bucket_entries):
-        kind = _pattern_kind(bucket, pattern)
+        kind = _pattern_kind(pattern)
         rule_rows.append(
             ft.Container(
                 content=ft.Row(
@@ -1143,7 +1086,6 @@ def PermissionsPanel(
             [
                 ("deny", f"Deny ({len(draft['deny'])})"),
                 ("confirm", f"Confirm ({len(draft['confirm'])})"),
-                ("allow", f"Allow ({len(draft['allow'])})"),
             ],
             lambda key: (set_bucket(key), set_status(empty_status())),
             data_prefix="perm-tab-",

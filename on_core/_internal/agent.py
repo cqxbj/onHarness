@@ -12,7 +12,7 @@ from enum import Enum
 
 class ApprovalMode(str, Enum):
     AUTO = "auto"
-    BUILD = "build"
+    CONFIRM = "confirm"
     PLAN = "plan"
 
 
@@ -45,7 +45,7 @@ class AgentProfile:
 
     prompt_template: str
     max_steps: int
-    approval: ApprovalMode = ApprovalMode.BUILD
+    approval: ApprovalMode = ApprovalMode.CONFIRM
     description: str = ""
 
 
@@ -53,24 +53,24 @@ def default_agent_profiles(
     prompt_template: str,
     max_steps: int,
 ) -> dict[str, AgentProfile]:
-    """Build the built-in auto/build/plan roster from caller-supplied inputs."""
+    """Build the built-in auto/confirm/plan roster from caller-supplied inputs."""
     return {
         "auto": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
             approval=ApprovalMode.AUTO,
             description=(
-                "Shell commands (except deny/confirm rules) and MCP calls run "
-                "automatically; outside-workspace targets ask."
+                "Shell commands (except deny/confirm rules), MCP calls, and "
+                "outside-workspace targets run automatically."
             ),
         ),
-        "build": AgentProfile(
+        "confirm": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
-            approval=ApprovalMode.BUILD,
+            approval=ApprovalMode.CONFIRM,
             description=(
-                "In-workspace tools and allowlisted commands run; "
-                "outside-workspace targets, MCP, and unlisted commands ask."
+                "In-workspace tools run; shell commands, MCP calls, and "
+                "outside-workspace targets require confirmation."
             ),
         ),
         "plan": AgentProfile(

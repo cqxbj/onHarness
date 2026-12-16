@@ -29,17 +29,12 @@ _SEND_HINT = "Enter to send · Shift+Enter for a new line"
 _BUSY_HINT = "Working… · Stop cancels the task"
 _UNCONFIGURED_HINT = "Connect a model to start"
 
-# Agent menu icons and concise UI subtitles; core policy descriptions stay
-# model-facing only (<agent status>). Unknown names fall back cleanly.
+# Agent menu icons; mode behavior stays model-facing in <agent status> rather
+# than being explained in the UI. Unknown names fall back cleanly.
 _AGENT_ICONS: dict[str, ft.IconData] = {
     "auto": ft.Icons.AUTO_AWESOME_ROUNDED,
-    "build": ft.Icons.BUILD_ROUNDED,
+    "confirm": ft.Icons.HOW_TO_REG_ROUNDED,
     "plan": ft.Icons.LOCK_OUTLINE_ROUNDED,
-}
-_AGENT_DESCRIPTIONS: dict[str, str] = {
-    "auto": "Auto-run, ask only if risky",
-    "build": "Edit files, ask on commands",
-    "plan": "Read-only, no edits",
 }
 
 
@@ -470,6 +465,7 @@ def ComposerView(
     on_create_workspace: Callable[[], None] | None = None,
 ):
     hovered_effort, set_hovered_effort = ft.use_state("")
+    hovered_agent, set_hovered_agent = ft.use_state("")
 
     def submit() -> None:
         if busy:
@@ -511,6 +507,8 @@ def ComposerView(
         else (_SEND_HINT if configured else _UNCONFIGURED_HINT)
     )
     chip_bg = palette.surface_raised
+    popup_bg = palette.surface_raised if palette.is_dark else palette.surface
+    agent_menu_width = 224
 
     def chip(
         icon: ft.IconData | ft.Control,
@@ -560,45 +558,75 @@ def ComposerView(
 
     def agent_item(name: str) -> ft.PopupMenuItem:
         active = name == agent_name
-        desc = _AGENT_DESCRIPTIONS.get(name, "")
-        item_icon = ft.Icon(
-            _AGENT_ICONS.get(name, ft.Icons.SMART_TOY),
-            size=16,
-            color=palette.accent if active else palette.text_secondary,
+        row_hovered = hovered_agent == name
+
+        def agent_hover(event: object, n: str = name) -> None:
+            active_hover = _hover_on(event)
+            if active_hover:
+                if hovered_agent != n:
+                    set_hovered_agent(n)
+            elif hovered_agent == n:
+                set_hovered_agent("")
+
+        row_bg = (
+            palette.accent_soft
+            if active
+            else (palette.surface_hover if row_hovered else popup_bg)
         )
-        title = ft.Text(
-            name.title(),
-            size=palette.fs(12.5),
-            color=palette.accent if active else palette.text,
-            weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_500,
+        icon_color = (
+            palette.accent
+            if active
+            else (palette.text if row_hovered else palette.text_secondary)
         )
-        if not desc:
-            return ft.PopupMenuItem(
-                content=title,
-                icon=item_icon,
-                checked=active,
-                on_click=lambda _e, n=name: on_agent(n),
+        leading = ft.Row(
+            [
+                ft.Icon(
+                    _AGENT_ICONS.get(name, ft.Icons.SMART_TOY),
+                    size=17,
+                    color=icon_color,
+                ),
+                ft.Text(
+                    name.title(),
+                    size=palette.fs(12.5),
+                    color=palette.accent if active else palette.text,
+                    weight=(
+                        ft.FontWeight.W_600
+                        if active
+                        else (
+                            ft.FontWeight.W_500
+                            if row_hovered
+                            else ft.FontWeight.W_400
+                        )
+                    ),
+                ),
+            ],
+            spacing=10,
+            tight=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        row_controls: list[ft.Control] = [leading]
+        if active:
+            row_controls.append(
+                ft.Icon(
+                    ft.Icons.CHECK_ROUNDED,
+                    size=15,
+                    color=palette.accent,
+                )
             )
         return ft.PopupMenuItem(
-            height=48,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=4),
-            icon=item_icon,
-            checked=active,
+            height=38,
+            padding=0,
             content=ft.Container(
-                width=216,
-                content=ft.Column(
-                    [
-                        title,
-                        ft.Text(
-                            desc,
-                            size=palette.fs(10.5),
-                            color=palette.text_tertiary,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                        ),
-                    ],
-                    spacing=1.5,
-                    tight=True,
+                width=agent_menu_width,
+                height=38,
+                padding=ft.Padding.symmetric(horizontal=14),
+                bgcolor=row_bg,
+                animate=HOVER_ANIM,
+                on_hover=agent_hover,
+                content=ft.Row(
+                    row_controls,
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             ),
             on_click=lambda _e, n=name: on_agent(n),
@@ -652,9 +680,6 @@ def ComposerView(
     row_height = 36
     menu_width = 224
     levels = list(reversed(effort_choices))
-    popup_bg = (
-        palette.surface_raised if palette.is_dark else palette.surface
-    )
     effort_items: list[ft.Control] = [
         ft.PopupMenuItem(
             height=34,
@@ -797,6 +822,10 @@ def ComposerView(
             ),
             items=agent_items,
             disabled=locked,
+            menu_padding=ft.Padding.all(0),
+            size_constraints=ft.BoxConstraints(
+                min_width=agent_menu_width, max_width=agent_menu_width
+            ),
         ),
     ]
     # Per-conversation endpoint switch. Always shown once configured: it is

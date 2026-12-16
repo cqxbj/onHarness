@@ -195,7 +195,7 @@ class ToolManager:
         return self._tools.get(name)
 
     def mcp_auto_approve(self, server: str) -> bool:
-        """Whether MCP ``server`` is configured to skip build-mode confirmation."""
+        """Whether MCP ``server`` is configured to skip confirm-mode confirmation."""
         return (
             self._mcp_manager is not None
             and self._mcp_manager.is_auto_approved(server)

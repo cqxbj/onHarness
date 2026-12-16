@@ -129,10 +129,14 @@ class SessionRuntime:
 
         # Independent roster; profiles are frozen, so only the mapping is copied.
         self._agents = dict(agents)
-        if archive.agent and archive.agent in self._agents:
-            self._agent_name = archive.agent
-        elif "build" in self._agents:
-            self._agent_name = "build"
+        # Legacy archives stored this profile under the old "build"/"ask" keys.
+        requested_agent = (
+            "confirm" if archive.agent in ("build", "ask") else archive.agent
+        )
+        if requested_agent and requested_agent in self._agents:
+            self._agent_name = requested_agent
+        elif "confirm" in self._agents:
+            self._agent_name = "confirm"
         else:
             self._agent_name = next(iter(self._agents))
         self._core_config = core_config

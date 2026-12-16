@@ -32,7 +32,7 @@ from .tools import (
 )
 
 # Built-in roster: agent.py only provides the factory; prompt text and step
-# limit are injected here. Insertion order sets the default agent (build).
+# limit are injected here. Insertion order sets the default agent (ask).
 DEFAULT_AGENT_PROFILES = default_agent_profiles(SYSTEM_PROMPT, DEFAULT_MAX_STEPS)
 
 # Built-in subagent roster: the runtime owns profile resolution, so the tool

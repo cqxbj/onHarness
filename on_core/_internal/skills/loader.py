@@ -47,7 +47,7 @@ def _skill_page(
             raise ValueError(
                 f"Line {offset} is too long to display "
                 f"({len(line)} chars; page budget {max_chars}); "
-                "use the shell tool in build mode"
+                "use the shell tool in confirm or auto mode"
             )
         page.append(line)
         used += cost

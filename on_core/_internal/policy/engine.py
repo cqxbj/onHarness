@@ -4,10 +4,12 @@ Flow for every tool call:
   1. ``build_policy_request`` extracts the relevant target (path, command, or MCP).
   2. ``evaluate_policy`` checks mode gates (web off / plan read-only).
   3. Otherwise, each tool kind follows its own simple rule:
-     - file tools (read/glob/grep/edit/write): workspace & /tmp allow, outside confirms
+     - file tools (read/glob/grep/edit/write): workspace & /tmp allow, outside
+       confirms in ``confirm``/``plan`` and runs automatically in ``auto``
      - ``shell``: ``DENY > CONFIRM`` from ``permissions.json``; ``auto`` allows the
-       rest, ``build`` checks ``ALLOW`` rules else confirms
-     - ``mcp_call``: ``auto`` allows directly; ``build`` checks ``mcp.json``
+       rest, ``confirm`` asks for every remaining command except exact session
+       allows ("Allow for session")
+     - ``mcp_call``: ``auto`` allows directly; ``confirm`` checks ``mcp.json``
        ``auto_approve`` else confirms
      - other built-in tools: ``ALLOW``
 """
@@ -153,6 +155,7 @@ def _check_path(
     capability: ToolCapability,
     session_allows: PolicyRuleSet,
     default: PolicyRuleSet,
+    approval: ApprovalMode = ApprovalMode.CONFIRM,
 ) -> PolicyDecision:
     for rule in default.paths:
         if match_path_rule(rule, capability, target.resolved):
@@ -162,6 +165,12 @@ def _check_path(
             ToolPermission.ALLOW,
             "target inside the workspace",
             "default.inside_workspace",
+        )
+    if approval is ApprovalMode.AUTO:
+        return PolicyDecision(
+            ToolPermission.ALLOW,
+            "allowed in auto mode",
+            "mode.auto_allow",
         )
     for rule in session_allows.paths:
         if rule.action is ToolPermission.ALLOW and match_path_rule(
@@ -175,154 +184,12 @@ def _check_path(
     )
 
 
-_SAFE_REDIRECTS = ("2>&1", "2>/dev/null")
-
-
-def _split_simple_shell(command: str) -> list[list[str]] | None:
-    """Split a single-line shell command into token segments, or None if unsafe.
-
-    Fail-closed: returns None on newlines, unclosed quotes, command substitution
-    (``$(`` or backticks outside single quotes), subshells ``( )``, heredocs
-    ``<<``, background ``&``, or file redirections other than ``2>&1`` and
-    ``2>/dev/null``. Splits on unquoted ``&&``, ``||``, ``|``, and ``;``.
-    """
-    if "\n" in command or "\r" in command:
-        return None
-
-    segments: list[list[str]] = []
-    tokens: list[str] = []
-    buf: list[str] = []
-    in_token = False
-    quote: str | None = None
-    i = 0
-    n = len(command)
-
-    def flush_token() -> None:
-        nonlocal in_token
-        if in_token:
-            tokens.append("".join(buf))
-            buf.clear()
-            in_token = False
-
-    def flush_segment() -> bool:
-        flush_token()
-        if not tokens:
-            return False
-        segments.append(list(tokens))
-        tokens.clear()
-        return True
-
-    while i < n:
-        ch = command[i]
-        if quote == "'":
-            if ch == "'":
-                quote = None
-            else:
-                buf.append(ch)
-            i += 1
-            continue
-
-        if quote == '"':
-            if ch == '"':
-                quote = None
-                i += 1
-            elif ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\", "$", "`"):
-                buf.append(command[i + 1])
-                i += 2
-            elif ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] == "("):
-                return None
-            else:
-                buf.append(ch)
-                i += 1
-            continue
-
-        if ch.isspace():
-            flush_token()
-            i += 1
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            in_token = True
-            i += 1
-            continue
-        if ch == "\\":
-            if i + 1 >= n:
-                return None
-            buf.append(command[i + 1])
-            in_token = True
-            i += 2
-            continue
-        if ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] == "("):
-            return None
-        if ch in ("(", ")"):
-            return None
-
-        if not in_token:
-            matched_safe = False
-            for safe in _SAFE_REDIRECTS:
-                end = i + len(safe)
-                if command.startswith(safe, i) and (
-                    end == n
-                    or command[end].isspace()
-                    or command[end] in (";", "|", "&")
-                ):
-                    i = end
-                    matched_safe = True
-                    break
-            if matched_safe:
-                continue
-
-        if ch in (">", "<"):
-            return None
-
-        if ch == ";":
-            if not flush_segment():
-                return None
-            i += 1
-            continue
-        if ch == "|":
-            if not flush_segment():
-                return None
-            i += 2 if i + 1 < n and command[i + 1] == "|" else 1
-            continue
-        if ch == "&":
-            if i + 1 < n and command[i + 1] == "&":
-                if not flush_segment():
-                    return None
-                i += 2
-                continue
-            return None
-
-        buf.append(ch)
-        in_token = True
-        i += 1
-
-    if quote is not None or not flush_segment():
-        return None
-    return segments
-
-
-def _matches_command_tokens(
-    tokens: list[str], pattern: tuple[str, ...]
-) -> bool:
-    if pattern[-1] == "*":
-        head = pattern[:-1]
-        return len(tokens) >= len(head) and all(
-            fnmatch.fnmatchcase(tok.lower(), pat)
-            for tok, pat in zip(tokens, head)
-        )
-    return len(tokens) == len(pattern) and all(
-        fnmatch.fnmatchcase(tok.lower(), pat)
-        for tok, pat in zip(tokens, pattern)
-    )
-
-
 def _check_command(
     command: str | None,
     session_allows: PolicyRuleSet,
     command_rules: tuple[CommandPolicyRule, ...],
     *,
-    approval: ApprovalMode = ApprovalMode.BUILD,
+    approval: ApprovalMode = ApprovalMode.CONFIRM,
 ) -> PolicyDecision:
     if command is None or not command.strip():
         return PolicyDecision(
@@ -351,41 +218,8 @@ def _check_command(
             "mode.auto_allow",
         )
 
-    # 2. Explicit regex ALLOW rules on the full raw command.
-    for rule in command_rules:
-        if (
-            rule.action is ToolPermission.ALLOW
-            and rule.pattern
-            and re.search(rule.pattern, command, re.IGNORECASE) is not None
-        ):
-            return PolicyDecision(rule.action, rule.reason, rule.rule_id)
-
-    # 3. Plain prefix ALLOW rules: every segment of a safe command must match.
-    prefix_allows = [
-        rule
-        for rule in command_rules
-        if rule.action is ToolPermission.ALLOW and rule.prefix
-    ]
-    if prefix_allows:
-        segments = _split_simple_shell(command)
-        if segments is not None:
-            matched = [
-                next(
-                    (
-                        r
-                        for r in prefix_allows
-                        if _matches_command_tokens(seg, r.prefix)
-                    ),
-                    None,
-                )
-                for seg in segments
-            ]
-            if all(hit is not None for hit in matched):
-                first = matched[0]
-                assert first is not None
-                return PolicyDecision(first.action, first.reason, first.rule_id)
-
-    # 4. Session exact-command allow memory.
+    # 2. Confirm mode: only an explicit session allow bypasses confirmation.
+    # Configured allow rules are intentionally ignored here.
     for rule in session_allows.commands:
         if (
             rule.action is ToolPermission.ALLOW
@@ -406,7 +240,7 @@ def _check_mcp(
     session_allows: PolicyRuleSet,
     mcp_auto_approve: Callable[[str], bool] | None,
     *,
-    approval: ApprovalMode = ApprovalMode.BUILD,
+    approval: ApprovalMode = ApprovalMode.CONFIRM,
 ) -> PolicyDecision:
     if approval is ApprovalMode.AUTO:
         return PolicyDecision(
@@ -460,7 +294,7 @@ def evaluate_policy(
             ToolPermission.DENY,
             (
                 f"tool '{request.tool_name}' is not available in plan "
-                "mode. Switch to build or auto to make changes."
+                "mode. Switch to confirm or auto to make changes."
             ),
             "mode.plan_readonly",
         )
@@ -483,14 +317,22 @@ def evaluate_policy(
                 approval=approval,
             ),
             *(
-                _check_path(target, request.capability, session_allows, default)
+                _check_path(
+                    target,
+                    request.capability,
+                    session_allows,
+                    default,
+                    approval,
+                )
                 for target in request.targets
             ),
         ]
         return max(decisions, key=lambda d: _STRICTNESS[d.action])
     if request.targets:
         decisions = [
-            _check_path(target, request.capability, session_allows, default)
+            _check_path(
+                target, request.capability, session_allows, default, approval
+            )
             for target in request.targets
         ]
         return max(decisions, key=lambda d: _STRICTNESS[d.action])
@@ -503,10 +345,10 @@ def preview_command_policy(
     command: str,
     command_rules: tuple[CommandPolicyRule, ...] | None = (),
 ) -> dict[str, dict[str, str]]:
-    """Evaluate one shell command across ``plan``, ``build``, and ``auto``.
+    """Evaluate one shell command across ``plan``, ``confirm``, and ``auto``.
 
     Pass ``command_rules=None`` when ``permissions.json`` is unavailable:
-    ``plan`` / ``build`` confirm everything with ``()``, while ``auto``
+    ``plan`` / ``confirm`` confirm everything with ``()``, while ``auto``
     falls back to ``default_strict_command_rules()`` to match live sessions.
     """
     request = PolicyRequest(
@@ -515,7 +357,7 @@ def preview_command_policy(
         shell_command=command,
     )
     outcomes: dict[str, dict[str, str]] = {}
-    for mode in (ApprovalMode.PLAN, ApprovalMode.BUILD, ApprovalMode.AUTO):
+    for mode in (ApprovalMode.PLAN, ApprovalMode.CONFIRM, ApprovalMode.AUTO):
         rules = (
             default_strict_command_rules()
             if command_rules is None and mode is ApprovalMode.AUTO
@@ -589,7 +431,7 @@ def derive_session_allow_rules(
     request: PolicyRequest,
     decision: PolicyDecision,
     *,
-    approval: ApprovalMode = ApprovalMode.BUILD,
+    approval: ApprovalMode = ApprovalMode.CONFIRM,
     command_rules: tuple[CommandPolicyRule, ...] = (),
     default_ruleset: PolicyRuleSet | None = None,
 ) -> PolicyRuleSet:

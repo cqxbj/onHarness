@@ -90,6 +90,8 @@ def tool_summary(name: str, args: dict[str, Any]) -> str:
         return f"{skill_name} · {bundled}" if bundled else skill_name
     if name == "subagent":
         return truncate(str(args.get("description") or "Delegated task"), 60)
+    if name == "ask_user":
+        return truncate(str(args.get("question") or "Question"), 72)
     return format_args(args)
 
 

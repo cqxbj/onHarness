@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..agent import ToolCapability, ToolPermission
-from ..atomic_io import atomic_write_bytes
+from ..persistence import write_json
 
 # Plan mode permits read-only capabilities only (MCP stays excluded).
 PLAN_ALLOWED_CAPABILITIES: frozenset[ToolCapability] = frozenset(
@@ -20,6 +20,7 @@ PLAN_ALLOWED_CAPABILITIES: frozenset[ToolCapability] = frozenset(
         ToolCapability.SKILL,
         ToolCapability.DELEGATE,
         ToolCapability.WEB,
+        ToolCapability.ASK_USER,
     }
 )
 
@@ -132,11 +133,7 @@ def ensure_permissions_config(path: Path) -> bool:
     """Create a default ``permissions.json`` if missing; never overwrite existing."""
     if path.exists():
         return False
-    raw = (
-        json.dumps(default_permissions_config(), ensure_ascii=False, indent=2)
-        + "\n"
-    ).encode("utf-8")
-    atomic_write_bytes(path, raw)
+    write_json(path, default_permissions_config(), mode="create")
     return True
 
 
@@ -511,20 +508,12 @@ def save_permissions_commands(
                 deduped.append(pattern)
         normalized[action.value] = deduped
 
-    payload: dict[str, object] = {}
-    try:
-        existing: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        existing = None
-    if isinstance(existing, Mapping):
-        payload.update(existing)
-    payload.pop("_comment", None)
-    payload["commands"] = normalized
-
-    raw_bytes = (
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    ).encode("utf-8")
-    atomic_write_bytes(path, raw_bytes)
+    write_json(
+        path,
+        {"commands": normalized},
+        mode="merge",
+        drop_keys=("_comment",),
+    )
     _PERMISSIONS_CACHE.pop(path, None)
     return {key: tuple(values) for key, values in normalized.items()}
 
@@ -542,11 +531,7 @@ def default_permissions_commands() -> dict[str, tuple[str, ...]]:
 
 def reset_permissions_commands(path: Path) -> dict[str, tuple[str, ...]]:
     """Reset ``permissions.json`` to built-in defaults."""
-    payload = default_permissions_config()
-    raw_bytes = (
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    ).encode("utf-8")
-    atomic_write_bytes(path, raw_bytes)
+    write_json(path, default_permissions_config(), mode="replace")
     _PERMISSIONS_CACHE.pop(path, None)
     return default_permissions_commands()
 

@@ -5,25 +5,25 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from . import config as _config
+from . import persistence as _persistence
 from .agent import AgentProfile, default_agent_profiles, default_subagent_profiles
 from .config import (
     DEFAULT_MAX_STEPS,
     SUBAGENT_MAX_PARALLEL,
     SUBAGENT_MAX_STEPS,
     CoreConfig,
-    resolve_connection,
 )
 from .input import InputInterpreter
-from .llm import LLMClient, build_llm_client
+from .llm import LLMClient, resolve_connection
 from .mcp import McpManager
 from .policy.rules import CommandPolicyRule
 from .prompts import AGENTS_FILENAME, EXPLORE_SUBAGENT_SYSTEM_PROMPT, SYSTEM_PROMPT
 from .session.archive import SessionArchive
 from .session.runtime import SessionRuntime
+from .session.store import OUTPUTS_DIR_NAME
 from .skills import SkillMeta, discover_prompt_skills
-from .store import OUTPUTS_DIR_NAME
 from .tools import (
+    ASK_USER_TOOL_NAME,
     MCP_CALL_TOOL,
     MCP_LIST_TOOL,
     ToolManager,
@@ -103,8 +103,12 @@ def build_session_runtime(
     workspace = archive.workspace
     owns_llm_client = llm_client is None
     if llm_client is None:
-        llm_client = build_llm_client(
-            resolve_connection(core_config, archive.connection)
+        llm_client = LLMClient(
+            resolve_connection(
+                core_config.connections,
+                core_config.default_connection,
+                archive.connection,
+            )
         )
     tools = default_tools()
     if not is_child:
@@ -114,12 +118,15 @@ def build_session_runtime(
             )
         )
         tools.extend((MCP_LIST_TOOL, MCP_CALL_TOOL))
-    user_root = _config.user_skills_dir()
+    else:
+        # Subagents run unattended; only the primary conversation can ask the user.
+        tools = [tool for tool in tools if tool.name != ASK_USER_TOOL_NAME]
+    user_root = _persistence.skills_dir()
     permissions_path = (
-        None if command_rules is not None else _config.user_permissions_path()
+        None if command_rules is not None else _persistence.permissions_path()
     )
     outputs_dir = (
-        _config.user_sessions_dir() / archive.session_id / OUTPUTS_DIR_NAME
+        _persistence.sessions_dir() / archive.session_id / OUTPUTS_DIR_NAME
         if not is_child
         else Path(tempfile.gettempdir()) / f"on-harness-subagent-{archive.session_id}"
     )

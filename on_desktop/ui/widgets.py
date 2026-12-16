@@ -164,9 +164,9 @@ def brand_mark(
     size: int = 26,
     variant: str = "solid",
 ) -> ft.Container:
-    """Classic onHarness sparkle emblem inside a pure flat rounded square."""
+    """Minimal single-star onHarness emblem inside a flat rounded square."""
     radius = round(size * 0.27)
-    icon_size = round(size * 0.56, 1)
+    icon_size = round(size * 0.58, 1)
     if variant == "solid":
         bg = palette.accent
         fg = palette.accent_text
@@ -180,7 +180,7 @@ def brand_mark(
         bgcolor=bg,
         alignment=ft.Alignment.CENTER,
         content=ft.Icon(
-            ft.Icons.AUTO_AWESOME_ROUNDED,
+            ft.Icons.STAR_ROUNDED,
             size=icon_size,
             color=fg,
         ),

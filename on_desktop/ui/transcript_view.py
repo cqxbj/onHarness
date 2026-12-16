@@ -1689,30 +1689,16 @@ def AssistantTurnView(
     """
     process_parts, answer_segment, saved_duration = _split_turn(items)
     is_busy = bool(live_activity is not None and live_activity.active)
-    # Keep the process fold actively spinning until final answer prose begins;
-    # if a tool call follows a short preamble, _fold pulls the preamble into
-    # process_parts so answer_segment clears and spinning resumes seamlessly.
-    fold_active = is_busy and answer_segment is None
+    # Keep the process fold actively spinning for the whole turn. Intermediate
+    # answer prose can be a preamble before a long tool call, and tool-argument
+    # streaming emits no UI events, so only busy state guarantees the user
+    # keeps seeing live progress until the turn actually finishes.
+    fold_active = is_busy
     fold_waiting = fold_active and bool(
         live_activity is not None and live_activity.waiting
     )
-    if fold_active:
-        duration_seconds = (
-            live_activity.work_seconds
-            if live_activity is not None
-            and live_activity.work_seconds is not None
-            else (
-                live_activity.elapsed_seconds
-                if live_activity is not None
-                else 0
-            )
-        )
-    elif is_busy and live_activity is not None:
-        duration_seconds = (
-            live_activity.work_seconds
-            if live_activity.work_seconds is not None
-            else saved_duration
-        )
+    if fold_active and live_activity is not None:
+        duration_seconds = live_activity.elapsed_seconds
     else:
         duration_seconds = saved_duration
 
@@ -1879,58 +1865,15 @@ def EmptyStateView(
 ):
     hovered_idx, set_hovered_idx = ft.use_state(-1)
 
-    status_color = palette.green if configured else palette.yellow
-    status_badge = ft.Container(
-        content=ft.Row(
-            [
-                ft.Container(
-                    width=10,
-                    height=10,
-                    border_radius=5,
-                    bgcolor=ft.Colors.with_opacity(0.18, status_color),
-                    alignment=ft.Alignment.CENTER,
-                    content=ft.Container(
-                        width=5.5,
-                        height=5.5,
-                        bgcolor=status_color,
-                        border_radius=3,
-                    ),
-                ),
-                ft.Text(
-                    "Ready" if configured else "Needs model",
-                    size=palette.fs(10.5),
-                    weight=ft.FontWeight.W_500,
-                    color=palette.text_secondary,
-                    style=ft.TextStyle(letter_spacing=0.15),
-                ),
-            ],
-            spacing=5,
-            tight=True,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        bgcolor=palette.surface,
-        border=ft.Border.all(1, palette.border),
-        border_radius=999,
-        padding=ft.Padding.only(left=6.5, right=8.5, top=2.5, bottom=2.5),
-    )
-
-    # Compact brand mark + status pill; the workspace name already lives in the
-    # top bar and composer strip.
+    # Compact brand mark shown beside the heading; the workspace name already
+    # lives in the top bar and composer strip.
     _ = workspace_name
-    hero = ft.Row(
-        [
-            ft.Container(
-                content=brand_mark(palette, size=36, variant="soft"),
-                border=ft.Border.all(
-                    1, ft.Colors.with_opacity(0.16, palette.accent)
-                ),
-                border_radius=10,
-            ),
-            status_badge,
-        ],
-        spacing=10,
-        tight=True,
-        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    hero = ft.Container(
+        content=brand_mark(palette, size=36, variant="soft"),
+        border=ft.Border.all(
+            1, ft.Colors.with_opacity(0.16, palette.accent)
+        ),
+        border_radius=10,
     )
 
     if not configured:
@@ -1957,9 +1900,9 @@ def EmptyStateView(
             padding=ft.Padding.symmetric(horizontal=24),
             content=ft.Column(
                 [
-                    hero,
-                    ft.Column(
+                    ft.Row(
                         [
+                            hero,
                             ft.Text(
                                 "Connect a model to get started",
                                 size=palette.fs(28),
@@ -1970,16 +1913,17 @@ def EmptyStateView(
                                     letter_spacing=-0.85, height=1.15
                                 ),
                             ),
-                            ft.Text(
-                                "Add a provider connection in Settings to begin.",
-                                size=palette.fs(13.5),
-                                color=palette.text_secondary,
-                                text_align=ft.TextAlign.CENTER,
-                                style=ft.TextStyle(height=1.5),
-                            ),
                         ],
-                        spacing=8,
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=12,
+                        tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Text(
+                        "Add a provider connection in Settings to begin.",
+                        size=palette.fs(13.5),
+                        color=palette.text_secondary,
+                        text_align=ft.TextAlign.CENTER,
+                        style=ft.TextStyle(height=1.5),
                     ),
                     *([connect] if connect is not None else []),
                 ],
@@ -2059,14 +2003,23 @@ def EmptyStateView(
         padding=ft.Padding.symmetric(horizontal=24),
         content=ft.Column(
             [
-                hero,
-                ft.Text(
-                    "What would you like to build?",
-                    size=palette.fs(29),
-                    weight=ft.FontWeight.W_700,
-                    color=palette.text,
-                    text_align=ft.TextAlign.CENTER,
-                    style=ft.TextStyle(letter_spacing=-0.9, height=1.15),
+                ft.Row(
+                    [
+                        hero,
+                        ft.Text(
+                            "What would you like to build?",
+                            size=palette.fs(29),
+                            weight=ft.FontWeight.W_700,
+                            color=palette.text,
+                            text_align=ft.TextAlign.CENTER,
+                            style=ft.TextStyle(
+                                letter_spacing=-0.9, height=1.15
+                            ),
+                        ),
+                    ],
+                    spacing=12,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 ft.Row(
                     cards,
@@ -2175,10 +2128,10 @@ def TranscriptView(
                 live_activity is not None and index == len(groups) - 1
             )
             if is_active_turn and is_expanded:
-                process_parts, answer_segment, _ = _split_turn(
+                process_parts, _, _ = _split_turn(
                     payload  # type: ignore[arg-type]
                 )
-                if process_parts and answer_segment is None:
+                if process_parts:
                     active_open_turn_key = turn_key
             children.append(
                 MemoAssistantTurn(
@@ -2249,9 +2202,9 @@ def TranscriptView(
     stack_controls: list[ft.Control] = [list_view]
     if show_floating_collapse and active_open_turn_key is not None and live_activity is not None:
         floating_seconds = (
-            live_activity.work_seconds
-            if live_activity.work_seconds is not None
-            else live_activity.elapsed_seconds
+            live_activity.elapsed_seconds
+            if live_activity.elapsed_seconds is not None
+            else live_activity.work_seconds
         )
         stack_controls.append(
             _FloatingCollapsePill(

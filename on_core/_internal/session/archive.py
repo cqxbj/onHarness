@@ -10,11 +10,7 @@ from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
 
-from ..config import (
-    EFFORT_CHOICES,
-    EFFORT_DEFAULT,
-    WEB_SEARCH_DEFAULT_ENABLED,
-)
+from ..config import WEB_SEARCH_DEFAULT_ENABLED
 from ..context import (
     ChatMessage,
     ToolCall,
@@ -24,6 +20,7 @@ from ..context import (
     tool_result_message,
     user_message,
 )
+from ..llm import EFFORT_CHOICES, EFFORT_DEFAULT
 
 __all__ = [
     "ARCHIVE_VERSION",

@@ -1,8 +1,8 @@
 """Tool layer: tool definitions plus the ToolManager that dispatches them.
 
 Naming rule: a bare filename is one model-facing tool (read.py, glob.py,
-grep.py, edit.py, shell.py, skill.py, subagent.py, web_search.py,
-web_fetch.py); an underscore filename or package is machinery behind those
+grep.py, edit.py, shell.py, skill.py, ask_user.py, subagent.py,
+web_search.py, web_fetch.py); an underscore filename or package is machinery behind those
 tools (_base.py, _lines.py, _manager.py, _shell/, _web/). Each tool file keeps
 the implementation function followed directly by the module-level ``Tool``
 constant that names it, describes it to the model, declares its path rule /
@@ -31,6 +31,7 @@ from ._base import (
     ToolSchedule,
 )
 from ._manager import WEB_TOOL_NAMES, ToolManager, default_tools
+from .ask_user import ASK_USER_TOOL, ASK_USER_TOOL_NAME
 from .mcp_call import MCP_CALL_TOOL, MCP_CALL_TOOL_NAME
 from .mcp_list import MCP_LIST_TOOL, MCP_LIST_TOOL_NAME
 from .shell import SHELL_TOOL_NAME
@@ -38,6 +39,8 @@ from .skill import SKILL_TOOL_NAME
 from .subagent import SUBAGENT_TOOL_NAME, SubagentRunner, make_subagent_tool
 
 __all__ = [
+    "ASK_USER_TOOL",
+    "ASK_USER_TOOL_NAME",
     "MAX_OUTPUT_CHARS",
     "MCP_CALL_TOOL",
     "MCP_CALL_TOOL_NAME",

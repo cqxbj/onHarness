@@ -23,6 +23,7 @@ class ToolCapability(str, Enum):
     SKILL = "skill"
     DELEGATE = "delegate"
     WEB = "web"
+    ASK_USER = "ask_user"
     MCP_READ = "mcp_read"
     MCP_CALL = "mcp_call"
 

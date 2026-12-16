@@ -1,0 +1,175 @@
+"""Application persistence: user paths, JSON documents, and atomic writes.
+
+This is the single physical write outlet for core-owned persisted data.
+Callers keep their own schemas and prepare payloads; this module owns path
+layout, JSON formatting, merge/create/replace semantics, file permissions,
+and atomic replacement.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+APP_DIR = ".on-harness"  # user-level directory on every platform
+CONFIG_NAME = "config.json"
+PERMISSIONS_NAME = "permissions.json"
+MCP_NAME = "mcp.json"
+SESSIONS_DIR_NAME = "sessions"
+SKILLS_DIR_NAME = "skills"
+
+WriteMode = Literal["replace", "merge", "create"]
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _is_packaged() -> bool:
+    """Whether this process runs from a packaged build, not a source checkout.
+
+    ``flet build`` embeds CPython through the Flet runtime, which marks the
+    process with ``FLET_PLATFORM``; PyInstaller-based builds (``flet pack``)
+    set ``sys.frozen`` and ``sys._MEIPASS``.
+    """
+    return (
+        bool(getattr(sys, "frozen", False))
+        or hasattr(sys, "_MEIPASS")
+        or "FLET_PLATFORM" in os.environ
+    )
+
+
+def user_dir() -> Path:
+    """Return the active application data directory.
+
+    Anything that is not a packaged build is a development run
+    (``python -m on_desktop``, ``python main.py``, tests, scripts) and keeps
+    its files in ``<repo>/.on-harness``. Packaged builds use the platform
+    user directory: ``~/.on-harness`` on macOS/Linux,
+    ``%APPDATA%\\.on-harness`` on Windows.
+    """
+    if not _is_packaged():
+        return Path(__file__).resolve().parents[2] / APP_DIR
+    if _is_windows():
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+    else:
+        base = Path.home()
+    return base / APP_DIR
+
+
+def config_path() -> Path:
+    return user_dir() / CONFIG_NAME
+
+
+def permissions_path() -> Path:
+    return user_dir() / PERMISSIONS_NAME
+
+
+def mcp_path() -> Path:
+    return user_dir() / MCP_NAME
+
+
+def sessions_dir() -> Path:
+    return user_dir() / SESSIONS_DIR_NAME
+
+
+def skills_dir() -> Path:
+    return user_dir() / SKILLS_DIR_NAME
+
+
+def read_json_object(path: Path) -> Mapping[str, object] | None:
+    """Return a JSON object at ``path``, or None when unreadable/invalid."""
+    try:
+        data: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return data if isinstance(data, Mapping) else None
+
+
+def write_json(
+    path: Path,
+    payload: Mapping[str, object],
+    *,
+    mode: WriteMode = "replace",
+    drop_keys: Sequence[str] = (),
+    max_bytes: int | None = None,
+) -> None:
+    """Write one JSON document atomically (``0600`` file, ``0700`` dir).
+
+    ``mode`` controls how the on-disk document is combined with ``payload``:
+
+    - ``replace``: write ``payload`` as the whole document.
+    - ``merge``: merge ``payload`` into the existing JSON object, preserving
+      unknown top-level keys; an unreadable existing file is treated as empty.
+    - ``create``: write only when the file does not exist yet.
+
+    ``drop_keys`` removes those top-level keys after combining.
+    """
+    if mode not in ("replace", "merge", "create"):
+        raise ValueError(f"unknown persistence write mode: {mode!r}")
+    if not isinstance(payload, Mapping):
+        raise TypeError("persistence payload must be a mapping")
+
+    if mode == "create" and path.exists():
+        return
+
+    if mode == "merge":
+        existing = read_json_object(path)
+        document: dict[str, object] = dict(existing) if existing is not None else {}
+        document.update(payload)
+    else:
+        document = dict(payload)
+    for key in drop_keys:
+        document.pop(key, None)
+
+    try:
+        data = (
+            json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise type(exc)(f"could not serialize {path.name}: {exc}") from exc
+
+    if max_bytes is not None and len(data) > max_bytes:
+        raise ValueError(
+            f"{path.name} exceeds the {max_bytes}-byte limit"
+        )
+    _atomic_write_bytes(path, data)
+
+
+def _atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    mode: int = 0o600,
+    dir_mode: int = 0o700,
+) -> None:
+    """Atomically write ``data`` to ``path`` via a private temporary file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.chmod(dir_mode)
+    except OSError:
+        pass
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+        try:
+            path.chmod(mode)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise

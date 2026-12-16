@@ -361,6 +361,20 @@ def _effective_context_tokens(context: Context) -> int:
     return total
 
 
+def format_context_capacity(context: Context) -> str:
+    """Model-facing capacity snapshot injected into the per-turn agent status.
+
+    Only the approximate ratio of the context window used is reported, rounded
+    to the nearest whole percent to match the usage display. It is computed
+    once per user turn and deliberately carries no advice or thresholds: the
+    model decides what to do with it.
+    """
+    snapshot = usage(context)
+    ratio = snapshot.ratio
+    percent = max(1, min(100, round(ratio * 100)))
+    return f"context_usage: ~{percent}%"
+
+
 @dataclass(frozen=True, slots=True)
 class UsageSnapshot:
     """Context usage snapshot: measured when the provider reports it.
@@ -412,7 +426,6 @@ class SummaryClient(Protocol):
 
     def chat(
         self,
-        model: str,
         reasoning_effort: str,
         messages: list[ChatMessage],
         tools: list[dict[str, object]] | None = None,
@@ -421,8 +434,8 @@ class SummaryClient(Protocol):
     ]: ...
 
 
-# The model and summary system prompt are caller-injected: this module owns no
-# provider configuration or prompt text, only compaction policy.
+# The chat client and summary system prompt are caller-injected: this module
+# owns no provider configuration or prompt text, only compaction policy.
 
 # Prefix marking the synthetic summary message, so it is never re-summarized.
 SUMMARY_HEADER = "[Summary of earlier conversation — compacted to save context]"
@@ -510,12 +523,11 @@ def needs_compaction(context: Context) -> bool:
 async def summarize_context(
     context: Context,
     client: SummaryClient,
-    model: str,
     compaction_prompt: str,
 ) -> CompactionResult:
     """Summarize earlier history and keep the smallest valid tail.
 
-    ``client`` and ``model`` supply one summary-only chat request.
+    ``client`` supplies one summary-only chat request (it owns the model).
     ``compaction_prompt`` is the system prompt; the caller owns the text, while
     this module builds the request around it.
 
@@ -562,7 +574,6 @@ async def summarize_context(
             # Utility request: no tools and no thinking. The prompt controls
             # length; a fixed max_tokens could silently truncate the summary.
             assistant_message, _, _ = await client.chat(
-                model,
                 "none",
                 [
                     {"role": "system", "content": compaction_prompt},

@@ -14,20 +14,13 @@ from typing import Protocol
 
 from ..agent import AgentProfile, ApprovalMode
 from ..callbacks import UIBridge, silent_ui
-from ..config import (
-    EFFORT_CHOICES,
-    EFFORT_DEFAULT,
-    SUBAGENT_TIMEOUT_S,
-    ConnectionConfig,
-    CoreConfig,
-    find_connection,
-    resolve_connection,
-)
+from ..config import SUBAGENT_TIMEOUT_S, CoreConfig
 from ..context import (
     CompactionResult,
     UsageSnapshot,
     clear_context,
     format_compaction_result,
+    format_context_capacity,
     get_context_system_prompt,
     new_context,
     restore_context,
@@ -37,7 +30,13 @@ from ..context import (
     usage,
 )
 from ..input import CommandInfo, CommandSpec, InputInterpreter, InputOutcome
-from ..llm import LLMClient, build_llm_client
+from ..llm import (
+    EFFORT_CHOICES,
+    EFFORT_DEFAULT,
+    LLMClient,
+    find_connection,
+    resolve_connection,
+)
 from ..policy.engine import merge_rule_sets
 from ..policy.hook import (
     HookDispatcher,
@@ -143,8 +142,8 @@ class SessionRuntime:
         # was not saved) instead of silently jumping to a future same-named one.
         self._connection_name = (
             archive.connection
-            if archive.connection
-            and find_connection(core_config, archive.connection) is not None
+            if find_connection(core_config.connections, archive.connection)
+            is not None
             else ""
         )
         # A restored effort may no longer be valid after an upgrade; fall back
@@ -217,11 +216,13 @@ class SessionRuntime:
         if self._ui_bound:
             raise RuntimeError("SessionRuntime UI bridge is already bound")
         self._ui_bridge = ui
+        self._tool_manager.set_ask_user_handler(ui.on_ask_user)
         self._ui_bound = True
 
     def unbind_ui_bridge(self) -> None:
         """Detach UI callbacks and revert to a silent bridge."""
         self._ui_bridge = silent_ui()
+        self._tool_manager.set_ask_user_handler(None)
         self._ui_bound = False
 
     async def open(self) -> None:
@@ -335,7 +336,6 @@ class SessionRuntime:
                 "SessionRuntime UI bridge is not bound; "
                 "call bind_ui_bridge() first"
             )
-        conn = self._active_connection()
         with self._operation():
             return await run_turn(
                 text,
@@ -345,7 +345,6 @@ class SessionRuntime:
                 hooks=self.hooks,
                 ui_bridge=self._ui_bridge,
                 agent=self._agent,
-                model=conn.model if conn is not None else "",
                 reasoning_effort=self._reasoning_effort,
                 agent_status=self._render_agent_status(),
             )
@@ -356,12 +355,10 @@ class SessionRuntime:
         Emits the result note via on_notice (same channel as automatic compaction),
         so the host displays a string and never formats the result itself.
         """
-        conn = self._active_connection()
         with self._operation():
             result = await summarize_context(
                 self._context,
                 self._llm_client,
-                conn.model if conn is not None else "",
                 COMPACTION_PROMPT,
             )
             note = format_compaction_result(result) or "Nothing to compact"
@@ -399,47 +396,32 @@ class SessionRuntime:
 
     def set_connection(self, connection_name: str) -> None:
         """Pin this session to one saved connection, or ``""`` to follow default."""
-        if connection_name == "":
-            if self._connection_name == "":
-                return
-            previous = self._active_connection()
-            self._connection_name = ""
-            self._rebind_llm_client(previous)
-            return
-        target = find_connection(self._core_config, connection_name)
-        if target is None:
+        if (
+            connection_name
+            and find_connection(self._core_config.connections, connection_name)
+            is None
+        ):
             available = ", ".join(
                 conn.name for conn in self._core_config.connections
             ) or "(none)"
             raise ValueError(
                 f"unknown connection '{connection_name}'; available: {available}"
             )
-        previous = self._active_connection()
-        self._connection_name = target.name
-        self._rebind_llm_client(previous)
+        self._connection_name = connection_name
+        self._sync_connection()
 
-    def _rebind_llm_client(self, previous: ConnectionConfig | None) -> None:
-        """Swap the client when the active transport endpoint changed.
+    def _sync_connection(self) -> None:
+        """Resolve the active connection and bind the live client to it.
 
-        The conversation itself is unchanged, so the latest measured usage is
-        kept until the next provider report replaces it.
+        The client owns the endpoint and model, rebuilding its provider client
+        only on an endpoint change; conversation state and usage stay put.
         """
-        current = self._active_connection()
-        prev_endpoint = (
-            (previous.api_key, previous.base_url, previous.provider)
-            if previous is not None and previous.api_key
-            else None
+        connection = resolve_connection(
+            self._core_config.connections,
+            self._core_config.default_connection,
+            self._connection_name,
         )
-        curr_endpoint = (
-            (current.api_key, current.base_url, current.provider)
-            if current is not None and current.api_key
-            else None
-        )
-        if prev_endpoint == curr_endpoint:
-            return
-        old_client = self._llm_client
-        self._llm_client = build_llm_client(current)
-        old_client.close_soon()
+        self._llm_client.rebind(connection)
 
     def apply_config(
         self,
@@ -451,20 +433,20 @@ class SessionRuntime:
         if core_config == self._core_config:
             return
 
-        previous = self._active_connection()
+        self._core_config = core_config
         if (
             renamed_connection is not None
             and self._connection_name == renamed_connection[0]
         ):
             self._connection_name = renamed_connection[1]
-        self._core_config = core_config
         # If the pinned connection was deleted, fall back to the default.
         if (
             self._connection_name
-            and find_connection(core_config, self._connection_name) is None
+            and find_connection(core_config.connections, self._connection_name)
+            is None
         ):
             self._connection_name = ""
-        self._rebind_llm_client(previous)
+        self._sync_connection()
         update_limits(
             self._context,
             core_config.context_window,
@@ -477,22 +459,17 @@ class SessionRuntime:
     # Runtime: queries
     # ------------------------------------------------------------------
 
-    def _active_connection(self) -> ConnectionConfig | None:
-        """Resolve the connection currently bound to this session."""
-        return resolve_connection(self._core_config, self._connection_name)
-
     def snapshot(self) -> SessionSnapshot:
         """Return a fresh read-only snapshot for UI rendering."""
-        conn = self._active_connection()
         return SessionSnapshot(
             agent_names=tuple(self._agents),
             agent_name=self._agent_name,
             approval=self._agent.approval,
-            model_name=conn.model if conn is not None else "",
+            model_name=self._llm_client.model,
             reasoning_effort=self._reasoning_effort,
             workspace=self._tool_manager.workspace,
             web_search_enabled=self._web_search_enabled,
-            connection_name=conn.name if conn is not None else "",
+            connection_name=self._llm_client.name,
         )
 
     def context_usage(self) -> UsageSnapshot:
@@ -580,6 +557,9 @@ class SessionRuntime:
                 lines.append(f"mcp_servers: {mcp_summary}")
         if self._agent.description:
             lines.append(f"description: {self._agent.description}")
+        # Capacity is a per-turn snapshot: captured here once when the turn
+        # starts, then fixed inside this turn's stored status block.
+        lines.append(format_context_capacity(self._context))
         return "\n".join(lines)
 
     # ------------------------------------------------------------------

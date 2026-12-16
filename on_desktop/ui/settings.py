@@ -29,6 +29,7 @@ from .theme import (
     FONT_SIZE_CHOICES,
     HOVER_ANIM,
     MONO_FONT,
+    UI_FONT_CHOICES,
     Palette,
     accent_label,
     appearance_label,
@@ -37,6 +38,7 @@ from .theme import (
     normalize_accent,
     normalize_appearance,
     normalize_font_size,
+    resolve_ui_font,
     segmented_button_style,
 )
 from .widgets import empty_status as _no_status
@@ -394,6 +396,14 @@ def SettingsView(
         if font_size != desktop.font_size:
             on_appearance(replace(desktop, font_size=font_size))
 
+    def font_family_changed(event: ft.Event[ft.SegmentedButton]) -> None:
+        selected = list(event.control.selected or [])
+        if not selected:
+            return
+        font_family = resolve_ui_font(selected[0])
+        if font_family != resolve_ui_font(desktop.font_family):
+            on_appearance(replace(desktop, font_family=font_family))
+
     accent_row: list[ft.Control] = []
     selected_accent = normalize_accent(desktop.accent)
     for key in ACCENT_NAMES:
@@ -480,7 +490,7 @@ def SettingsView(
             "Appearance",
             (
                 "Follow the operating system or pin a light/dark theme, "
-                "pick an accent, and adjust font size."
+                "pick an accent, adjust font size, and choose the UI font."
             ),
             [
                 ft.SegmentedButton(
@@ -531,6 +541,32 @@ def SettingsView(
                             show_selected_icon=False,
                             style=seg_style,
                             on_change=font_size_changed,
+                        ),
+                    ],
+                    spacing=8,
+                    tight=True,
+                ),
+                ft.Column(
+                    [
+                        ft.Text(
+                            "UI font",
+                            size=palette.fs(12.5),
+                            weight=ft.FontWeight.W_500,
+                            color=palette.text_secondary,
+                        ),
+                        ft.SegmentedButton(
+                            data="font-family-selector",
+                            segments=[
+                                ft.Segment(
+                                    value=choice.family,
+                                    label=ft.Text(choice.label),
+                                )
+                                for choice in UI_FONT_CHOICES
+                            ],
+                            selected=[resolve_ui_font(desktop.font_family)],
+                            show_selected_icon=False,
+                            style=seg_style,
+                            on_change=font_family_changed,
                         ),
                     ],
                     spacing=8,

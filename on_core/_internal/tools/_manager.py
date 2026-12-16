@@ -15,6 +15,7 @@ from ..policy.rules import PLAN_ALLOWED_CAPABILITIES
 from ._base import MAX_OUTPUT_CHARS, Tool
 from ._shell.environment import shell_environment
 from ._shell.executor import LocalShellExecutor, ShellExecutor
+from .ask_user import ASK_USER_TOOL, AskUserHandler
 from .edit import EDIT_TOOL, WRITE_TOOL
 from .glob import GLOB_TOOL
 from .grep import GREP_TOOL
@@ -101,6 +102,7 @@ def default_tools() -> list[Tool]:
         WRITE_TOOL,
         SHELL_TOOL,
         SKILL_TOOL,
+        ASK_USER_TOOL,
     ]
 
 
@@ -121,6 +123,7 @@ _INJECTED_TOOL_KEYS = frozenset(
         "scan_cancel",
         "mcp_manager",
         "spill_path",
+        "ask_user_handler",
     }
 )
 
@@ -176,6 +179,7 @@ class ToolManager:
         # Supplied by the owning session; the tool layer never reads config.
         self._user_skills_dir = user_skills_dir
         self._mcp_manager = mcp_manager
+        self._ask_user_handler: AskUserHandler | None = None
         self._outputs_dir = (
             outputs_dir.expanduser().resolve() if outputs_dir is not None else None
         )
@@ -215,6 +219,14 @@ class ToolManager:
         runtime exists; the factory wires it once the runtime is built.
         """
         self._subagent_runner = runner
+
+    def set_ask_user_handler(self, handler: AskUserHandler | None) -> None:
+        """Bind the interactive question callback for the ask_user tool.
+
+        ``None`` means no interactive UI: ask_user immediately returns its
+        default answer with ``timed_out=true`` instead of hanging.
+        """
+        self._ask_user_handler = handler
 
     def schemas(self) -> list[dict[str, object]]:
         """Return the tools parameter for the LLM.
@@ -272,6 +284,7 @@ class ToolManager:
             "subagent_runner": self._subagent_runner,
             "mcp_manager": self._mcp_manager,
             "spill_path": spill_path,
+            "ask_user_handler": self._ask_user_handler,
         }
         for key in tool.inject:
             if key == "scan_cancel":

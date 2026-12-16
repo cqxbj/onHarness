@@ -1,4 +1,6 @@
-"""LLM layer: resilient AsyncOpenAI wrapper (streaming, retries, endpoint adaptation)."""
+"""Live remote-model connection: resilient AsyncOpenAI wrapper with streaming,
+retries, and endpoint adaptation. One client owns one saved connection's
+endpoint, credentials, and model."""
 
 from __future__ import annotations
 
@@ -19,12 +21,16 @@ from openai import (
 )
 from openai.types.chat import ChatCompletionChunk
 
-from ..version import DISPLAY_VERSION
-from .config import PROVIDER_CHOICES, ConnectionConfig, infer_provider_id
-from .context import AssistantMessage, ChatMessage
+from ...version import DISPLAY_VERSION
+from ..context import AssistantMessage, ChatMessage
+from .connections import PROVIDER_CHOICES, ConnectionConfig, infer_provider_id
 
 # The host may pass a versioned label such as "on-harness/preview-0.1.0".
 DEFAULT_USER_AGENT = "on-harness"
+
+# Reasoning-effort values accepted by chat() (also exposed on Engine).
+EFFORT_DEFAULT = "medium"
+EFFORT_CHOICES = ("none", "low", "medium", "high", "xhigh", "max")
 
 # Segmented HTTP timeouts so wedged streams fail cleanly instead of hanging
 # until the SDK's 10-minute default. read applies per chunk during streaming.
@@ -259,46 +265,122 @@ _PROVIDER_TRANSPORTS: dict[str, _ProviderTransport] = {
 }
 
 
+def _endpoint_key(
+    connection: ConnectionConfig | None,
+) -> tuple[str, str, str] | None:
+    """The parts that define a provider endpoint; a keyless connection has none."""
+    if connection is None or not connection.api_key:
+        return None
+    return (connection.api_key, connection.base_url, connection.provider)
+
+
+def _retire_sdk_client(client: object | None) -> None:
+    """Schedule best-effort cleanup for a replaced provider client (sync code)."""
+    if client is None:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # No loop (sync host/tests): the client is collected with its owner.
+        return
+
+    async def _close() -> None:
+        try:
+            await client.close()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - best-effort retirement cleanup
+            pass
+
+    task = loop.create_task(_close())
+    _RETIRED_CLIENT_TASKS.add(task)
+    task.add_done_callback(_RETIRED_CLIENT_TASKS.discard)
+
+
 class LLMClient:
-    """One provider connection; model and reasoning effort are passed per chat call."""
+    """One active remote-model connection: saved config + provider client.
+
+    The connection owns its endpoint, credentials, and model name, so ``chat``
+    needs no model argument. ``rebind`` switches to another resolved connection
+    in place: only an endpoint change rebuilds the provider client; a model or
+    name change keeps the existing HTTP connection pool.
+    """
 
     def __init__(
         self,
-        api_key: str,
-        base_url: str | None = None,
+        connection: ConnectionConfig | None = None,
         *,
-        provider: str = "",
-        user_agent: str = DEFAULT_USER_AGENT,
-    ):
-        key = provider.strip().lower()
+        user_agent: str = f"{DEFAULT_USER_AGENT}/{DISPLAY_VERSION}",
+    ) -> None:
+        self._connection = connection
+        self._user_agent = user_agent
+        self._transport = _DEFAULT_TRANSPORT
+        # Adaptive capability cache for this connection: once an endpoint
+        # rejects stream_options or reasoning_effort with 400/422, omit the
+        # unsupported field on subsequent requests.
+        self._supports_stream_options = True
+        self._supports_reasoning_effort = True
+        self._endpoint = _endpoint_key(connection)
+        self._client = self._open_provider_client(connection)
+
+    @property
+    def connection(self) -> ConnectionConfig | None:
+        """The saved connection currently bound to this client."""
+        return self._connection
+
+    @property
+    def name(self) -> str:
+        """The saved connection name ("" when no connection is configured)."""
+        return self._connection.name if self._connection is not None else ""
+
+    @property
+    def model(self) -> str:
+        """The model identifier this client sends ("" when unset)."""
+        return self._connection.model if self._connection is not None else ""
+
+    def _open_provider_client(
+        self, connection: ConnectionConfig | None
+    ) -> AsyncOpenAI | None:
+        provider = connection.provider if connection is not None else ""
+        base_url = connection.base_url if connection is not None else ""
         provider_id = (
-            key if key in PROVIDER_CHOICES else infer_provider_id(base_url or "")
+            provider if provider in PROVIDER_CHOICES else infer_provider_id(base_url)
         )
         self._transport = _PROVIDER_TRANSPORTS.get(provider_id, _DEFAULT_TRANSPORT)
-        # Adaptive capability cache for the lifetime of this client: once an
-        # endpoint rejects stream_options or a model rejects reasoning_effort
-        # with 400/422, omit the unsupported field on subsequent requests.
-        self._supports_stream_options = True
-        self._unsupported_effort_models: set[str] = set()
 
-        headers = {"User-Agent": user_agent}
+        headers = {"User-Agent": self._user_agent}
         if self._transport.build_headers is not None:
             headers.update(self._transport.build_headers())
 
         # Stay constructible before first-run setup: no key means no client.
         # Disable SDK retries (max_retries=0) so chat() owns backoff, on_note
         # notifications, cancellation, and pre-token stream retry in one place.
-        self._client = (
-            AsyncOpenAI(
-                api_key=api_key,
-                base_url=base_url or None,
-                default_headers=headers,
-                timeout=_DEFAULT_TIMEOUT,
-                max_retries=0,
-            )
-            if api_key
-            else None
+        if connection is None or not connection.api_key:
+            return None
+        return AsyncOpenAI(
+            api_key=connection.api_key,
+            base_url=base_url or None,
+            default_headers=headers,
+            timeout=_DEFAULT_TIMEOUT,
+            max_retries=0,
         )
+
+    def rebind(self, connection: ConnectionConfig | None) -> None:
+        """Switch this client to another connection.
+
+        Only an endpoint change (key/base URL/provider) rebuilds the provider
+        client and resets its capability cache; a model or name change keeps
+        the existing HTTP pool.
+        """
+        endpoint = _endpoint_key(connection)
+        if endpoint == self._endpoint:
+            self._connection = connection
+            return
+        old_client = self._client
+        self._connection = connection
+        self._endpoint = endpoint
+        self._supports_stream_options = True
+        self._supports_reasoning_effort = True
+        self._client = self._open_provider_client(connection)
+        _retire_sdk_client(old_client)
 
     async def close(self) -> None:
         """Release the provider connection; safe to call more than once."""
@@ -311,29 +393,12 @@ class LLMClient:
         """Schedule cleanup for a client replaced from synchronous code."""
         client = self._client
         self._client = None
-        if client is None:
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            # No loop (sync host/tests): the client is collected with its owner.
-            return
-
-        async def _close() -> None:
-            try:
-                await client.close()
-            except Exception:  # noqa: BLE001 - best-effort retirement cleanup
-                pass
-
-        task = loop.create_task(_close())
-        _RETIRED_CLIENT_TASKS.add(task)
-        task.add_done_callback(_RETIRED_CLIENT_TASKS.discard)
+        _retire_sdk_client(client)
 
     def _try_downgrade_request(
         self,
         exc: Exception,
         kwargs: Mapping[str, object],
-        model: str,
     ) -> bool:
         """Remember and disable optional fields rejected with 400/422."""
         if not (isinstance(exc, APIStatusError) and exc.status_code in (400, 422)):
@@ -365,13 +430,12 @@ class LLMClient:
             param_text == "reasoning_effort"
             or (has_marker and "reasoning_effort" in text)
         ):
-            self._unsupported_effort_models.add(model)
+            self._supports_reasoning_effort = False
             downgraded = True
         return downgraded
 
     async def chat(
         self,
-        model: str,
         reasoning_effort: str,
         messages: list[ChatMessage],
         tools: list[dict[str, object]] | None = None,
@@ -379,13 +443,14 @@ class LLMClient:
         on_thinking: Callable[[str], None] | None = None,
         on_note: Callable[[str], None] | None = None,
     ) -> tuple[AssistantMessage, dict[str, int] | None, str | None]:
-        """Call the LLM once and return (assistant message, usage, finish_reason).
+        """Call the bound connection's model once.
 
-        usage is {"prompt_tokens", "completion_tokens"}, plus "cached_tokens"
-        when the provider reports prompt-cache hits; None when the endpoint
-        does not return usage at all. finish_reason is the provider's stop
-        reason (``stop``, ``tool_calls``, ``length``, ``content_filter``; None
-        when omitted). While streaming, content deltas go to on_content and
+        Returns (assistant message, usage, finish_reason). usage is
+        {"prompt_tokens", "completion_tokens"}, plus "cached_tokens" when the
+        provider reports prompt-cache hits; None when the endpoint does not
+        return usage at all. finish_reason is the provider's stop reason
+        (``stop``, ``tool_calls``, ``length``, ``content_filter``; None when
+        omitted). While streaming, content deltas go to on_content and
         reasoning deltas (reasoning_content, e.g. DeepSeek reasoner) go to
         on_thinking. Reasoning is also stored on the assistant message as
         reasoning_content so it can be replayed when tools are present.
@@ -402,6 +467,7 @@ class LLMClient:
             raise RuntimeError(
                 "API key is not configured; open Settings and add an API key."
             )
+        model = self.model
 
         # Once any token or tool-call delta is emitted we must not retry:
         # replaying would duplicate partial output in the UI.
@@ -428,7 +494,7 @@ class LLMClient:
                 kwargs["extra_body"] = self._transport.build_extra_body(
                     reasoning_effort
                 )
-            if model not in self._unsupported_effort_models and (
+            if self._supports_reasoning_effort and (
                 reasoning_effort != "none" or self._transport.send_effort_none
             ):
                 kwargs["reasoning_effort"] = reasoning_effort
@@ -455,7 +521,7 @@ class LLMClient:
             except Exception as exc:
                 if emitted_output:
                     raise
-                if self._try_downgrade_request(exc, kwargs, model):
+                if self._try_downgrade_request(exc, kwargs):
                     continue
                 if transient_retries >= LLM_MAX_RETRIES:
                     raise
@@ -473,15 +539,3 @@ class LLMClient:
                         f"({transient_retries}/{LLM_MAX_RETRIES})…"
                     )
                 await asyncio.sleep(delay)
-
-
-def build_llm_client(config: ConnectionConfig | None) -> LLMClient:
-    """Build an LLMClient from one resolved connection (or empty when unset)."""
-    if config is None:
-        return LLMClient("")
-    return LLMClient(
-        config.api_key,
-        config.base_url,
-        provider=config.provider,
-        user_agent=f"{DEFAULT_USER_AGENT}/{DISPLAY_VERSION}",
-    )

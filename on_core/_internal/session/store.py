@@ -8,8 +8,8 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from .atomic_io import atomic_write_bytes
-from .session.archive import is_valid_session_id
+from ..persistence import write_json
+from .archive import is_valid_session_id
 
 STORE_VERSION = 1
 INDEX_NAME = "index.json"
@@ -193,20 +193,14 @@ class SessionStore:
 
     def _write_json(self, path: Path, payload: Mapping[str, object]) -> None:
         try:
-            data = (
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-            ).encode("utf-8")
-        except (TypeError, ValueError) as exc:
-            raise SessionStoreError(
-                f"could not serialize {path.name}: {exc}"
-            ) from exc
-        if len(data) > MAX_RECORD_BYTES:
-            raise SessionStoreError(
-                f"{path.name} exceeds the {MAX_RECORD_BYTES}-byte limit"
+            write_json(
+                path,
+                payload,
+                mode="replace",
+                max_bytes=MAX_RECORD_BYTES,
             )
-
-        try:
-            atomic_write_bytes(path, data)
+        except (TypeError, ValueError) as exc:
+            raise SessionStoreError(str(exc)) from exc
         except OSError as exc:
             raise SessionStoreError(
                 f"could not write {path.name}: {exc}"

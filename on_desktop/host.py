@@ -58,6 +58,7 @@ from .state.ui_state import (
 )
 from .ui.dialogs import (
     build_approval_dialog,
+    build_ask_user_dialog,
     build_new_project_dialog,
     build_remove_project_dialog,
 )
@@ -593,6 +594,7 @@ class DesktopHost:
                 entry, name, args, call_id
             ),
             on_confirm=lambda name, args: self.confirm_tool(entry, name, args),
+            on_ask_user=lambda request: self.ask_user(entry, request),
             on_tool_result=lambda name, output, call_id: self._on_tool_result(
                 entry, name, output, call_id
             ),
@@ -727,7 +729,9 @@ class DesktopHost:
             "light": ft.ThemeMode.LIGHT,
             "dark": ft.ThemeMode.DARK,
         }.get(mode, ft.ThemeMode.SYSTEM)
-        self.page.theme = build_flet_theme(palette)
+        self.page.theme = build_flet_theme(
+            palette, self.desktop_config.font_family
+        )
         self.page.bgcolor = palette.sidebar
         if self.page.window is not None:
             self.page.window.bgcolor = palette.sidebar
@@ -1505,6 +1509,77 @@ class DesktopHost:
         finally:
             # Stop (or a shutdown) cancels this await. Without closing here the
             # modal dialog would stay on screen and block the whole window.
+            close_dialog()
+            self._update_activity(
+                entry,
+                phase=previous_phase,
+                waiting=False,
+            )
+
+    async def ask_user(
+        self,
+        entry: _SessionEntry,
+        request: dict[str, object],
+    ) -> dict[str, object]:
+        """Show the ask_user modal and wait for the user's answer."""
+        previous_phase = entry.activity_phase
+        self._update_activity(
+            entry,
+            phase="Waiting for your answer",
+            waiting=True,
+        )
+        palette = self._palette()
+        loop = asyncio.get_running_loop()
+        response: asyncio.Future[dict[str, object]] = loop.create_future()
+
+        closed = False
+
+        def close_dialog() -> None:
+            nonlocal closed
+            if not closed:
+                closed = True
+                self.page.pop_dialog()
+
+        def resolve(result: dict[str, object]) -> None:
+            if response.done():
+                return
+            response.set_result(result)
+            close_dialog()
+
+        raw_options = request.get("options")
+        options: list[dict[str, str]] = []
+        if isinstance(raw_options, list):
+            for item in raw_options:
+                if not isinstance(item, Mapping):
+                    continue
+                label = str(item.get("label") or "").strip()
+                if label:
+                    options.append(
+                        {
+                            "label": label,
+                            "detail": str(item.get("detail") or "").strip(),
+                        }
+                    )
+        raw_free_text = request.get("allow_free_text")
+        allow_free_text = (
+            raw_free_text if isinstance(raw_free_text, bool) else True
+        )
+        dialog = build_ask_user_dialog(
+            palette,
+            question=str(request.get("question") or ""),
+            options=options,
+            allow_free_text=allow_free_text,
+            default_if_no_answer=str(
+                request.get("default_if_no_answer") or ""
+            ),
+            on_answer=resolve,
+        )
+        self.page.show_dialog(dialog)
+        try:
+            return await response
+        finally:
+            # Stop (or a shutdown/timeout) cancels this await. Without closing
+            # here the modal dialog would stay on screen and block the window.
             close_dialog()
             self._update_activity(
                 entry,

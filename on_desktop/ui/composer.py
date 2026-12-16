@@ -15,7 +15,7 @@ from typing import cast
 import flet as ft
 
 from ..formatting import truncate
-from .sidebar import _use_hover
+from .sidebar import _hover_on, _use_hover
 from .theme import (
     DEFAULT_CONTENT_WIDTH,
     HOVER_ANIM,
@@ -469,6 +469,8 @@ def ComposerView(
     on_open_workspace: Callable[[], None] | None = None,
     on_create_workspace: Callable[[], None] | None = None,
 ):
+    hovered_effort, set_hovered_effort = ft.use_state("")
+
     def submit() -> None:
         if busy:
             on_stop()
@@ -633,179 +635,155 @@ def ComposerView(
         on_click=(None if locked else (lambda _e: on_web_search(not web_on))),
         ink=not locked,
     )
-    effort_index = (
-        effort_choices.index(effort) if effort in effort_choices else 0
-    )
     effort_labels = {
         "none": "None",
         "low": "Low",
         "medium": "Medium",
         "high": "High",
-        "xhigh": "XHigh",
+        "xhigh": "Extra high",
         "max": "Max",
     }
-    # Floating level rail: one full-height band per level (Max at the top),
-    # with a footer naming the control and the current level. A groove +
-    # stepped fill form one continuous track; the current level gets a
-    # precision slider thumb.
-    row_height = 34
+    effort_label = effort_labels.get(effort, effort.title())
+    effort_index = (
+        effort_choices.index(effort) if effort in effort_choices else 0
+    )
+    # Rows are plain labels; strength is shown directly by the hover highlight:
+    # stronger levels produce a longer and more saturated accent fill.
+    row_height = 36
+    menu_width = 224
     levels = list(reversed(effort_choices))
-    effort_items: list[ft.Control] = []
-    for position, value in enumerate(levels):
+    popup_bg = (
+        palette.surface_raised if palette.is_dark else palette.surface
+    )
+    effort_items: list[ft.Control] = [
+        ft.PopupMenuItem(
+            height=34,
+            padding=0,
+            disabled=True,
+            content=ft.Container(
+                width=menu_width,
+                height=34,
+                padding=ft.Padding.only(left=14, right=14, top=6),
+                bgcolor=popup_bg,
+                content=ft.Text(
+                    "Reasoning effort",
+                    size=palette.fs(10.5),
+                    color=palette.text_tertiary,
+                    weight=ft.FontWeight.W_500,
+                ),
+            ),
+        )
+    ]
+    for value in levels:
         index = effort_choices.index(value)
         selected = index == effort_index
-        filled = index <= effort_index
         label = effort_labels.get(value, value.title())
+        level_t = index / (len(effort_choices) - 1) if len(effort_choices) > 1 else 0.0
+        fill_width = round(menu_width * (0.30 + 0.70 * level_t))
+        row_hovered = hovered_effort == value
+        if row_hovered:
+            highlight_alpha = 0.10 + 0.58 * level_t
+            highlight_width = fill_width
+        elif selected:
+            highlight_alpha = 0.05 + 0.20 * level_t
+            highlight_width = fill_width
+        else:
+            highlight_alpha = 0.0
+            highlight_width = 0
+
+        def effort_hover(event: object, v: str = value) -> None:
+            active = _hover_on(event)
+            if active:
+                if hovered_effort != v:
+                    set_hovered_effort(v)
+            elif hovered_effort == v:
+                set_hovered_effort("")
+
         label_color = (
             palette.accent
             if selected
-            else (
-                palette.text_secondary
-                if filled
-                else palette.text_tertiary
-            )
+            else (palette.text if row_hovered else palette.text_secondary)
         )
-        if position == 0:
-            groove_radius = ft.BorderRadius.only(top_left=6, top_right=6)
-        elif position == len(levels) - 1:
-            groove_radius = ft.BorderRadius.only(bottom_left=6, bottom_right=6)
-        else:
-            groove_radius = ft.BorderRadius.all(0)
-        groove = ft.Container(
-            width=12,
-            height=row_height,
-            bgcolor=palette.surface_hover,
-            border_radius=groove_radius,
-        )
-        rail_controls: list[ft.Control] = [groove]
-        if filled:
-            fill_top = index == effort_index
-            fill_bottom = index == 0
-            if fill_top and fill_bottom:
-                fill_radius = ft.BorderRadius.all(3)
-            elif fill_top:
-                fill_radius = ft.BorderRadius.only(top_left=3, top_right=3)
-            elif fill_bottom:
-                fill_radius = ft.BorderRadius.only(
-                    bottom_left=3, bottom_right=3
-                )
-            else:
-                fill_radius = ft.BorderRadius.all(0)
-            rail_controls.append(
-                ft.Container(
-                    width=6,
-                    height=row_height,
-                    border_radius=fill_radius,
-                    bgcolor=ft.Colors.with_opacity(
-                        0.55 + 0.45 * (index + 1) / len(effort_choices),
-                        palette.accent,
-                    ),
-                )
+        row_controls: list[ft.Control] = [
+            ft.Text(
+                label,
+                size=palette.fs(12),
+                color=label_color,
+                weight=(
+                    ft.FontWeight.W_600
+                    if selected
+                    else (
+                        ft.FontWeight.W_500
+                        if row_hovered
+                        else ft.FontWeight.W_400
+                    )
+                ),
             )
+        ]
         if selected:
-            rail_controls.append(
-                ft.Container(
-                    width=26,
-                    height=26,
-                    border_radius=13,
-                    bgcolor=ft.Colors.with_opacity(0.20, palette.accent),
+            row_controls.append(
+                ft.Icon(
+                    ft.Icons.CHECK_ROUNDED,
+                    size=14,
+                    color=palette.accent,
                 )
             )
-            rail_controls.append(
-                ft.Container(
-                    width=18,
-                    height=18,
-                    border_radius=9,
-                    bgcolor=palette.surface_raised,
-                    border=ft.Border.all(2, palette.accent),
-                    alignment=ft.Alignment.CENTER,
-                    content=ft.Container(
-                        width=6,
-                        height=6,
-                        border_radius=3,
-                        bgcolor=palette.accent,
-                    ),
-                )
-            )
-        rail = ft.Stack(
-            rail_controls,
-            width=26,
-            height=row_height,
-            alignment=ft.Alignment.CENTER,
-        )
         effort_items.append(
             ft.PopupMenuItem(
                 height=row_height,
-                padding=ft.Padding.symmetric(horizontal=12, vertical=0),
+                padding=0,
                 content=ft.Container(
-                    content=ft.Row(
+                    width=menu_width,
+                    height=row_height,
+                    bgcolor=popup_bg,
+                    on_hover=effort_hover,
+                    content=ft.Stack(
                         [
-                            ft.Text(
-                                label,
-                                size=palette.fs(12),
-                                color=label_color,
-                                weight=(
-                                    ft.FontWeight.W_600
-                                    if selected
-                                    else ft.FontWeight.NORMAL
+                            ft.Container(
+                                left=0,
+                                top=4,
+                                width=highlight_width,
+                                height=row_height - 8,
+                                border_radius=8,
+                                bgcolor=ft.Colors.with_opacity(
+                                    highlight_alpha, palette.accent
+                                ),
+                                animate=HOVER_ANIM,
+                            ),
+                            ft.Container(
+                                width=menu_width,
+                                height=row_height,
+                                padding=ft.Padding.symmetric(
+                                    horizontal=14
+                                ),
+                                alignment=ft.Alignment.CENTER_LEFT,
+                                content=ft.Row(
+                                    row_controls,
+                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                 ),
                             ),
-                            rail,
                         ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        width=menu_width,
+                        height=row_height,
                     ),
-                    width=162,
-                    height=row_height,
-                    border_radius=8,
-                    padding=ft.Padding.only(left=8, right=4),
-                    bgcolor=palette.accent_soft if selected else None,
                 ),
                 on_click=lambda _e, v=value: on_effort(v),
             )
         )
-    effort_items.append(
-        ft.PopupMenuItem(
-            height=34,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=0),
-            disabled=True,
-            content=ft.Container(
-                content=ft.Row(
-                    [
-                        ft.Text(
-                            "REASONING EFFORT",
-                            size=palette.fs(9),
-                            color=palette.text_tertiary,
-                            weight=ft.FontWeight.W_600,
-                            style=ft.TextStyle(letter_spacing=0.8),
-                        ),
-                        ft.Text(
-                            effort.title(),
-                            size=palette.fs(11),
-                            color=palette.accent,
-                            weight=ft.FontWeight.W_600,
-                            font_family=MONO_FONT,
-                        ),
-                    ],
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                ),
-                width=162,
-                height=34,
-                padding=ft.Padding.symmetric(horizontal=6),
-                border=ft.Border.only(
-                    top=ft.BorderSide(1, palette.border)
-                ),
-            ),
-        )
-    )
     effort_control = ft.PopupMenuButton(
         content=chip(
             ft.Icons.BOLT_ROUNDED,
-            effort.title(),
+            effort_label,
             palette.text_tertiary if effort == "none" else palette.text_secondary,
-            tooltip=f"Reasoning effort: {effort.title()}",
+            tooltip=f"Reasoning effort: {effort_label}",
         ),
         items=effort_items,
         disabled=locked,
+        menu_padding=ft.Padding.all(0),
+        size_constraints=ft.BoxConstraints(
+            min_width=menu_width, max_width=menu_width
+        ),
     )
     chips: list[ft.Control] = [
         ft.PopupMenuButton(

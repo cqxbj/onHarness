@@ -7,7 +7,7 @@ widget construction here keeps ``host.py`` focused on lifecycle and state.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import flet as ft
@@ -133,6 +133,132 @@ def build_approval_dialog(
             ),
         ],
         on_dismiss=lambda _e: on_decision("deny"),
+    )
+
+
+def build_ask_user_dialog(
+    palette: Palette,
+    *,
+    question: str,
+    options: Sequence[Mapping[str, str]],
+    allow_free_text: bool,
+    default_if_no_answer: str,
+    on_answer: Callable[[dict[str, object]], None],
+) -> ft.AlertDialog:
+    """Build the ask_user modal: option cards, optional free text, and default."""
+    def answer_option(label: str) -> None:
+        on_answer(
+            {"answer": label, "selected_option": label, "timed_out": False}
+        )
+
+    def answer_default() -> None:
+        on_answer(
+            {
+                "answer": default_if_no_answer,
+                "selected_option": None,
+                "timed_out": True,
+            }
+        )
+
+    children: list[ft.Control] = [
+        ft.Text(
+            question,
+            size=palette.fs(13.5),
+            color=palette.text,
+            selectable=True,
+            style=ft.TextStyle(height=1.45),
+        )
+    ]
+    if default_if_no_answer:
+        children.append(
+            ft.Text(
+                f"If unanswered, continues with: {default_if_no_answer}",
+                size=palette.fs(11.5),
+                color=palette.text_tertiary,
+                style=ft.TextStyle(height=1.4),
+            )
+        )
+    if options:
+        option_controls: list[ft.Control] = []
+        for option in options:
+            label = option.get("label") or ""
+            detail = option.get("detail") or ""
+            option_body: list[ft.Control] = [
+                ft.Text(
+                    label,
+                    size=palette.fs(13),
+                    weight=ft.FontWeight.W_600,
+                    color=palette.text,
+                )
+            ]
+            if detail:
+                option_body.append(
+                    ft.Text(
+                        detail,
+                        size=palette.fs(11.5),
+                        color=palette.text_secondary,
+                        style=ft.TextStyle(height=1.4),
+                    )
+                )
+            option_controls.append(
+                ft.Container(
+                    content=ft.Column(option_body, spacing=3, tight=True),
+                    bgcolor=palette.code_bg,
+                    border=ft.Border.all(1, palette.border_strong),
+                    border_radius=9,
+                    padding=ft.Padding.symmetric(horizontal=14, vertical=11),
+                    ink=True,
+                    on_click=lambda _e, value=label: answer_option(value),
+                )
+            )
+        children.append(ft.Column(option_controls, spacing=8, tight=True))
+
+    field: ft.TextField | None = None
+    if allow_free_text or not options:
+        field = ft.TextField(
+            hint_text="Type your answer…",
+            autofocus=not options,
+            dense=True,
+            bgcolor=palette.code_bg,
+            border_color=palette.border,
+            focused_border_color=palette.accent,
+            border_radius=8,
+            text_size=palette.fs(13),
+            color=palette.text,
+            cursor_color=palette.accent,
+            content_padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+        )
+        children.append(field)
+
+    def submit(_event: object = None) -> None:
+        text = str(field.value or "").strip() if field is not None else ""
+        if not text:
+            return
+        on_answer({"answer": text, "selected_option": None, "timed_out": False})
+
+    if field is not None:
+        field.on_submit = submit
+
+    actions: list[ft.Control] = [
+        _outlined_button(
+            palette, "Use default", lambda _e: answer_default(), subtle=True
+        )
+    ]
+    if field is not None:
+        actions.append(_filled_button(palette, "Send", submit))
+
+    body = ft.Container(
+        width=520,
+        content=ft.Column(
+            children, spacing=12, tight=True, scroll=ft.ScrollMode.AUTO
+        ),
+    )
+    return _modal_dialog(
+        palette,
+        title="Question",
+        content=body,
+        actions=actions,
+        on_dismiss=lambda _e: answer_default(),
     )
 
 

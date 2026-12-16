@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
-from ..atomic_io import atomic_write_bytes
+from ..persistence import write_json
 
 __all__ = [
     "MCP_CONNECT_TIMEOUT_DEFAULT",
@@ -342,14 +342,4 @@ def save_mcp_config(path: Path, servers: Sequence[McpServerConfig]) -> None:
             )
         serialized[name] = entry
 
-    payload: dict[str, object] = {}
-    try:
-        existing: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
-        existing = None
-    if isinstance(existing, dict):
-        payload.update(existing)
-    payload["mcpServers"] = serialized
-
-    raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    atomic_write_bytes(path, raw)
+    write_json(path, {"mcpServers": serialized}, mode="merge")

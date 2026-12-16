@@ -42,14 +42,16 @@ from . import version as _version
 from ._internal import config as _config
 from ._internal import context as _context
 from ._internal import factory as _factory
+from ._internal import llm as _llm
 from ._internal import mcp as _mcp
-from ._internal import store as _store
+from ._internal import persistence as _persistence
 from ._internal.callbacks import UIBridge as _UIBridge
 from ._internal.input import CommandInfo as _CommandInfo
 from ._internal.policy import engine as _policy_engine
 from ._internal.policy import rules as _policy_rules
 from ._internal.session import SessionRuntime as _SessionRuntime
 from ._internal.session import archive as _archive
+from ._internal.session.store import SessionStore as _SessionStore
 
 __all__ = ["Engine", "Session"]
 
@@ -66,7 +68,7 @@ class Engine:
 
     # Static version label and option bounds supported by core.
     version_label: Final[str] = _version.DISPLAY_VERSION
-    reasoning_effort_choices: Final[tuple[str, ...]] = _config.EFFORT_CHOICES
+    reasoning_effort_choices: Final[tuple[str, ...]] = _llm.EFFORT_CHOICES
     mcp_transport_choices: Final[tuple[str, ...]] = _mcp.MCP_TRANSPORT_CHOICES
     compact_at_percent_max: Final[int] = _config.COMPACT_PERCENT_MAX
 
@@ -76,9 +78,9 @@ class Engine:
         Source checkouts use ``<repo>/.on-harness``; packaged builds use the
         platform user directory.
         """
-        self._config = _config.load_core_config(_config.user_config_path())
-        self._store = _store.SessionStore(_config.user_sessions_dir())
-        self._mcp = _mcp.McpManager(_config.user_mcp_path())
+        self._config = _config.load_core_config(_persistence.config_path())
+        self._store = _SessionStore(_persistence.sessions_dir())
+        self._mcp = _mcp.McpManager(_persistence.mcp_path())
         self._sessions: dict[str, Session] = {}
         self._closed = False
 
@@ -173,22 +175,22 @@ class Engine:
         ``<repo>/.on-harness`` during development, the platform user directory
         in packaged builds.
         """
-        return _config.user_dir()
+        return _persistence.user_dir()
 
     @property
     def skills_dir(self) -> Path:
         """User-level skills directory."""
-        return _config.user_skills_dir()
+        return _persistence.skills_dir()
 
     @property
     def mcp_config_path(self) -> Path:
         """Path to ``mcp.json``."""
-        return _config.user_mcp_path()
+        return _persistence.mcp_path()
 
     @property
     def permissions_config_path(self) -> Path:
         """Path to ``permissions.json``."""
-        return _config.user_permissions_path()
+        return _persistence.permissions_path()
 
     def update_config(
         self,
@@ -225,7 +227,7 @@ class Engine:
         *,
         renamed_connection: tuple[str, str] | None = None,
     ) -> None:
-        _config.save_core_config(_config.user_config_path(), updated)
+        _config.save_core_config(_persistence.config_path(), updated)
         self._config = updated
         for session in list(self._sessions.values()):
             session._runtime.apply_config(
@@ -255,7 +257,7 @@ class Engine:
                 "base_url": preset.base_url,
                 "model_hint": preset.model_hint,
             }
-            for preset in _config.PROVIDER_PRESETS
+            for preset in _llm.PROVIDER_PRESETS
         )
 
     def connections(self) -> tuple[dict[str, object], ...]:
@@ -277,13 +279,15 @@ class Engine:
                     "is_default": bool,     # True for the default connection
                 }
         """
-        default = _config.resolve_connection(self._config)
+        default = _llm.resolve_connection(
+            self._config.connections, self._config.default_connection
+        )
         default_name = default.name if default is not None else ""
         return tuple(
             {
                 "name": conn.name,
                 "provider": conn.provider,
-                "provider_label": _config.PROVIDER_LABELS[conn.provider],
+                "provider_label": _llm.PROVIDER_LABELS[conn.provider],
                 "base_url": conn.base_url,
                 "model": conn.model,
                 "has_api_key": bool(conn.api_key),
@@ -330,11 +334,15 @@ class Engine:
             ``None``. Read the updated list from :meth:`connections`.
         """
         self._require_idle("update connections")
-        updated, renamed = _config.save_connection_config(
-            self._config,
+        conns, default, renamed = _llm.save_connection_config(
+            self._config.connections,
+            self._config.default_connection,
             connection,
             existing_name=existing_name,
             set_default=set_default,
+        )
+        updated = replace(
+            self._config, connections=conns, default_connection=default
         )
         self._apply_config_update(updated, renamed_connection=renamed)
 
@@ -352,7 +360,14 @@ class Engine:
             ``None``. Read the updated list from :meth:`connections`.
         """
         self._require_idle("delete connections")
-        updated = _config.delete_connection_config(self._config, connection_name)
+        conns, default = _llm.delete_connection_config(
+            self._config.connections,
+            self._config.default_connection,
+            connection_name,
+        )
+        updated = replace(
+            self._config, connections=conns, default_connection=default
+        )
         self._apply_config_update(updated)
 
     def set_default_connection(self, connection_name: str) -> None:
@@ -368,9 +383,10 @@ class Engine:
             ``None``. Read the updated list from :meth:`connections`.
         """
         self._require_idle("change default connection")
-        updated = _config.set_default_connection_config(
-            self._config, connection_name
+        default = _llm.set_default_connection_config(
+            self._config.connections, connection_name
         )
+        updated = replace(self._config, default_connection=default)
         self._apply_config_update(updated)
 
     # -- sessions & persistence ------------------------------------------
@@ -881,6 +897,9 @@ class Session:
         on_thinking: Callable[[str], None] | None = None,
         on_notice: Callable[[str], None] | None = None,
         on_usage: Callable[[], None] | None = None,
+        on_ask_user: (
+            Callable[[dict[str, object]], Awaitable[dict[str, object]]] | None
+        ) = None,
     ) -> None:
         """Bind UI callbacks, warm the shell environment, and open the session.
 
@@ -906,6 +925,17 @@ class Session:
                 command output, compaction result, or startup warnings).
             on_usage(): Optional signal that :meth:`context_usage` changed;
                 call :meth:`context_usage` to pull the fresh values.
+            on_ask_user(request) -> Awaitable[dict[str, object]]:
+                Optional interactive prompt used by the ``ask_user`` tool.
+                ``request`` has keys ``"question"`` (str), ``"options"``
+                (list of ``{"label": str, "detail": str}``), ``"allow_free_text"``
+                (bool), and ``"default_if_no_answer"`` (str). Return a dict
+                with ``"answer"`` (str) and ``"selected_option"``
+                (the chosen option label, or None for free text); an optional
+                boolean ``"timed_out"`` is honored. The answer is returned to
+                the model as the ask_user tool result in the same turn. When
+                omitted, ask_user returns ``default_if_no_answer`` immediately
+                with ``timed_out: true``.
         """
         if self._state == "closed":
             raise RuntimeError("Session is closed")
@@ -920,6 +950,7 @@ class Session:
                 on_thinking=on_thinking,
                 on_notice=on_notice,
                 on_usage=on_usage,
+                on_ask_user=on_ask_user,
             )
         )
         try:

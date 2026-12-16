@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import flet as ft
 
 APPEARANCE_CHOICES: tuple[str, ...] = ("system", "light", "dark")
-DEFAULT_APPEARANCE = "system"
+DEFAULT_APPEARANCE = "light"
 DEFAULT_ACCENT = "violet"
 FONT_SIZE_CHOICES: tuple[str, ...] = ("small", "medium", "large")
 DEFAULT_FONT_SIZE = "medium"
@@ -25,6 +25,41 @@ FONT_SIZE_SCALES: dict[str, float] = {
 }
 
 SIDEBAR_WIDTH = 248
+
+
+@dataclass(frozen=True, slots=True)
+class UiFontChoice:
+    """One selectable UI font family (an OS-installed system font)."""
+
+    family: str
+    label: str
+
+# Platform-native UI typography. Only fonts already installed by the operating
+# system are referenced by family name (no font files are bundled or
+# redistributed); missing glyphs fall back through Flutter's system fallback.
+if sys.platform == "darwin":
+    UI_FONT_CHOICES: tuple[UiFontChoice, ...] = (
+        UiFontChoice("Helvetica Neue", "Helvetica Neue"),
+        UiFontChoice("Avenir Next", "Avenir Next"),
+        UiFontChoice("PingFang SC", "PingFang SC"),
+        UiFontChoice("Hiragino Sans GB", "Hiragino Sans GB"),
+    )
+elif sys.platform == "win32":
+    UI_FONT_CHOICES = (
+        UiFontChoice("Segoe UI", "Segoe UI"),
+        UiFontChoice("Microsoft YaHei UI", "Microsoft YaHei UI"),
+        UiFontChoice("Arial", "Arial"),
+        UiFontChoice("Tahoma", "Tahoma"),
+    )
+else:
+    UI_FONT_CHOICES = (
+        UiFontChoice("Noto Sans", "Noto Sans"),
+        UiFontChoice("Noto Sans CJK SC", "Noto Sans CJK SC"),
+        UiFontChoice("DejaVu Sans", "DejaVu Sans"),
+        UiFontChoice("Liberation Sans", "Liberation Sans"),
+    )
+
+UI_FONT = UI_FONT_CHOICES[0].family
 
 # Crisp platform-native monospace with CJK fallback so paths, diffs, and code
 # blocks stay legible across English and Chinese workspaces alike.
@@ -305,12 +340,23 @@ def segmented_button_style(palette: Palette) -> ft.ButtonStyle:
     )
 
 
-def build_flet_theme(palette: Palette) -> ft.Theme:
+def resolve_ui_font(font_family: str = "") -> str:
+    """Return a supported UI font family, falling back to the platform default."""
+    if any(choice.family == font_family for choice in UI_FONT_CHOICES):
+        return font_family
+    return UI_FONT
+
+
+def build_flet_theme(
+    palette: Palette,
+    font_family: str = "",
+) -> ft.Theme:
     """Build a flat Material 3 theme aligned with ``palette``."""
     tooltip_bg = "#1c2029" if palette.is_dark else "#12151c"
     tooltip_border = "#333947" if palette.is_dark else "#272c38"
     return ft.Theme(
         color_scheme_seed=palette.accent,
+        font_family=resolve_ui_font(font_family),
         use_material3=True,
         scaffold_bgcolor=palette.sidebar,
         canvas_color=palette.bg,

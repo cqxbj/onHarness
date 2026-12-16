@@ -21,6 +21,9 @@ class UIBridge:
     on_thinking: Callable[[str], None] | None = None
     on_notice: Callable[[str], None] | None = None
     on_usage: Callable[[], None] | None = None
+    on_ask_user: (
+        Callable[[dict[str, object]], Awaitable[dict[str, object]]] | None
+    ) = None
 
 
 async def _deny_confirmation(name: str, args: dict[str, object]) -> bool:

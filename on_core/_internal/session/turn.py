@@ -53,7 +53,6 @@ async def run_turn(
     hooks: HookDispatcher,
     ui_bridge: UIBridge,
     agent: AgentProfile,
-    model: str,
     reasoning_effort: str,
     agent_status: str,
 ) -> str:
@@ -219,9 +218,7 @@ async def run_turn(
             if ui_bridge.on_notice is not None:
                 ui_bridge.on_notice(f"Context compaction skipped: {reason}")
             return False
-        result = await summarize_context(
-            context, llm_client, model, COMPACTION_PROMPT
-        )
+        result = await summarize_context(context, llm_client, COMPACTION_PROMPT)
         compaction_note = format_compaction_result(result)
         if compaction_note and ui_bridge.on_notice is not None:
             ui_bridge.on_notice(compaction_note)
@@ -257,7 +254,6 @@ async def run_turn(
             # compacted this step), compact once and retry.
             try:
                 assistant_message, usage, finish_reason = await llm_client.chat(
-                    model,
                     reasoning_effort,
                     context.messages,
                     tool_manager.schemas(),
@@ -274,7 +270,6 @@ async def run_turn(
                     ensure_agent_status(context, agent_status)
                     assistant_message, usage, finish_reason = (
                         await llm_client.chat(
-                            model,
                             reasoning_effort,
                             context.messages,
                             tool_manager.schemas(),

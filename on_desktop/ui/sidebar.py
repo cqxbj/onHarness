@@ -149,8 +149,8 @@ def SessionRow(
             icon_size=13,
             icon_color=palette.text_secondary,
             hover_color=ft.Colors.with_opacity(0.12, palette.text_secondary),
-            width=22,
-            height=22,
+            width=20,
+            height=20,
             padding=0,
             tooltip="Delete conversation",
             on_click=lambda _e, sid=tab.id: on_close(sid),
@@ -185,6 +185,7 @@ def SessionRow(
             ),
             ft.Container(
                 width=_TRAILING_WIDTH,
+                height=20,
                 alignment=ft.Alignment.CENTER_RIGHT,
                 content=trailing,
             ),
@@ -198,13 +199,7 @@ def SessionRow(
             spacing=7,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        bgcolor=(
-            active_bg
-            if tab.active
-            else palette.surface_hover
-            if hovered
-            else "transparent"
-        ),
+        bgcolor=active_bg if tab.active else "transparent",
         border=ft.Border.all(1, active_border if tab.active else "transparent"),
         border_radius=7,
         padding=ft.Padding.only(left=8, right=4, top=5, bottom=5),
@@ -241,21 +236,31 @@ def ProjectHeader(
         leading_icon = ft.Icon(
             ft.Icons.KEYBOARD_ARROW_RIGHT_ROUNDED,
             size=16,
-            color=palette.text_secondary
-            if (active or header_hovered)
-            else palette.text_tertiary,
+            color=(
+                palette.accent
+                if header_hovered
+                else (
+                    palette.text_secondary
+                    if active
+                    else palette.text_tertiary
+                )
+            ),
         )
     elif count > 0 and header_hovered:
         leading_icon = ft.Icon(
             ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED,
             size=16,
-            color=palette.text_secondary,
+            color=palette.accent,
         )
     else:
         leading_icon = ft.Icon(
             ft.Icons.FOLDER_ROUNDED if active else ft.Icons.FOLDER_OUTLINED,
             size=14,
-            color=palette.accent if active else palette.text_tertiary,
+            color=(
+                palette.accent
+                if (active or header_hovered)
+                else palette.text_tertiary
+            ),
         )
 
     header_items: list[ft.Control] = [
@@ -269,9 +274,13 @@ def ProjectHeader(
             name,
             size=palette.fs(12.5),
             weight=ft.FontWeight.W_600,
-            color=palette.text
-            if (active or header_hovered)
-            else palette.text_secondary,
+            color=(
+                palette.accent
+                if header_hovered
+                else (
+                    palette.text if active else palette.text_secondary
+                )
+            ),
             max_lines=1,
             overflow=ft.TextOverflow.ELLIPSIS,
             expand=True,
@@ -312,7 +321,7 @@ def ProjectHeader(
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
         bgcolor=(
-            palette.surface_hover
+            palette.accent_soft
             if header_hovered
             else (
                 ft.Colors.with_opacity(0.45, palette.surface_hover)
@@ -404,16 +413,18 @@ def ProjectHeader(
                     height=22,
                     border_radius=6,
                     alignment=ft.Alignment.CENTER,
-                    bgcolor=palette.surface_hover
+                    bgcolor=palette.accent_soft
                     if menu_hovered
                     else "transparent",
                     animate=HOVER_ANIM,
                     content=ft.Icon(
                         ft.Icons.MORE_HORIZ_ROUNDED,
                         size=15,
-                        color=palette.text
-                        if menu_hovered
-                        else palette.text_tertiary,
+                        color=(
+                            palette.accent
+                            if menu_hovered
+                            else palette.text_tertiary
+                        ),
                     ),
                     opacity=1.0 if (header_hovered or menu_hovered or active) else 0.45,
                     animate_opacity=HOVER_ANIM,
@@ -429,13 +440,7 @@ def ProjectHeader(
         height=24,
         border_radius=6,
         alignment=ft.Alignment.CENTER,
-        bgcolor=(
-            palette.accent_soft
-            if add_hovered and active
-            else palette.surface_hover
-            if add_hovered
-            else "transparent"
-        ),
+        bgcolor=palette.accent_soft if add_hovered else "transparent",
         animate=HOVER_ANIM,
         content=ft.Icon(
             ft.Icons.ADD_ROUNDED,

@@ -42,10 +42,10 @@ session persistence.
 +----------------------------------------------------------+
 |  on_core/_internal                                       |
 |                                                          |
-|               Session runtime & Agent loop               |
+|         SessionOrchestrator & execution modules          |
 |                            |                             |
 |                            v                             |
-|   LLM · Context · Tools · Policy · Skills · Subagents    |
+|  LLM · Context · Tools · Permissions · Skills · Subagent |
 +----------------------------------------------------------+
 ```
 
@@ -53,16 +53,18 @@ session persistence.
 `Session`, exchanging plain dicts and primitives across the boundary. Frontends
 manage app-level lifecycle and create conversations through `Engine`, then
 operate on each conversation through its `Session` handle and callbacks, while
-all internal implementation stays behind `on_core/_internal`.
+all internal implementation stays behind `on_core/_internal`. See
+`ARCHITECTURE.md` for internal layering and `CONVENTIONS.md` for code rules.
 
 ## Features
 
 - **Agent loop & built-in tools.** Streaming responses with `read`, `write`,
   `edit`, `glob`, `grep`, and `shell` (bounded output with overflow spill and
   cancellation).
-- **Modes & permissions.** `plan` (read-only), `build` (workspace edits with
-  command/external confirmation), and `auto` (autonomous execution under rules),
-  with session-scoped approvals and live-reloaded `permissions.json` rules.
+- **Modes & permissions.** `plan` (read-only), `confirm` (workspace edits;
+  shell commands, MCP calls, and outside-workspace targets ask for approval),
+  and `auto` (autonomous execution under rules), with session-scoped approvals
+  and live-reloaded `permissions.json` rules.
 - **Opt-in web access.** Per-session **Web** toggle (off by default) enabling
   read-only `web_search` and `web_fetch` in parallel.
 - **Subagents.** Isolated child sessions (`explore` read-only agent) running in
@@ -92,8 +94,8 @@ in `permissions.json`.
 
 Runtime data is stored in `.on-harness/` inside the repository:
 
-- `config.json` — connections and context limits (`config.example.json`)
-- `desktop.json` — window, theme, and UI preferences (`on_desktop/desktop.example.json`)
-- `mcp.json` — MCP servers (`mcp.example.json`)
-- `permissions.json` — shell `deny` / `confirm` / `allow` rules (`permissions.example.json`)
+- `config.json` — connections and context limits
+- `desktop.json` — window, theme, and UI preferences
+- `mcp.json` — MCP servers
+- `permissions.json` — shell `deny` / `confirm` rules
 - `skills/`, `sessions/`, `browsers/`, `browser-profile/` — skills, saved conversations, and isolated Chromium data

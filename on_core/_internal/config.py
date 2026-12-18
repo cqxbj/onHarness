@@ -3,38 +3,17 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict
 
-from .llm import ConnectionConfig, parse_connections
+from .constants import (
+    COMPACT_PERCENT_MAX,
+    WINDOW_DEFAULT,
+)
+from .llm import ConnectionConfig, parse_connections, resolve_connection
 from .persistence import write_json
-
-# ---------------------------------------------------------------------------
-# Context window & compaction policy
-# ---------------------------------------------------------------------------
-
-WINDOW_DEFAULT = 300_000  # config.json can override context_window
-
-# Soft trigger default and upper bound: leave >=20% free for compaction output.
-COMPACT_PERCENT_MAX = 80
-
-# ---------------------------------------------------------------------------
-# Agent & tool defaults
-# ---------------------------------------------------------------------------
-
-DEFAULT_MAX_STEPS = 300
-SUBAGENT_MAX_STEPS = 100
-SUBAGENT_MAX_PARALLEL = 3
-PARALLEL_TOOL_MAX = 4
-SUBAGENT_TIMEOUT_S = 600
-ASK_USER_TIMEOUT_S = 300
-WEB_SEARCH_DEFAULT_ENABLED = False
-
-# Shared model-facing output cap (head 70% + tail 30% plus a marker).
-MAX_OUTPUT_CHARS = 60_000
-READ_DEFAULT_LIMIT = 5_000
 
 
 class _CoreConfigValues(TypedDict, total=False):
@@ -46,12 +25,37 @@ class _CoreConfigValues(TypedDict, total=False):
 
 @dataclass(frozen=True)
 class CoreConfig:
-    """Runtime config values shared by the app config loader and SessionRuntime."""
+    """Runtime config values shared by the app config loader and SessionOrchestrator."""
 
     connections: tuple[ConnectionConfig, ...] = ()
     default_connection: str = ""
     context_window: int = WINDOW_DEFAULT
     compact_at_percent: int = COMPACT_PERCENT_MAX
+
+    def __post_init__(self) -> None:
+        # Keep default_connection consistent with the saved connection list.
+        if self.default_connection:
+            names = {conn.name for conn in self.connections}
+            if self.default_connection in names:
+                return
+        fallback = self.connections[0].name if self.connections else ""
+        object.__setattr__(self, "default_connection", fallback)
+
+    @property
+    def default_connection_config(self) -> ConnectionConfig | None:
+        """Return the active default connection, or None when unconfigured."""
+        return self.resolve_connection()
+
+    def resolve_connection(
+        self,
+        pinned_name: str = "",
+    ) -> ConnectionConfig | None:
+        """Resolve a pinned connection, falling back to the default/first."""
+        return resolve_connection(
+            self.connections,
+            self.default_connection,
+            pinned_name,
+        )
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, object]) -> "CoreConfig":
@@ -140,3 +144,67 @@ def load_core_config(path: Path) -> CoreConfig:
 def save_core_config(path: Path, config: CoreConfig) -> None:
     """Write core fields to the user JSON file, preserving unrelated keys."""
     write_json(path, config.to_mapping(), mode="merge")
+
+
+class ConfigStore:
+    """App-scoped external config source with synchronous change listeners."""
+
+    def __init__(
+        self,
+        path: Path | None = None,
+        *,
+        config: CoreConfig | None = None,
+    ) -> None:
+        self._path = path
+        if config is not None:
+            self._config = config
+        elif path is not None:
+            self._config = load_core_config(path)
+        else:
+            self._config = CoreConfig()
+        self._listeners: list[
+            Callable[[CoreConfig, tuple[str, str] | None], None]
+        ] = []
+
+    @property
+    def config(self) -> CoreConfig:
+        return self._config
+
+    def subscribe(
+        self, listener: Callable[[CoreConfig, tuple[str, str] | None], None]
+    ) -> Callable[[], None]:
+        self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return unsubscribe
+
+    def update(
+        self,
+        *,
+        context_window: int | None = None,
+        compact_at_percent: int | None = None,
+    ) -> CoreConfig:
+        updated = update_core_config(
+            self._config,
+            context_window=context_window,
+            compact_at_percent=compact_at_percent,
+        )
+        self.replace(updated)
+        return updated
+
+    def replace(
+        self,
+        config: CoreConfig,
+        *,
+        renamed_connection: tuple[str, str] | None = None,
+    ) -> None:
+        if config == self._config:
+            return
+        if self._path is not None:
+            save_core_config(self._path, config)
+        self._config = config
+        for listener in list(self._listeners):
+            listener(config, renamed_connection)

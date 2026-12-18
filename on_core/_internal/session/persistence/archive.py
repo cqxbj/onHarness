@@ -10,8 +10,7 @@ from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
 
-from ..config import WEB_SEARCH_DEFAULT_ENABLED
-from ..context import (
+from ...context import (
     ChatMessage,
     ToolCall,
     assistant_message,
@@ -20,7 +19,13 @@ from ..context import (
     tool_result_message,
     user_message,
 )
-from ..llm import EFFORT_CHOICES, EFFORT_DEFAULT
+from ...permissions import (
+    EMPTY_TOOL_PERMISSION_RULES,
+    ToolPermissionRuleSet,
+    decode_session_allow_rules,
+    encode_session_allow_rules,
+)
+from ...tools import TodoItem, parse_todo_items
 
 __all__ = [
     "ARCHIVE_VERSION",
@@ -65,37 +70,27 @@ class SessionArchive:
     session_id: str
     workspace: Path
     agent: str = ""
-    reasoning_effort: str = EFFORT_DEFAULT
-    web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED
-    connection: str = ""
     messages: tuple[ChatMessage, ...] = ()
     usage: ArchiveUsage = field(default_factory=lambda: ArchiveUsage())
+    # Session task list; preserved across compaction and persisted per session.
+    todos: tuple[TodoItem, ...] = ()
+    # Session-scoped tool allow rules granted through "Allow for session".
+    session_allows: ToolPermissionRuleSet = EMPTY_TOOL_PERMISSION_RULES
 
 
 def new_session_archive(
     workspace: Path | str,
     *,
     agent: str = "",
-    reasoning_effort: str = EFFORT_DEFAULT,
-    web_search_enabled: bool = WEB_SEARCH_DEFAULT_ENABLED,
-    connection: str = "",
     session_id: str | None = None,
 ) -> SessionArchive:
     """Build an empty archive snapshot for a brand-new session."""
     if workspace is None:
         raise TypeError("workspace is required")
-    if reasoning_effort not in EFFORT_CHOICES:
-        choices = ", ".join(EFFORT_CHOICES)
-        raise ValueError(
-            f"unknown reasoning effort '{reasoning_effort}'; expected: {choices}"
-        )
     return SessionArchive(
         session_id=session_id or uuid4().hex,
         workspace=Path(workspace).expanduser(),
         agent=agent,
-        reasoning_effort=reasoning_effort,
-        web_search_enabled=bool(web_search_enabled),
-        connection=connection,
     )
 
 
@@ -106,11 +101,13 @@ def encode_archive(archive: SessionArchive) -> dict[str, object]:
         "session_id": archive.session_id,
         "workspace": str(archive.workspace),
         "agent": archive.agent,
-        "reasoning_effort": archive.reasoning_effort,
-        "web_search_enabled": archive.web_search_enabled,
-        "connection": archive.connection,
         "messages": copy.deepcopy(list(archive.messages)),
         "usage": dict(archive.usage),
+        "todos": [
+            {"content": item.content, "status": item.status}
+            for item in archive.todos
+        ],
+        "session_allows": encode_session_allow_rules(archive.session_allows),
     }
 
 
@@ -131,19 +128,13 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
 
     workspace = raw.get("workspace")
     agent = raw.get("agent")
-    effort = raw.get("reasoning_effort")
-    web_search = raw.get("web_search_enabled")
     if not isinstance(workspace, str) or not workspace.strip():
         raise SessionArchiveError("workspace must be a non-empty string")
     if not isinstance(agent, str) or not agent:
         raise SessionArchiveError("agent must be a non-empty string")
-    if not isinstance(effort, str) or not effort:
-        raise SessionArchiveError("reasoning_effort must be a non-empty string")
-    if not isinstance(web_search, bool):
-        raise SessionArchiveError("web_search_enabled must be a boolean")
-    connection = raw.get("connection", "")
-    if not isinstance(connection, str):
-        raise SessionArchiveError("connection must be a string")
+    # Normalize legacy profile names at the persistence boundary.
+    if agent in ("build", "ask"):
+        agent = "confirm"
 
     raw_messages = raw.get("messages")
     if not isinstance(raw_messages, list) or not raw_messages:
@@ -155,15 +146,27 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
         raise SessionArchiveError("messages[0] must be the system prompt")
     _validate_message_sequence(messages)
 
+    try:
+        todos = parse_todo_items(raw.get("todos", []))
+    except ValueError as exc:
+        raise SessionArchiveError(f"todos: {exc}") from exc
+
+    if "session_allows" in raw:
+        try:
+            session_allows = decode_session_allow_rules(raw["session_allows"])
+        except ValueError as exc:
+            raise SessionArchiveError(f"session_allows: {exc}") from exc
+    else:
+        session_allows = EMPTY_TOOL_PERMISSION_RULES
+
     return SessionArchive(
         session_id=session_id,
         workspace=Path(workspace).expanduser(),
         agent=agent,
-        reasoning_effort=effort,
-        web_search_enabled=web_search,
-        connection=connection,
         messages=messages,
         usage=_decode_usage(raw.get("usage")),
+        todos=todos,
+        session_allows=session_allows,
     )
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import cast
 
@@ -67,20 +66,33 @@ _MODE_PIPELINES: dict[str, tuple[tuple[str, str, str], ...]] = {
 }
 
 
-def _matched_pipeline_step(mode_id: str, action: str, rule_id: str) -> int:
+def _matched_pipeline_step(
+    mode_id: str, action: str, stage: str
+) -> int | None:
+    """Map a core decision stage onto the displayed pipeline step.
+
+    Unknown stages return ``None`` so the UI degrades to showing the verdict
+    without highlighting a guessed step.
+    """
     if mode_id == "plan":
-        return 0
-    if "deny" in rule_id or action == "deny":
-        return 0
-    if rule_id and "confirm" in rule_id and rule_id != "default.shell":
-        return 1
+        return 0 if stage == "mode_gate" else None
+    if stage == "rule":
+        if action == "deny":
+            return 0
+        if action == "confirm":
+            return 1
+        return None
     if mode_id == "confirm":
-        if "allow" in rule_id or (not rule_id and action == "allow"):
+        if stage == "session_allow":
             return 2
-        return 3
+        if stage == "unmatched":
+            return 3
+        return None
     if mode_id == "auto":
-        return 2
-    return 3
+        if stage == "auto_allow":
+            return 2
+        return None
+    return None
 
 
 def _normalize_commands(
@@ -111,23 +123,8 @@ def _pattern_kind(pattern: str) -> str:
     return "regex" if pattern.startswith("re:") else "wildcard"
 
 
-def _validate_local_pattern(raw: str) -> str:
-    pattern = raw.strip()
-    if not pattern:
-        raise ValueError("Rule cannot be empty")
-    if pattern.startswith("re:"):
-        expr = pattern[3:].strip()
-        if not expr:
-            raise ValueError("Regex pattern after 're:' cannot be empty")
-        try:
-            re.compile(expr, re.IGNORECASE)
-        except re.error as exc:
-            raise ValueError(f"Invalid regex: {exc}") from exc
-        return pattern
-    tokens = pattern.split()
-    if not tokens or all(tok == "*" for tok in tokens):
-        raise ValueError("Rule cannot be a bare wildcard '*'")
-    return pattern
+# Rule syntax validation belongs to core (Engine.validate_shell_permission_rule);
+# the panel receives it through ``on_validate_rule`` instead of reimplementing it.
 
 
 def _card(palette: Palette, controls: Sequence[ft.Control]) -> ft.Container:
@@ -298,7 +295,6 @@ def _RuleAddField(
     bucket: str,
     nonce: int,
     hint: str,
-    disabled: bool,
     on_submit: Callable[[], None],
     register: Callable[[ft.TextField], None],
 ):
@@ -308,7 +304,6 @@ def _RuleAddField(
         key=f"perm-add-{bucket}-{nonce}",
         data="perm-add",
         hint_text=hint,
-        disabled=disabled,
         on_change=lambda _e: None,
         on_submit=lambda _e: on_submit(),
     )
@@ -325,7 +320,6 @@ def PermissionsPanel(
     palette: Palette,
     *,
     permissions: Mapping[str, object] | None = None,
-    any_busy: bool = False,
     on_open_config_folder: Callable[[], None] | None = None,
     on_save: Callable[[Mapping[str, Sequence[str]]], tuple[str, bool]]
     | None = None,
@@ -334,15 +328,16 @@ def PermissionsPanel(
         [str, Mapping[str, Sequence[str]]], dict[str, dict[str, str]]
     ]
     | None = None,
+    on_validate_rule: Callable[[str, str], dict[str, object]] | None = None,
 ):
     raw_commands = (
-        permissions.get("command_rules")
+        permissions.get("shell_rules")
         if isinstance(permissions, Mapping)
         else None
     )
     saved_commands = _normalize_commands(raw_commands)
     raw_defaults = (
-        permissions.get("default_command_rules")
+        permissions.get("default_shell_rules")
         if isinstance(permissions, Mapping)
         else None
     )
@@ -419,15 +414,16 @@ def PermissionsPanel(
     dirty = draft != saved_commands
 
     def handle_add(_e: object = None) -> None:
-        if any_busy:
-            return
         field = add_field_ref.current
         raw_text = field.value if field is not None and field.value else ""
-        try:
-            pattern = _validate_local_pattern(raw_text)
-        except ValueError as exc:
-            set_status((str(exc), True))
+        if on_validate_rule is None:
+            set_status(("Rule validation is unavailable", True))
             return
+        result = on_validate_rule(bucket, raw_text)
+        if not bool(result.get("valid")):
+            set_status((str(result.get("error") or "Invalid rule"), True))
+            return
+        pattern = str(result.get("pattern") or "")
         current_list = draft.get(bucket, ())
         if pattern in current_list:
             set_status((f"Rule already exists in {bucket}", True))
@@ -441,8 +437,6 @@ def PermissionsPanel(
     add_submit_ref.current = handle_add
 
     def handle_remove(target_bucket: str, index: int) -> None:
-        if any_busy:
-            return
         items = list(draft.get(target_bucket, ()))
         if not (0 <= index < len(items)):
             return
@@ -457,7 +451,7 @@ def PermissionsPanel(
         set_status(("Changes discarded", False))
 
     def handle_save(_e: object = None) -> None:
-        if on_save is None or any_busy or not dirty:
+        if on_save is None or not dirty:
             return
         force_sync_ref.current = True
         result = on_save(draft)
@@ -466,7 +460,7 @@ def PermissionsPanel(
             force_sync_ref.current = False
 
     def handle_reset(_e: object = None) -> None:
-        if any_busy or default_commands is None:
+        if default_commands is None:
             return
         if draft == default_commands:
             set_status(("Already matching built-in defaults", False))
@@ -475,7 +469,7 @@ def PermissionsPanel(
         set_status(("Defaults loaded into draft — click Save to apply", False))
 
     def handle_reload(_e: object = None) -> None:
-        if on_reload is None or any_busy:
+        if on_reload is None:
             return
         force_sync_ref.current = True
         result = on_reload()
@@ -702,7 +696,7 @@ def PermissionsPanel(
         matched_idx = _matched_pipeline_step(
             test_mode,
             active_action,
-            str(active_info.get("rule_id", "")),
+            str(active_info.get("stage", "")),
         )
 
     pipeline_controls: list[ft.Control] = []
@@ -939,7 +933,6 @@ def PermissionsPanel(
                             width=26,
                             height=26,
                             padding=0,
-                            disabled=any_busy,
                             on_click=lambda _e, b=bucket, i=idx: handle_remove(b, i),
                         ),
                     ],
@@ -992,7 +985,7 @@ def PermissionsPanel(
             "Save",
             icon=ft.Icons.CHECK_ROUNDED,
             primary=True,
-            disabled=any_busy or not dirty or on_save is None,
+            disabled=not dirty or on_save is None,
             on_click=handle_save,
         ),
     ]
@@ -1001,7 +994,6 @@ def PermissionsPanel(
             action_button(
                 palette,
                 "Discard",
-                disabled=any_busy,
                 on_click=handle_discard,
             )
         )
@@ -1011,15 +1003,14 @@ def PermissionsPanel(
                 palette,
                 "Reload",
                 icon=ft.Icons.REFRESH_ROUNDED,
-                disabled=any_busy or on_reload is None,
+                disabled=on_reload is None,
                 on_click=handle_reload,
             ),
             action_button(
                 palette,
                 "Reset",
                 disabled=(
-                    any_busy
-                    or default_commands is None
+                    default_commands is None
                     or draft == default_commands
                 ),
                 on_click=handle_reset,
@@ -1106,7 +1097,6 @@ def PermissionsPanel(
                             bucket,
                             add_nonce,
                             add_hint,
-                            any_busy,
                             on_add_submit,
                             register_add_field,
                         ),
@@ -1117,7 +1107,6 @@ def PermissionsPanel(
                     palette,
                     "Add",
                     icon=ft.Icons.ADD_ROUNDED,
-                    disabled=any_busy,
                     on_click=handle_add,
                 ),
             ],
@@ -1126,16 +1115,6 @@ def PermissionsPanel(
         ),
         ft.Column(rule_rows, spacing=6, tight=True),
     ]
-    if any_busy:
-        editor_controls.insert(
-            2,
-            ft.Text(
-                "Stop active conversations before saving permission changes.",
-                size=palette.fs(11.5),
-                color=palette.yellow,
-                weight=ft.FontWeight.W_500,
-            ),
-        )
     if load_warnings:
         editor_controls.insert(
             2,

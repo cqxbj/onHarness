@@ -231,7 +231,7 @@ def SettingsView(
     config_dir: str,
     on_open_config_folder: Callable[[], None],
     on_open_skills_folder: Callable[[], None] | None = None,
-    any_busy: bool = False,
+    capabilities: Mapping[str, bool] | None = None,
     connections: tuple[Mapping[str, object], ...] = (),
     provider_presets: tuple[Mapping[str, str], ...] = (),
     on_save_connection: Callable[
@@ -259,6 +259,10 @@ def SettingsView(
     on_reload_permissions: Callable[[], tuple[str, bool]] | None = None,
     on_preview_shell_permission: Callable[
         [str, Mapping[str, Sequence[str]]], dict[str, dict[str, str]]
+    ]
+    | None = None,
+    on_validate_shell_permission_rule: Callable[
+        [str, str], dict[str, object]
     ]
     | None = None,
 ):
@@ -731,6 +735,11 @@ def SettingsView(
         border_radius=10,
         padding=ft.Padding.all(4),
     )
+    service_idle = (
+        bool(capabilities.get("mcp_servers", True))
+        if capabilities is not None
+        else True
+    )
     panel_cards: dict[str, list[ft.Control]] = {
         "general": [appearance_card, conversation_card, config_card],
         "connection": [
@@ -738,7 +747,6 @@ def SettingsView(
                 palette,
                 connections=connections,
                 presets=provider_presets,
-                any_busy=any_busy,
                 on_save=on_save_connection,
                 on_delete=on_delete_connection,
                 on_set_default=on_set_default_connection,
@@ -749,11 +757,11 @@ def SettingsView(
             PermissionsPanel(
                 palette,
                 permissions=permissions,
-                any_busy=any_busy,
                 on_open_config_folder=on_open_config_folder,
                 on_save=on_save_permissions,
                 on_reload=on_reload_permissions,
                 on_preview=on_preview_shell_permission,
+                on_validate_rule=on_validate_shell_permission_rule,
             )
         ],
         "skills": [
@@ -771,7 +779,7 @@ def SettingsView(
                 servers=mcp_servers,
                 transport_choices=mcp_transport_choices,
                 config_path=mcp_config_path,
-                any_busy=any_busy,
+                service_idle=service_idle,
                 on_open_config_folder=on_open_config_folder,
                 on_save_server=on_save_mcp_server,
                 on_set_server_enabled=on_set_mcp_server_enabled,

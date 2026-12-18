@@ -9,7 +9,6 @@ render. It contains no business logic -- commands and refreshes live in
 from __future__ import annotations
 
 import sys
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import flet as ft
@@ -27,7 +26,6 @@ from .ui.browser import (
 from .ui.composer import ComposerView
 from .ui.settings import SettingsView
 from .ui.sidebar import SidebarView
-from .ui.status_bar import status_pill
 from .ui.theme import (
     content_width_for,
     input_max_lines_for,
@@ -50,6 +48,18 @@ def App(host: DesktopHost):
     # (nonce, text): a new nonce remounts the composer input, which is how the
     # host clears or fills it without patching live (IME-sensitive) text.
     seed, set_seed = ft.use_state((0, ""))
+    todo_expanded, set_todo_expanded = ft.use_state(False)
+
+    def toggle_todo_expanded() -> None:
+        set_todo_expanded(lambda cur: not cur)
+
+    def _reset_todo_expanded() -> None:
+        set_todo_expanded(False)
+
+    ft.use_effect(
+        _reset_todo_expanded,
+        [ui.active_session_id, bool(ui.todos), ui.page != "chat"],
+    )
 
     palette = ft.use_memo(
         lambda: resolve_palette(
@@ -87,9 +97,6 @@ def App(host: DesktopHost):
     def register_input(field: ft.TextField) -> None:
         host.composer_input = field
 
-    def launch(handler: Callable[[], Awaitable[None]]) -> None:
-        host._launch(handler)
-
     def pick_workspace() -> None:
         host.page.run_task(host.pick_workspace)
 
@@ -118,7 +125,7 @@ def App(host: DesktopHost):
             on_open_skills_folder=host.open_skills_folder,
             config_dir=ui.config_dir,
             on_open_config_folder=host.open_config_folder,
-            any_busy=ui.any_busy,
+            capabilities=ui.capabilities,
             mcp_servers=ui.mcp_servers,
             mcp_config_path=ui.mcp_config_path,
             on_save_mcp_server=host.save_mcp_server,
@@ -129,6 +136,9 @@ def App(host: DesktopHost):
             on_save_permissions=host.save_permissions,
             on_reload_permissions=host.reload_permissions,
             on_preview_shell_permission=host.preview_shell_permission,
+            on_validate_shell_permission_rule=(
+                host.validate_shell_permission_rule
+            ),
         )
         title, subtitle = (
             "Settings",
@@ -185,6 +195,10 @@ def App(host: DesktopHost):
             on_connect=host.open_settings,
             busy=ui.busy,
             activity=ui.activity,
+            todos=ui.todos,
+            pending_inputs=ui.pending_inputs,
+            todo_expanded=todo_expanded,
+            on_close_todo=lambda: set_todo_expanded(False),
             show_work=desktop.show_work,
         )
         title, subtitle = ui.title, ui.workspace_name
@@ -225,15 +239,9 @@ def App(host: DesktopHost):
                 content_width=content_width,
                 max_input_lines=input_lines,
                 on_mention=host.insert_mention,
-                status=(
-                    status_pill(
-                        palette,
-                        usage=ui.usage,
-                        activity=ui.activity,
-                    )
-                    if ui.configured
-                    else None
-                ),
+                on_command=host.insert_command,
+                activity=ui.activity,
+                usage=ui.usage,
                 busy=ui.busy,
                 configured=ui.configured,
                 agent_names=ui.agent_names,
@@ -243,7 +251,7 @@ def App(host: DesktopHost):
                 web_search_enabled=ui.web_search_enabled,
                 seed_nonce=seed[0],
                 seed_text=seed[1],
-                on_send=lambda: launch(host.send_current),
+                on_send=host.submit_current,
                 on_stop=host._cancel_current,
                 on_agent=host.set_agent,
                 on_effort=host.set_reasoning_effort,
@@ -259,6 +267,9 @@ def App(host: DesktopHost):
                     (project.name, project.path) for project in ui.projects
                 ),
                 is_draft=ui.is_draft,
+                todos=ui.todos,
+                todo_expanded=todo_expanded,
+                on_toggle_todo=toggle_todo_expanded,
                 on_select_workspace=new_chat,
                 on_open_workspace=pick_workspace,
                 on_create_workspace=host.open_new_project_dialog,
@@ -271,7 +282,6 @@ def App(host: DesktopHost):
             content=SidebarView(
                 palette,
                 version=host.engine.version_label,
-                busy=ui.busy,
                 settings_selected=page == "settings",
                 browser_selected=page == "browser",
                 projects=ui.projects,
@@ -357,7 +367,9 @@ def main() -> None:
         if workspace == Path("/") and not desktop_config.workspace:
             workspace = Path.home()
 
+        startup_warnings = list(await engine.start())
         restored, warnings = load_restored(engine, workspace)
+        warnings = [*startup_warnings, *warnings]
         host = DesktopHost(
             page,
             engine,

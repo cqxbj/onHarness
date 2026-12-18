@@ -213,9 +213,15 @@ def has_agent_status(context: Context) -> bool:
 
 # History writes go through these named operations. Callers describe the turn
 # event; this module owns message ordering and wire-format invariants.
-def append_user_turn(context: Context, text: str, status_body: str) -> None:
-    """Append a user message and its environment/policy status together."""
-    context.messages.append(user_message(text))
+def append_user_turn(
+    context: Context,
+    texts: str | Sequence[str],
+    status_body: str,
+) -> None:
+    """Append one or more user messages, then one environment/policy status."""
+    user_texts = (texts,) if isinstance(texts, str) else tuple(texts)
+    for text in user_texts:
+        context.messages.append(user_message(text))
     context.messages.append(agent_status_message(status_body))
 
 
@@ -415,6 +421,21 @@ def usage(context: Context) -> UsageSnapshot:
         ratio=ratio,
         estimated=not context.last_usage_available,
     )
+
+
+def usage_payload(context: Context) -> dict[str, object]:
+    """Public plain-data usage payload shared by views and callbacks."""
+    snapshot = usage(context)
+    return {
+        "last_prompt_tokens": snapshot.prompt_tokens,
+        "last_completion_tokens": snapshot.completion_tokens,
+        "total_cached_tokens": snapshot.cached_tokens,
+        "cache_hit_ratio": snapshot.cache_hit_ratio,
+        "context_tokens": snapshot.context_tokens,
+        "context_window": snapshot.window,
+        "context_ratio": snapshot.ratio,
+        "estimated": snapshot.estimated,
+    }
 
 
 # ===========================================================================

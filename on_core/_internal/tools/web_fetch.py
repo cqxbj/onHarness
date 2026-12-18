@@ -46,10 +46,19 @@ async def fetch_web_page(
     return "\n".join(lines)
 
 
+async def run_fetch_web_page(
+    url: str,
+    offset: int = 0,
+    max_chars: int = WEB_FETCH_DEFAULT_CHARS,
+) -> str:
+    """Tool entry returning the paged fetched-page text."""
+    return await fetch_web_page(url, offset=offset, max_chars=max_chars)
+
+
 WEB_FETCH_TOOL = Tool(
     name="web_fetch",
     description=(
-        "Fetch one public http(s) URL and return its readable content as "
+        "Read-only. Fetch one public http(s) URL and return its readable content as "
         "bounded Markdown (HTML is extracted; text/JSON/XML pass through). "
         "Use it to read a specific known URL, not to search - use web_search "
         "to discover URLs. Supports offset/max_chars to page through long "
@@ -82,7 +91,7 @@ WEB_FETCH_TOOL = Tool(
         },
         "required": ["url"],
     },
-    func=fetch_web_page,
+    func=run_fetch_web_page,
     capability=ToolCapability.WEB,
     schedule=ToolSchedule.PARALLEL,
 )

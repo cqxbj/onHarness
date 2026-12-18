@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import math
 import random
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
@@ -28,10 +29,6 @@ from .connections import PROVIDER_CHOICES, ConnectionConfig, infer_provider_id
 # The host may pass a versioned label such as "on-harness/preview-0.1.0".
 DEFAULT_USER_AGENT = "on-harness"
 
-# Reasoning-effort values accepted by chat() (also exposed on Engine).
-EFFORT_DEFAULT = "medium"
-EFFORT_CHOICES = ("none", "low", "medium", "high", "xhigh", "max")
-
 # Segmented HTTP timeouts so wedged streams fail cleanly instead of hanging
 # until the SDK's 10-minute default. read applies per chunk during streaming.
 LLM_CONNECT_TIMEOUT_S = 15.0
@@ -45,6 +42,10 @@ _DEFAULT_TIMEOUT = httpx.Timeout(
     write=LLM_WRITE_TIMEOUT_S,
     pool=LLM_POOL_TIMEOUT_S,
 )
+
+# While a model streams a tool call's JSON arguments (a large write can take
+# many seconds), report accumulated progress at most this often.
+_TOOL_STREAM_INTERVAL_S = 0.15
 
 # Transient transport / rate-limit retry policy (only before any output token).
 LLM_MAX_RETRIES = 3
@@ -129,6 +130,7 @@ async def _consume_stream(
     on_content: Callable[[str], None] | None = None,
     on_thinking: Callable[[str], None] | None = None,
     *,
+    on_tool_stream: Callable[[str, str], None] | None = None,
     on_output: Callable[[], None] | None = None,
 ) -> tuple[AssistantMessage, dict[str, int] | None, str | None]:
     """Assemble a chunk stream into (message, usage, finish_reason).
@@ -149,13 +151,16 @@ async def _consume_stream(
     - final chunks without choices carry no content but may carry usage
       (include_usage mode);
     - on_output is called as soon as any content, reasoning, or tool-call
-      fragment arrives so the caller knows retrying is no longer safe.
+      fragment arrives so the caller knows retrying is no longer safe;
+    - on_tool_stream(name, arguments_so_far) is a throttled progress signal
+      while a tool call's arguments are still being generated.
     """
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     slots: dict[int, dict[str, str]] = {}
     usage: dict[str, int] | None = None
     finish_reason: str | None = None
+    stream_emitted_at: dict[int, float] = {}
 
     async for chunk in stream:
         raw_usage: object = getattr(chunk, "usage", None)
@@ -220,6 +225,12 @@ async def _consume_stream(
                     slot["name"] = tc.function.name
                 if tc.function.arguments:
                     slot["arguments"] += tc.function.arguments  # append, never overwrite
+                    if on_tool_stream is not None and slot["name"]:
+                        now = time.monotonic()
+                        last = stream_emitted_at.get(tc.index)
+                        if last is None or now - last >= _TOOL_STREAM_INTERVAL_S:
+                            stream_emitted_at[tc.index] = now
+                            on_tool_stream(slot["name"], slot["arguments"])
 
     message: AssistantMessage = {"role": "assistant", "content": "".join(content_parts)}
     if reasoning_parts:
@@ -336,6 +347,11 @@ class LLMClient:
         """The model identifier this client sends ("" when unset)."""
         return self._connection.model if self._connection is not None else ""
 
+    @property
+    def configured(self) -> bool:
+        """Whether this client can currently make a model request."""
+        return self._client is not None and bool(self.model.strip())
+
     def _open_provider_client(
         self, connection: ConnectionConfig | None
     ) -> AsyncOpenAI | None:
@@ -442,6 +458,7 @@ class LLMClient:
         on_content: Callable[[str], None] | None = None,
         on_thinking: Callable[[str], None] | None = None,
         on_note: Callable[[str], None] | None = None,
+        on_tool_stream: Callable[[str, str], None] | None = None,
     ) -> tuple[AssistantMessage, dict[str, int] | None, str | None]:
         """Call the bound connection's model once.
 
@@ -454,6 +471,8 @@ class LLMClient:
         reasoning deltas (reasoning_content, e.g. DeepSeek reasoner) go to
         on_thinking. Reasoning is also stored on the assistant message as
         reasoning_content so it can be replayed when tools are present.
+        While tool-call arguments are being generated (before the tool runs),
+        on_tool_stream(tool_name, arguments_so_far) reports throttled progress.
 
         Transient errors (429, 408, 5xx, connection/timeout failures) occurring
         before any output token is emitted are retried with bounded exponential
@@ -505,7 +524,11 @@ class LLMClient:
                 stream = await client.chat.completions.create(**kwargs)
                 try:
                     return await _consume_stream(
-                        stream, on_content, on_thinking, on_output=mark_output
+                        stream,
+                        on_content,
+                        on_thinking,
+                        on_tool_stream=on_tool_stream,
+                        on_output=mark_output,
                     )
                 finally:
                     # Defensive close. The SDK's AsyncStream already closes the

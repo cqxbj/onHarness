@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import os
 import threading
@@ -193,10 +194,28 @@ def find_files(
     return output
 
 
+async def run_glob(
+    pattern: str,
+    path: str,
+    hidden: bool = False,
+    limit: int = GLOB_DEFAULT_LIMIT,
+) -> str:
+    """Tool entry: search from a worker thread and stop its walk on cancel."""
+    cancel = threading.Event()
+    try:
+        text = await asyncio.to_thread(
+            find_files, pattern, path, hidden, limit, scan_cancel=cancel
+        )
+    except asyncio.CancelledError:
+        cancel.set()
+        raise
+    return text
+
+
 GLOB_TOOL = Tool(
     name="glob",
     description=(
-        "Find file paths using a glob pattern (e.g. **/*.py, src/**/*.ts); "
+        "Read-only. Find file paths using a glob pattern (e.g. **/*.py, src/**/*.ts); "
         "returns files only. hidden includes hidden entries; limit caps "
         "results. Prefer this over shell find / ls."
     ),
@@ -227,8 +246,7 @@ GLOB_TOOL = Tool(
         },
         "required": ["pattern", "path"],
     },
-    func=find_files,
+    func=run_glob,
     capability=ToolCapability.READ_FS,
     path_args=("path",),
-    inject=("scan_cancel",),
 )

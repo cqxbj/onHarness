@@ -7,11 +7,12 @@ as plain Text, finalized answers as Markdown.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import flet as ft
 
 from ..formatting import (
+    activity_headline,
     format_elapsed,
     format_tool_args,
     preview,
@@ -35,8 +36,8 @@ from .theme import (
     MONO_FONT,
     Palette,
     mono_style,
-    popover_shadow,
 )
+from .todo_panel import TodoPanel
 from .widgets import brand_mark
 
 # Transcript rhythm: turns breathe. A tool run lives inside the merged
@@ -101,6 +102,12 @@ def _tool_visual(name: str, palette: Palette) -> tuple[ft.IconData, str, str]:
     if name == "subagent":
         return (
             ft.Icons.ACCOUNT_TREE_ROUNDED,
+            palette.accent,
+            palette.accent_soft,
+        )
+    if name == "todo":
+        return (
+            ft.Icons.CHECKLIST_ROUNDED,
             palette.accent,
             palette.accent_soft,
         )
@@ -1060,6 +1067,7 @@ def _process_summary(
     active: bool,
     waiting: bool,
     phase: str,
+    live_detail: str = "",
 ) -> tuple[str, str, int, bool]:
     """Return ``(title, detail, failed_count, has_tools)`` for ``WorkFoldView``."""
     all_calls = [
@@ -1100,6 +1108,8 @@ def _process_summary(
                 detail = f"{live} · {len(all_calls)} tools"
             else:
                 detail = live
+        elif live_detail:
+            detail = live_detail
         elif has_thinking or has_tools:
             if has_tools:
                 count_label = (
@@ -1216,6 +1226,7 @@ def WorkFoldView(
     active: bool = False,
     waiting: bool = False,
     phase: str = "",
+    live_detail: str = "",
     duration_seconds: int | None = None,
     expanded: bool | None = None,
     on_toggle: Callable[[], None] | None = None,
@@ -1225,9 +1236,8 @@ def WorkFoldView(
     Collapsed by default so active turns read as one calm working bar with
     live elapsed time. Expanded without an outer box: a single left thread
     rail aligns directly under the status icon. While streaming, collapse
-    lives on the clickable left rail and TranscriptView's motionless floating
-    pill (no inline footer below growing text to bounce with auto_scroll);
-    once settled, a static bottom Collapse row closes long turns cleanly.
+    stays available on the clickable header and left rail; once settled, a
+    static bottom Collapse row closes long turns cleanly.
     """
     local_expanded, set_local_expanded = ft.use_state(False)
     is_expanded = local_expanded if expanded is None else expanded
@@ -1268,6 +1278,7 @@ def WorkFoldView(
         active=active,
         waiting=waiting,
         phase=phase,
+        live_detail=live_detail,
     )
 
     if waiting:
@@ -1562,115 +1573,6 @@ def _inline_busy_strip(
 
 
 @ft.component
-def _FloatingCollapsePill(
-    palette: Palette,
-    *,
-    waiting: bool,
-    duration_seconds: int | None,
-    on_collapse: Callable[[], None],
-):
-    """Viewport-pinned collapse pill shown while a live work fold is open.
-
-    Positioned on TranscriptView's outer Stack instead of inside the scrolling
-    ListView so streaming line wraps and auto_scroll never bounce it.
-    """
-    hovered, hover = _use_hover()
-    controls: list[ft.Control] = [
-        ft.Icon(ft.Icons.SHIELD_OUTLINED, size=13.5, color=palette.yellow)
-        if waiting
-        else ft.ProgressRing(
-            key="floating-work-spinner",
-            width=12,
-            height=12,
-            stroke_width=1.8,
-            color=palette.accent,
-        ),
-        ft.Text(
-            "Waiting" if waiting else "Working",
-            size=palette.fs(11.5),
-            weight=ft.FontWeight.W_600,
-            color=palette.yellow if waiting else palette.text,
-        ),
-    ]
-    if duration_seconds is not None:
-        controls.append(
-            ft.Text(
-                format_elapsed(duration_seconds),
-                size=palette.fs(11),
-                font_family=MONO_FONT,
-                style=mono_style(
-                    palette,
-                    size=11,
-                    weight=ft.FontWeight.W_500,
-                    color=palette.yellow if waiting else palette.accent,
-                ),
-            )
-        )
-    controls.extend(
-        [
-            ft.Container(
-                width=1,
-                height=12,
-                bgcolor=palette.border_strong,
-                margin=ft.Margin.symmetric(horizontal=2),
-            ),
-            ft.Icon(
-                ft.Icons.EXPAND_LESS,
-                size=15,
-                color=palette.accent if hovered else palette.text_secondary,
-            ),
-            ft.Text(
-                "Collapse",
-                size=palette.fs(11.5),
-                weight=ft.FontWeight.W_600,
-                color=palette.accent if hovered else palette.text_secondary,
-            ),
-        ]
-    )
-    pill = ft.Container(
-        data="floating-work-collapse",
-        content=ft.Row(
-            controls,
-            spacing=6,
-            tight=True,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        bgcolor=(
-            palette.surface_hover
-            if hovered
-            else (
-                palette.surface_raised if palette.is_dark else palette.surface
-            )
-        ),
-        border=ft.Border.all(
-            1,
-            palette.accent
-            if hovered
-            else (
-                ft.Colors.with_opacity(0.55, palette.yellow)
-                if waiting
-                else palette.border_strong
-            ),
-        ),
-        border_radius=999,
-        padding=ft.Padding.symmetric(horizontal=13, vertical=7),
-        shadow=popover_shadow(palette),
-        animate=HOVER_ANIM,
-        ink=True,
-        tooltip="Collapse live process",
-        on_hover=hover,
-        on_click=lambda _e: on_collapse(),
-    )
-    return ft.Row(
-        [pill],
-        alignment=ft.MainAxisAlignment.CENTER,
-        left=0,
-        right=0,
-        bottom=12,
-    )
-
-
-@ft.component
 def AssistantTurnView(
     items: tuple[AssistantItem, ...],
     palette: Palette,
@@ -1708,6 +1610,17 @@ def AssistantTurnView(
         else None
     )
 
+    # Streaming tool-call arguments have no transcript entry yet, so surface
+    # their live label (e.g. "Writing app.py · 48 KB") in the fold header.
+    # Once reply prose is streaming, the process is no longer merely thinking.
+    live_detail = ""
+    if fold_active:
+        if live_activity is not None and live_activity.stream_tool:
+            label, meta = activity_headline(live_activity)
+            live_detail = f"{label} · {meta}" if meta else label
+        elif answer_segment is not None and answer_segment.answer.strip():
+            live_detail = "Responding"
+
     body: list[ft.Control] = []
     if fold_active or process_parts:
         body.append(
@@ -1719,6 +1632,7 @@ def AssistantTurnView(
                 active=fold_active and not fold_waiting,
                 waiting=fold_waiting,
                 phase=live_activity.phase if live_activity is not None else "",
+                live_detail=live_detail,
                 duration_seconds=duration_seconds,
                 expanded=expanded,
                 on_toggle=on_toggle_fold,
@@ -1754,6 +1668,45 @@ def AssistantTurnView(
             ),
         ],
         spacing=12,
+        vertical_alignment=ft.CrossAxisAlignment.START,
+    )
+
+
+@ft.component
+def _pending_user_message(text: str, palette: Palette) -> ft.Control:
+    """Transient user bubble for a queued message not yet started as a turn."""
+    return ft.Row(
+        [
+            ft.Container(
+                data="pending-user-message",
+                content=ft.Column(
+                    [
+                        ft.Text(
+                            text,
+                            size=palette.fs(14),
+                            color=palette.text,
+                            style=ft.TextStyle(height=1.55),
+                            selectable=True,
+                        ),
+                        ft.Text(
+                            "Queued",
+                            size=palette.fs(10.5),
+                            weight=ft.FontWeight.W_500,
+                            color=palette.text_tertiary,
+                        ),
+                    ],
+                    spacing=4,
+                    tight=True,
+                ),
+                bgcolor=palette.accent_soft,
+                border_radius=10,
+                padding=ft.Padding.symmetric(horizontal=15, vertical=10),
+                max_width=600,
+                opacity=0.72,
+                tooltip="Queued for the next turn",
+            )
+        ],
+        alignment=ft.MainAxisAlignment.END,
         vertical_alignment=ft.CrossAxisAlignment.START,
     )
 
@@ -2051,6 +2004,10 @@ def TranscriptView(
     on_connect: Callable[[], None] | None = None,
     busy: bool = False,
     activity: ActivitySnapshot | None = None,
+    todos: tuple[Mapping[str, str], ...] = (),
+    pending_inputs: tuple[str, ...] = (),
+    todo_expanded: bool = False,
+    on_close_todo: Callable[[], None] | None = None,
     show_work: bool = True,
 ):
     # Per-turn manual overrides relative to the `show_work` default:
@@ -2067,8 +2024,8 @@ def TranscriptView(
 
     ft.use_effect(_reset_overrides, [show_work])
 
-    if not items and not busy:
-        return EmptyStateView(
+    if not items and not busy and not pending_inputs:
+        empty_view = EmptyStateView(
             palette,
             workspace_name,
             on_prompt,
@@ -2076,142 +2033,170 @@ def TranscriptView(
             on_connect,
             content_width,
         )
+        if not (todos and todo_expanded):
+            return empty_view
+        main_view: ft.Control = empty_view
+    else:
+        # Group consecutive AssistantItems into turns keyed by the immediately
+        # preceding non-assistant boundary id (0 at transcript start). A pending
+        # turn waiting for its first token uses the exact same key so transitioning
+        # waiting -> streaming -> done never remounts or loses expand state.
+        groups: list[tuple[str, object, int | str]] = []
+        turn: list[AssistantItem] = []
+        boundary_id: int | str = 0
 
-    # Group consecutive AssistantItems into turns keyed by the immediately
-    # preceding non-assistant boundary id (0 at transcript start). A pending
-    # turn waiting for its first token uses the exact same key so transitioning
-    # waiting -> streaming -> done never remounts or loses expand state.
-    groups: list[tuple[str, object, int | str]] = []
-    turn: list[AssistantItem] = []
-    boundary_id: int | str = 0
+        def flush_turn() -> None:
+            if not turn:
+                return
+            groups.append(("turn", tuple(turn), boundary_id))
+            turn.clear()
 
-    def flush_turn() -> None:
-        if not turn:
-            return
-        groups.append(("turn", tuple(turn), boundary_id))
-        turn.clear()
-
-    for item in items:
-        if isinstance(item, AssistantItem):
-            turn.append(item)
-            continue
+        for item in items:
+            if isinstance(item, AssistantItem):
+                turn.append(item)
+                continue
+            flush_turn()
+            groups.append(("item", item, item.id))
+            boundary_id = item.id
         flush_turn()
-        groups.append(("item", item, item.id))
-        boundary_id = item.id
-    flush_turn()
 
-    live_activity = (
-        (
-            activity
-            if (activity is not None and activity.active)
-            else ActivitySnapshot(active=True, elapsed_seconds=0, work_seconds=0)
+        live_activity = (
+            (
+                activity
+                if (activity is not None and activity.active)
+                else ActivitySnapshot(active=True, elapsed_seconds=0, work_seconds=0)
+            )
+            if busy
+            else None
         )
-        if busy
-        else None
-    )
-    trailing_is_turn = bool(groups and groups[-1][0] == "turn")
-    trailing_is_note = bool(
-        groups
-        and groups[-1][0] == "item"
-        and isinstance(groups[-1][1], NoteItem)
-    )
+        trailing_is_turn = bool(groups and groups[-1][0] == "turn")
+        trailing_is_note = bool(
+            groups
+            and groups[-1][0] == "item"
+            and isinstance(groups[-1][1], NoteItem)
+        )
 
-    active_open_turn_key: str | None = None
-    children: list[ft.Control] = []
-    for index, (kind, payload, key_id) in enumerate(groups):
-        if kind == "turn":
-            turn_key = f"turn-after-{key_id}"
-            is_expanded = (turn_key in toggled_turns) != show_work
-            # Only the active trailing turn receives the ticking ActivitySnapshot;
-            # historical turns always receive None so ft.memo skips them on tick.
-            is_active_turn = (
-                live_activity is not None and index == len(groups) - 1
-            )
-            if is_active_turn and is_expanded:
-                process_parts, _, _ = _split_turn(
-                    payload  # type: ignore[arg-type]
+        children: list[ft.Control] = []
+        for index, (kind, payload, key_id) in enumerate(groups):
+            if kind == "turn":
+                turn_key = f"turn-after-{key_id}"
+                is_expanded = (turn_key in toggled_turns) != show_work
+                # Only the active trailing turn receives the ticking ActivitySnapshot;
+                # historical turns always receive None so ft.memo skips them on tick.
+                is_active_turn = (
+                    live_activity is not None and index == len(groups) - 1
                 )
-                if process_parts:
-                    active_open_turn_key = turn_key
+                children.append(
+                    MemoAssistantTurn(
+                        payload,  # type: ignore[arg-type]
+                        palette,
+                        markdown,
+                        preview_chars,
+                        live_activity if is_active_turn else None,
+                        turn_key,
+                        is_expanded,
+                        on_toggle_turn,
+                        key=turn_key,
+                    )
+                )
+            else:
+                children.append(MemoItem(payload, palette, key=key_id))
+
+        if live_activity is not None and not trailing_is_turn:
+            if trailing_is_note:
+                children.append(_inline_busy_strip(live_activity, palette))
+            else:
+                turn_key = f"turn-after-{boundary_id}"
+                children.append(
+                    MemoAssistantTurn(
+                        (),
+                        palette,
+                        markdown,
+                        preview_chars,
+                        live_activity,
+                        turn_key,
+                        (turn_key in toggled_turns) != show_work,
+                        on_toggle_turn,
+                        key=turn_key,
+                    )
+                )
+
+        if pending_inputs:
             children.append(
-                MemoAssistantTurn(
-                    payload,  # type: ignore[arg-type]
-                    palette,
-                    markdown,
-                    preview_chars,
-                    live_activity if is_active_turn else None,
-                    turn_key,
-                    is_expanded,
-                    on_toggle_turn,
-                    key=turn_key,
-                )
-            )
-        else:
-            children.append(MemoItem(payload, palette, key=key_id))
-
-    if live_activity is not None and not trailing_is_turn:
-        if trailing_is_note:
-            children.append(_inline_busy_strip(live_activity, palette))
-        else:
-            turn_key = f"turn-after-{boundary_id}"
-            children.append(
-                MemoAssistantTurn(
-                    (),
-                    palette,
-                    markdown,
-                    preview_chars,
-                    live_activity,
-                    turn_key,
-                    (turn_key in toggled_turns) != show_work,
-                    on_toggle_turn,
-                    key=turn_key,
+                ft.Column(
+                    [
+                        _pending_user_message(text, palette)
+                        for text in pending_inputs
+                    ],
+                    spacing=8,
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                 )
             )
 
-    show_floating_collapse = (
-        active_open_turn_key is not None and live_activity is not None
-    )
-    list_view = ft.ListView(
-        [
+        main_view = ft.ListView(
+            [
+                ft.Row(
+                    [
+                        ft.Column(
+                            children,
+                            width=content_width,
+                            spacing=GAP_TURN,
+                            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                        )
+                    ],
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                )
+            ],
+            expand=True,
+            auto_scroll=True,
+            # Jump instead of the default 1s ease animation: entering a session
+            # must already be at the bottom rather than visibly scrolling there.
+            auto_scroll_animation=0,
+            padding=ft.Padding.only(
+                left=24,
+                right=24,
+                top=24,
+                bottom=24,
+            ),
+        )
+
+    stack_controls: list[ft.Control] = [main_view]
+    if todos and todo_expanded:
+        if on_close_todo is not None:
+            stack_controls.append(
+                ft.Container(
+                    data="todo-backdrop",
+                    expand=True,
+                    bgcolor="transparent",
+                    on_click=lambda _e: on_close_todo(),
+                )
+            )
+        # Expanded checklist floats above the composer, overlaid on the
+        # transcript's bottom-right so opening it never shifts layout.
+        stack_controls.append(
             ft.Row(
                 [
-                    ft.Column(
-                        children,
+                    ft.Container(
                         width=content_width,
-                        spacing=GAP_TURN,
-                        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                        content=ft.Row(
+                            [
+                                TodoPanel(
+                                    palette,
+                                    todos=todos,
+                                    content_width=content_width,
+                                    on_close=on_close_todo,
+                                )
+                            ],
+                            alignment=ft.MainAxisAlignment.END,
+                        ),
                     )
                 ],
                 alignment=ft.MainAxisAlignment.CENTER,
-                vertical_alignment=ft.CrossAxisAlignment.START,
-            )
-        ],
-        expand=True,
-        auto_scroll=True,
-        # Jump instead of the default 1s ease animation: entering a session
-        # must already be at the bottom rather than visibly scrolling there.
-        auto_scroll_animation=0,
-        padding=ft.Padding.only(
-            left=24,
-            right=24,
-            top=24,
-            bottom=56 if show_floating_collapse else 24,
-        ),
-    )
-
-    stack_controls: list[ft.Control] = [list_view]
-    if show_floating_collapse and active_open_turn_key is not None and live_activity is not None:
-        floating_seconds = (
-            live_activity.elapsed_seconds
-            if live_activity.elapsed_seconds is not None
-            else live_activity.work_seconds
-        )
-        stack_controls.append(
-            _FloatingCollapsePill(
-                palette,
-                waiting=live_activity.waiting,
-                duration_seconds=floating_seconds,
-                on_collapse=lambda k=active_open_turn_key: on_toggle_turn(k),
+                left=0,
+                right=0,
+                bottom=12,
             )
         )
     return ft.Stack(

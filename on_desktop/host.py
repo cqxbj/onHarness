@@ -20,7 +20,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -34,7 +33,12 @@ from on_core import (
 
 from .browser_manager import BrowserManager
 from .config import DesktopConfig, save_desktop_config
-from .formatting import format_workspace, title_from_text
+from .formatting import (
+    format_workspace,
+    partial_tool_path,
+    title_from_text,
+    tool_target,
+)
 from .restore import RestoredSession
 from .state.transcript import (
     Transcript,
@@ -72,6 +76,18 @@ from .ui.theme import (
     resolve_palette,
 )
 
+_CLEAR_CONVERSATION_COMMAND = "/clear"
+_DELETE_SESSION_COMMAND = "/delete-session"
+_HOST_COMMANDS = (
+    {
+        "name": "delete-session",
+        "path": "delete-session",
+        "description": "Delete this session and its saved record",
+        "executable": True,
+        "children": (),
+    },
+)
+
 
 def _normalize_project_path(path: str | Path) -> str:
     """Return a canonical absolute path string for project deduplication."""
@@ -80,6 +96,24 @@ def _normalize_project_path(path: str | Path) -> str:
         return str(candidate.resolve())
     except OSError:
         return str(candidate)
+
+
+def _todos_from_snapshot(
+    view: Mapping[str, object],
+) -> tuple[dict[str, str], ...]:
+    """Extract the session todo list from a public Session snapshot."""
+    raw = view.get("todos")
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    items: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        content = item.get("content")
+        status = item.get("status")
+        if isinstance(content, str) and isinstance(status, str):
+            items.append({"content": content, "status": status})
+    return tuple(items)
 
 
 def _resolve_new_project_dir(parent: str | Path, name: str) -> Path:
@@ -138,7 +172,6 @@ class _SessionEntry:
     busy: bool = False
     unseen: bool = False
     last_active_at: float = 0.0
-    task: TaskFuture | None = None
     activity_started: float | None = None
     activity_last_seconds: int | None = None
     work_finished_seconds: int | None = None
@@ -148,12 +181,23 @@ class _SessionEntry:
     activity_tool_calls: int = 0
     activity_agent_calls: int = 0
     activity_model_calls: int = 0
+    # Live work detail: arguments currently streaming out of the model, and
+    # tools currently executing (call id -> (tool name, short target)).
+    activity_stream_tool: str = ""
+    activity_stream_path: str = ""
+    activity_stream_chars: int = 0
+    activity_running_tools: dict[str, tuple[str, str]] = field(
+        default_factory=dict
+    )
     # Avoid repeating the same storage failure on every save point.
     save_warning_shown: bool = False
     # Draft sessions stay memory-only and hidden from the sidebar until the
     # user sends a message; persisted tracks whether a record exists on disk.
     draft: bool = False
     persisted: bool = False
+    # Set while the entry is being removed so turn-finished callbacks skip
+    # UI updates and persistence for the closing session.
+    closing: bool = False
 
 
 class DesktopHost:
@@ -281,8 +325,12 @@ class DesktopHost:
         mutator: Callable[[Transcript], Transcript],
     ) -> None:
         entry.transcript = mutator(entry.transcript)
+        # Keep background turns updating stored transcript data without pushing
+        # high-frequency stream updates into Settings/Browser pages. Returning
+        # to chat resyncs the active transcript in close_page/switch_session.
         if (
-            entry.session.session_id == self._active_id
+            self._page == "chat"
+            and entry.session.session_id == self._active_id
             and self._set_transcript is not None
         ):
             self._set_transcript(lambda _t: entry.transcript)
@@ -328,14 +376,14 @@ class DesktopHost:
         )
 
     async def _cancel_task(self, entry: _SessionEntry) -> None:
-        """Cancel and await an entry's active task before closing or saving."""
-        task = entry.task
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except BaseException:  # noqa: BLE001 - cancellation is expected
-                pass
+        """Stop queued work and wait briefly for core session idle."""
+        try:
+            entry.session.stop_current_turn(discard_pending=True)
+            await asyncio.wait_for(
+                entry.session.wait_until_idle(), timeout=2.0
+            )
+        except (Exception, asyncio.TimeoutError):  # noqa: BLE001 - shutdown continues
+            return
 
     async def _close_quietly(self, session: Session) -> None:
         """Close a session during cleanup without letting errors mask callers."""
@@ -355,11 +403,13 @@ class DesktopHost:
 
     @property
     def configured(self) -> bool:
-        """Derived from the live config, so it can never go stale."""
-        return any(
-            bool(item.get("has_api_key") and item.get("model"))
-            for item in self.engine.connections()
-        )
+        """Whether the active session's effective connection can run turns."""
+        if self._active_id not in self._entries:
+            return False
+        return bool(self.active.session.status().get("model_configured", False))
+
+    def _any_session_busy(self) -> bool:
+        return any(item.busy for item in self._entries.values())
 
     def _palette(self) -> Palette:
         return resolve_palette(
@@ -463,6 +513,10 @@ class DesktopHost:
             agent_name=str(view["agent_name"]),
             effort=str(view["reasoning_effort"]),
             web_search_enabled=bool(view["web_search_enabled"]),
+            todos=_todos_from_snapshot(view),
+            pending_inputs=tuple(
+                entry.session.status()["pending_inputs"]  # type: ignore[arg-type]
+            ),
             # Hide usage until the conversation starts: before the first message
             # there is no real usage, only the system-prompt estimate, which would
             # otherwise show a token count before the user has said anything.
@@ -478,7 +532,8 @@ class DesktopHost:
             skills=entry.session.skills(),
             user_skills_path=format_workspace(self.engine.skills_dir),
             config_dir=format_workspace(self.engine.config_dir),
-            any_busy=any(item.busy for item in self._entries.values()),
+            sessions_busy=self._any_session_busy(),
+            capabilities=dict(self.engine.settings_capabilities()),
             mcp_servers=self.engine.mcp_servers(),
             mcp_config_path=format_workspace(self.engine.mcp_config_path),
             permissions=perms,
@@ -514,6 +569,11 @@ class DesktopHost:
         if self._set_ui is not None:
             self._set_ui(lambda s: replace(s, **changes))
 
+    def _push_live_progress(self, **changes: object) -> None:
+        """Push chat activity/usage only while the chat page is visible."""
+        if self._page == "chat":
+            self._push(**changes)
+
     def _refresh(self) -> None:
         if self._set_ui is not None:
             self._set_ui(lambda _s: self._snapshot())
@@ -532,6 +592,11 @@ class DesktopHost:
             if entry.work_finished_seconds is not None
             else elapsed
         )
+        running = [
+            item
+            for item in entry.activity_running_tools.values()
+            if item[0] != "subagent"
+        ]
         return ActivitySnapshot(
             active=True,
             elapsed_seconds=elapsed,
@@ -542,6 +607,11 @@ class DesktopHost:
             agent_calls=entry.activity_agent_calls,
             model_calls=entry.activity_model_calls,
             work_seconds=work_seconds,
+            stream_tool=entry.activity_stream_tool,
+            stream_path=entry.activity_stream_path,
+            stream_chars=entry.activity_stream_chars,
+            running_tools=tuple(name for name, _ in running),
+            running_detail=running[-1][1] if len(running) == 1 else "",
         )
 
     def _update_activity(
@@ -558,10 +628,11 @@ class DesktopHost:
         if waiting is not None:
             entry.activity_waiting = waiting
         if entry.session.session_id == self._active_id:
-            self._push(activity=self._activity_snapshot(entry))
+            self._push_live_progress(activity=self._activity_snapshot(entry))
 
     def _text(self, entry: _SessionEntry, kind: str, delta: str) -> None:
         if entry.activity_started is not None:
+            phase_changed = False
             if kind == "answer" and delta.strip():
                 # Freeze the process timer as soon as answer prose starts
                 # streaming; if a tool call follows, _on_tool resumes it.
@@ -569,12 +640,25 @@ class DesktopHost:
                     entry.work_finished_seconds = max(
                         0, int(time.monotonic() - entry.activity_started)
                     )
-                    if entry.session.session_id == self._active_id:
-                        self._push(activity=self._activity_snapshot(entry))
-            elif kind == "thinking" and delta and entry.work_finished_seconds is not None:
-                entry.work_finished_seconds = None
-                if entry.session.session_id == self._active_id:
-                    self._push(activity=self._activity_snapshot(entry))
+                    phase_changed = True
+                if (
+                    not entry.activity_waiting
+                    and entry.activity_phase != "Responding"
+                ):
+                    entry.activity_phase = "Responding"
+                    phase_changed = True
+            elif kind == "thinking" and delta:
+                if entry.work_finished_seconds is not None:
+                    entry.work_finished_seconds = None
+                    phase_changed = True
+                if (
+                    not entry.activity_waiting
+                    and entry.activity_phase != "Thinking"
+                ):
+                    entry.activity_phase = "Thinking"
+                    phase_changed = True
+            if phase_changed and entry.session.session_id == self._active_id:
+                self._push_live_progress(activity=self._activity_snapshot(entry))
         stream = entry.stream
         if stream is not None:
             stream.emit_text(kind, delta)
@@ -593,23 +677,64 @@ class DesktopHost:
             on_tool=lambda name, args, call_id: self._on_tool(
                 entry, name, args, call_id
             ),
+            on_tool_stream=lambda name, raw_args: self._on_tool_stream(
+                entry, name, raw_args
+            ),
             on_confirm=lambda name, args: self.confirm_tool(entry, name, args),
             on_ask_user=lambda request: self.ask_user(entry, request),
             on_tool_result=lambda name, output, call_id: self._on_tool_result(
                 entry, name, output, call_id
             ),
             on_notice=lambda text: self._event(entry, add_note, text),
-            on_usage=lambda: self._on_usage(entry),
+            on_usage=lambda usage: self._on_usage(entry, usage),
+            on_todos=lambda todos: self._on_todos(entry, todos),
+            on_turn_started=lambda messages: self._on_turn_started(
+                entry, messages
+            ),
+            on_turn_finished=lambda cancelled, error: self._on_turn_finished(
+                entry, cancelled, error
+            ),
+            on_local_command=lambda text: self._handle_local_command(
+                entry, text
+            ),
         )
 
-    def _on_usage(self, entry: _SessionEntry) -> None:
+    def _on_todos(
+        self,
+        entry: _SessionEntry,
+        todos: tuple[dict[str, str], ...],
+    ) -> None:
+        if entry.session.session_id != self._active_id:
+            return
+        self._push_live_progress(todos=todos)
+
+    def _on_usage(
+        self,
+        entry: _SessionEntry,
+        usage: dict[str, object],
+    ) -> None:
         if entry.activity_started is not None:
             entry.activity_model_calls += 1
         if entry.session.session_id == self._active_id:
-            self._push(
-                usage=entry.session.context_usage(),
+            self._push_live_progress(
+                usage=usage,
                 activity=self._activity_snapshot(entry),
             )
+
+    def _on_tool_stream(
+        self, entry: _SessionEntry, name: str, raw_args: str
+    ) -> None:
+        """Report throttled progress while a tool call's arguments stream."""
+        if entry.activity_started is None:
+            return
+        # Generating a large write body is work; resume the work timer in case
+        # a prose preamble had frozen it.
+        entry.work_finished_seconds = None
+        entry.activity_stream_tool = name
+        entry.activity_stream_path = partial_tool_path(raw_args)
+        entry.activity_stream_chars = len(raw_args)
+        if entry.session.session_id == self._active_id:
+            self._push_live_progress(activity=self._activity_snapshot(entry))
 
     def _on_tool(
         self,
@@ -623,9 +748,17 @@ class DesktopHost:
             # Any prior prose was a preamble before a tool call; resume ticking.
             entry.work_finished_seconds = None
             entry.activity_tool_calls += 1
+            entry.activity_stream_tool = ""
+            entry.activity_stream_path = ""
+            entry.activity_stream_chars = 0
             if name == "subagent":
                 entry.activity_agent_calls += 1
                 entry.activity_agents.add(tool_call_id or name)
+            else:
+                entry.activity_running_tools[tool_call_id or name] = (
+                    name,
+                    tool_target(name, args),
+                )
         self._update_activity(
             entry,
             phase="Running agents" if name == "subagent" else "Running tools",
@@ -646,8 +779,15 @@ class DesktopHost:
             name,
             output,
         )
+        # A call that failed argument parsing never reached _on_tool, so clear
+        # any streaming state here too.
+        entry.activity_stream_tool = ""
+        entry.activity_stream_path = ""
+        entry.activity_stream_chars = 0
         if name == "subagent":
             entry.activity_agents.discard(tool_call_id or name)
+        else:
+            entry.activity_running_tools.pop(tool_call_id or name, None)
         remaining = len(entry.activity_agents)
         self._update_activity(
             entry,
@@ -673,7 +813,7 @@ class DesktopHost:
         self.page.update()
         await self._center_window()
 
-        self._startup_warnings.extend(await self.engine.open())
+        self._startup_warnings.extend(await self.engine.start())
 
         for session_id, entry in list(self._entries.items()):
             try:
@@ -752,12 +892,106 @@ class DesktopHost:
 
     # -- actions ---------------------------------------------------------
 
-    async def send_current(self) -> None:
-        entry = self.active
-        if entry.busy or self._closing:
+    def _read_composer_text(self) -> str:
+        field = self.composer_input
+        if field is None:
+            return ""
+        return str(field.value or "").strip()
+
+    def _is_local_command_text(self, text: str) -> bool:
+        return text in (
+            _CLEAR_CONVERSATION_COMMAND,
+            _DELETE_SESSION_COMMAND,
+        )
+
+    def _on_turn_started(
+        self,
+        entry: _SessionEntry,
+        user_messages: tuple[str, ...],
+    ) -> None:
+        if entry.closing:
             return
-        # Autocomplete open: Enter completes the highlighted item instead of
-        # sending; the next Enter then sends the completed input.
+        session = entry.session
+        # Sending the first message promotes a blank draft into a real session
+        # so it immediately appears in the sidebar and persists at turn end.
+        entry.draft = False
+        workspace_key = self._track_project(str(session.snapshot()["workspace"]))
+        if workspace_key not in self.desktop_config.projects:
+            self._save_projects_config()
+        for text in user_messages:
+            self._event(entry, add_user, text)
+        if entry.title is None and user_messages:
+            entry.title = title_from_text(user_messages[0])
+        self._set_busy(entry, True)
+        self._refresh()
+
+    def _on_turn_finished(
+        self,
+        entry: _SessionEntry,
+        cancelled: bool,
+        error: str | None,
+    ) -> None:
+        if entry.closing:
+            entry.busy = False
+            return
+        elapsed: int | None = None
+        if entry.work_finished_seconds is not None:
+            elapsed = entry.work_finished_seconds
+        elif entry.activity_started is not None:
+            elapsed = max(0, int(time.monotonic() - entry.activity_started))
+        self._event(entry, end_turn, elapsed)
+        note = "Task cancelled" if cancelled else error
+        if note is not None:
+            self._event(entry, add_note, note)
+        self._set_busy(entry, False)
+        self._save_entry(entry)
+        self._refresh()
+        if (
+            entry.session.session_id == self._active_id
+            and not self._closing
+        ):
+            self.page.run_task(self._focus_composer)
+
+    async def _handle_local_command(
+        self, entry: _SessionEntry, text: str
+    ) -> bool:
+        """Handle desktop-local slash commands at their queue boundary."""
+        if text == _CLEAR_CONVERSATION_COMMAND:
+            if not entry.draft:
+                await self._clear_conversation(entry)
+            return True
+        if text == _DELETE_SESSION_COMMAND:
+            await self._remove_session_entry(entry.session.session_id, entry)
+            return True
+        return False
+
+    def submit_current(self) -> None:
+        """Queue the composer text with core; rendering follows core callbacks."""
+        if self._closing:
+            return
+        if self._suggestions is not None and self._suggestions.items:
+            self.pick_suggestion(
+                self._suggestions.items[self._highlight].value
+            )
+            return
+        entry = self.active
+        text = self._read_composer_text()
+        if not text:
+            return
+        if not self.configured and not self._is_local_command_text(text):
+            self.open_settings()
+            return
+        self._seed_composer("")
+        try:
+            entry.session.submit(text)
+        except Exception as exc:  # noqa: BLE001 - surface submit rejection
+            self._event(entry, add_note, f"{type(exc).__name__}: {exc}")
+        self._refresh()
+
+    async def send_current(self) -> None:
+        """Compatibility helper: enqueue composer text and wait until idle."""
+        if self._closing:
+            return
         if self._suggestions is not None and self._suggestions.items:
             self.pick_suggestion(
                 self._suggestions.items[self._highlight].value
@@ -765,49 +999,50 @@ class DesktopHost:
             return
         if self._page != "chat":
             self.close_page()
-        field = self.composer_input
-        text = ((field.value if field is not None else "") or "").strip()
+        entry = self.active
+        text = self._read_composer_text()
         if not text:
             return
-        if not self.configured:
+        if not self._is_local_command_text(text) and not self.configured:
             self.open_settings()
             return
-
-        session = entry.session
         self._seed_composer("")
-        # Sending the first message promotes a blank draft into a real session
-        # so it immediately appears in the sidebar and persists at turn end.
-        entry.draft = False
-        ws_key = self._track_project(str(session.snapshot()["workspace"]))
-        if ws_key not in self.desktop_config.projects:
-            self._save_projects_config()
-        self._set_busy(entry, True)
-        self._event(entry, add_user, text)
-        if entry.title is None:
-            entry.title = title_from_text(text)
+        completion = entry.session.submit(text)
         self._refresh()
-        note: str | None = None
         try:
-            await session.submit(text)
-        except asyncio.CancelledError:
-            note = "Task cancelled"
-            raise
-        except Exception as exc:  # noqa: BLE001 - keep the turn loop alive
-            note = f"{type(exc).__name__}: {exc}"
-        finally:
-            elapsed: int | None = None
-            if entry.work_finished_seconds is not None:
-                elapsed = entry.work_finished_seconds
-            elif entry.activity_started is not None:
-                elapsed = max(0, int(time.monotonic() - entry.activity_started))
-            self._event(entry, end_turn, elapsed)
-            if note is not None:
-                self._event(entry, add_note, note)
-            self._set_busy(entry, False)
-            self._save_entry(entry)
+            await completion
+        except Exception:  # noqa: BLE001 - turn errors are reported via callbacks
+            pass
+
+    async def _clear_conversation(self, entry: _SessionEntry) -> None:
+        """Clear core conversation state and reset desktop-side state."""
+        try:
+            entry.session.clear_conversation()
+        except Exception as exc:  # noqa: BLE001 - report in the transcript
+            self._event(entry, add_note, f"{type(exc).__name__}: {exc}")
             self._refresh()
-            if entry.session.session_id == self._active_id:
-                await self._focus_composer()
+            return
+        # Core already emptied its context, todos, and spill outputs; session
+        # allow rules stay with the session. The transcript, title, usage
+        # readout, and run counters here follow so the tab reads as a fresh
+        # conversation again.
+        entry.title = None
+        entry.unseen = False
+        entry.last_active_at = time.time()
+        entry.activity_last_seconds = None
+        entry.activity_tool_calls = 0
+        entry.activity_agent_calls = 0
+        entry.activity_model_calls = 0
+        entry.activity_phase = "Thinking"
+        entry.activity_waiting = False
+        entry.activity_stream_tool = ""
+        entry.activity_stream_path = ""
+        entry.activity_stream_chars = 0
+        entry.activity_running_tools.clear()
+        self._apply_transcript(entry, lambda _t: Transcript([]))
+        self._save_entry(entry)
+        self._refresh()
+        await self._focus_composer()
 
     async def compact_current(self) -> None:
         entry = self.active
@@ -1155,7 +1390,14 @@ class DesktopHost:
         entry = self._entries.get(session_id)
         if entry is None:
             return
-        await self._cancel_task(entry)
+        await self._remove_session_entry(session_id, entry)
+
+    async def _remove_session_entry(
+        self,
+        session_id: str,
+        entry: _SessionEntry,
+    ) -> None:
+        """Remove one session entry, its record, and update the active tab."""
         workspace = Path(str(entry.session.snapshot()["workspace"]))
         was_active = session_id == self._active_id
         # Keep one conversation alive: open its replacement before dropping the
@@ -1166,6 +1408,11 @@ class DesktopHost:
                 # The replacement failed; keep this session rather than
                 # leaving the host without an active conversation.
                 return
+        entry.closing = True
+        try:
+            await entry.session.close()
+        except Exception as exc:  # noqa: BLE001 - continue removing entry
+            self._note_active_failure("Session close failed", exc)
         del self._entries[session_id]
         # Select the surviving tab before writing the index so active_id never
         # points at the session being deleted.
@@ -1176,10 +1423,6 @@ class DesktopHost:
                 self.engine.delete_session(session_id)
             except Exception as exc:  # noqa: BLE001 - record is orphaned
                 self._note_active_failure("Could not delete session", exc)
-        try:
-            await entry.session.close()
-        except Exception as exc:  # noqa: BLE001 - already removed from the UI
-            self._note_active_failure("Session close failed", exc)
         if was_active and self._entries:
             target = self.active
             if self._set_transcript is not None:
@@ -1270,7 +1513,7 @@ class DesktopHost:
         self._open_folder(self.browser.browsers_dir, ignore_errors=True)
 
     def open_settings(self) -> None:
-        if self._closing or any(entry.busy for entry in self._entries.values()):
+        if self._closing:
             return
         self._page = "settings"
         self._push(page="settings")
@@ -1279,7 +1522,10 @@ class DesktopHost:
         if self._page == "chat":
             return
         self._page = "chat"
-        self._push(page="chat")
+        self._refresh()
+        if self._entries and self._set_transcript is not None:
+            target = self.active
+            self._set_transcript(lambda _t: target.transcript)
         if not self.configured:
             return
         self.page.run_task(self._focus_composer)
@@ -1301,6 +1547,21 @@ class DesktopHost:
         self.fill_composer(mention)
         self.on_composer_change(mention)
 
+    def insert_command(self) -> None:
+        """Insert a leading / and open the slash-command completion list."""
+        if self._closing or self.active.busy or not self.configured:
+            return
+        text = self._composer_text
+        # Slash commands occupy the whole message, so the slash leads the text.
+        if text.lstrip().startswith("/"):
+            command = text
+        elif text.strip():
+            command = f"/{text.lstrip()}"
+        else:
+            command = "/"
+        self.fill_composer(command)
+        self.on_composer_change(command)
+
     def on_composer_change(self, text: str) -> None:
         """Detect a trailing /command or @file token and push autocomplete.
 
@@ -1320,7 +1581,7 @@ class DesktopHost:
         if token.startswith("/") and text.strip() == token:
             # Commands complete one path segment at a time. Selecting a group
             # inserts its trailing slash and reopens this menu for its children.
-            infos = self.session.commands()
+            infos = (*self.session.commands(), *_HOST_COMMANDS)
             *parents, query = token[1:].split("/")
             for parent in parents:
                 group = next(
@@ -1357,7 +1618,7 @@ class DesktopHost:
 
     def pick_suggestion(self, value: str) -> None:
         """Complete a leaf, or enter a command group and show its children."""
-        if self.active.busy or self._closing or self._suggestions is None:
+        if self._closing or self._suggestions is None:
             return
         suggestions = self._suggestions
         item = next((item for item in suggestions.items if item.value == value), None)
@@ -1602,7 +1863,7 @@ class DesktopHost:
 
     def _update_core(self, **changes: object) -> None:
         """Persist selected core config fields; Engine pushes them to live sessions."""
-        self.engine.update_config(**changes)  # type: ignore[arg-type]
+        self.engine.update_runtime_config(**changes)  # type: ignore[arg-type]
         if self._set_core is not None:
             self._set_core(self.engine.config)
 
@@ -1619,17 +1880,12 @@ class DesktopHost:
         *,
         success: str,
         closed_message: str = "Settings are not available",
-        busy_message: str | None = None,
         failure_prefix: str = "",
         returns_warnings: bool = False,
     ) -> tuple[str, bool]:
         """Run one synchronous Engine settings mutation and refresh the UI."""
         if self._closing:
             return (closed_message, True)
-        if busy_message is not None and any(
-            item.busy for item in self._entries.values()
-        ):
-            return (busy_message, True)
         try:
             result = action()
         except Exception as exc:  # noqa: BLE001 - surface validation/save errors
@@ -1701,8 +1957,6 @@ class DesktopHost:
     ) -> tuple[str, bool]:
         if self._closing:
             return ("MCP is not available", True)
-        if any(item.busy for item in self._entries.values()):
-            return ("Stop active conversations before changing MCP servers", True)
         try:
             warnings = await action()
         except Exception as exc:  # noqa: BLE001 - surface config/save errors
@@ -1744,13 +1998,12 @@ class DesktopHost:
     # -- permissions settings callbacks ----------------------------------
 
     def save_permissions(
-        self, command_rules: Mapping[str, Sequence[str]]
+        self, shell_rules: Mapping[str, Sequence[str]]
     ) -> tuple[str, bool]:
         return self._run_settings_action(
-            lambda: self.engine.save_permissions(command_rules),
+            lambda: self.engine.save_permissions(shell_rules),
             success="Saved",
             closed_message="Permissions are not available",
-            busy_message="Stop active conversations before changing permissions",
         )
 
     def reset_permissions(self) -> tuple[str, bool]:
@@ -1758,7 +2011,6 @@ class DesktopHost:
             self.engine.reset_permissions,
             success="Reset to defaults",
             closed_message="Permissions are not available",
-            busy_message="Stop active conversations before changing permissions",
         )
 
     def reload_permissions(self) -> tuple[str, bool]:
@@ -1766,38 +2018,29 @@ class DesktopHost:
             self.engine.reload_permissions,
             success="Reloaded",
             closed_message="Permissions are not available",
-            busy_message="Stop active conversations before changing permissions",
             returns_warnings=True,
         )
 
     def preview_shell_permission(
         self,
         shell_command: str,
-        command_rules: Mapping[str, Sequence[str]] | None = None,
+        shell_rules: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, dict[str, str]]:
         return self.engine.preview_shell_permission(
-            shell_command, command_rules=command_rules
+            shell_command, shell_rules=shell_rules
         )
+
+    def validate_shell_permission_rule(
+        self, action: str, pattern: str
+    ) -> dict[str, object]:
+        return self.engine.validate_shell_permission_rule(action, pattern)
 
     # -- state -----------------------------------------------------------
 
-    def _launch(self, handler: Callable[[], Awaitable[None]]) -> None:
-        entry = self.active
-        if self._closing or entry.busy or entry.task is not None:
-            return
-        task = self.page.run_task(handler)
-        entry.task = task
-
-        def clear(done: Future[None]) -> None:
-            if entry.task is done:
-                entry.task = None
-
-        task.add_done_callback(clear)
-
     def _cancel_current(self) -> None:
-        task = self.active.task
-        if task is not None and not task.done():
-            task.cancel()
+        """Stop only the current turn; queued pending inputs stay queued."""
+        entry = self.active
+        entry.session.stop_current_turn()
 
     def _set_busy(
         self,
@@ -1818,6 +2061,10 @@ class DesktopHost:
             entry.activity_tool_calls = 0
             entry.activity_agent_calls = 0
             entry.activity_model_calls = 0
+            entry.activity_stream_tool = ""
+            entry.activity_stream_path = ""
+            entry.activity_stream_chars = 0
+            entry.activity_running_tools.clear()
             self._start_activity_ticker()
         else:
             if entry.activity_started is not None:
@@ -1827,6 +2074,10 @@ class DesktopHost:
             entry.activity_started = None
             entry.work_finished_seconds = None
             entry.activity_waiting = False
+            entry.activity_stream_tool = ""
+            entry.activity_stream_path = ""
+            entry.activity_stream_chars = 0
+            entry.activity_running_tools.clear()
             # A turn finishing in the background is the signal the row needs.
             if entry.session.session_id != self._active_id:
                 entry.unseen = True
@@ -1854,7 +2105,9 @@ class DesktopHost:
                 return
             entry = self.active
             if entry.busy:
-                self._push(activity=self._activity_snapshot(entry))
+                self._push_live_progress(
+                    activity=self._activity_snapshot(entry)
+                )
 
     async def _focus_composer(self) -> None:
         """Best-effort focus; the client may already be gone."""
@@ -1889,23 +2142,25 @@ class DesktopHost:
 
     async def _shutdown(self) -> None:
         self._stop_activity_ticker()
-        for entry in list(self._entries.values()):
-            await self._cancel_task(entry)
-        # Every turn's finally already saved its entry; save once more so a
-        # cancellation that raced the save still leaves stable state.
-        for entry in list(self._entries.values()):
-            self._save_entry(entry)
         try:
+            for entry in list(self._entries.values()):
+                await self._cancel_task(entry)
+            # Every turn's finally already saved its entry; save once more so
+            # a cancellation that raced the save still leaves stable state.
+            for entry in list(self._entries.values()):
+                self._save_entry(entry)
+        finally:
+            # Always release browser, engine sessions, provider clients, and
+            # MCP transports even if a cancellation/save step failed.
             try:
                 await self.browser.close()
-            except Exception:  # noqa: BLE001 - best-effort cleanup
+            except BaseException:  # noqa: BLE001 - best-effort cleanup
                 pass
             try:
-                await self.engine.close()
-            except Exception:  # noqa: BLE001 - best-effort cleanup
+                await self.engine.shutdown()
+            except BaseException:  # noqa: BLE001 - best-effort cleanup
                 pass
-        finally:
             try:
                 await self.page.window.destroy()
-            except Exception:  # noqa: BLE001 - the client may already be gone
+            except BaseException:  # noqa: BLE001 - the client may be gone
                 pass

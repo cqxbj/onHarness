@@ -6,7 +6,8 @@ and data payload crosses this boundary through ``Engine`` / ``Session`` methods
 as plain Python built-in data (dicts / tuples / primitives).
 """
 
-from .core import Engine, Session
+from .engine import Engine
+from .session import Session
 from .version import __version__
 
 __all__ = [

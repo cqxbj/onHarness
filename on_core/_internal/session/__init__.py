@@ -1,6 +1,32 @@
-"""Session engine: runtime coordination and turn execution."""
+"""Session orchestration, archive codec, and session file store."""
 
-from .runtime import SessionRuntime, SessionSnapshot
-from .turn import run_turn
+from .execution import run_turn
+from .orchestrator import SessionOrchestrator, SessionSnapshot
+from .persistence import (
+    SessionArchive,
+    SessionStoreError,
+    decode_archive,
+    delete,
+    encode_archive,
+    new_session_archive,
+    read_index,
+    read_record,
+    remove,
+    save,
+)
 
-__all__ = ["SessionRuntime", "SessionSnapshot", "run_turn"]
+__all__ = [
+    "SessionArchive",
+    "SessionOrchestrator",
+    "SessionSnapshot",
+    "SessionStoreError",
+    "decode_archive",
+    "delete",
+    "encode_archive",
+    "new_session_archive",
+    "read_index",
+    "read_record",
+    "remove",
+    "run_turn",
+    "save",
+]

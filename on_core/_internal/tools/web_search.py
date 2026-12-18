@@ -54,10 +54,17 @@ async def _search_web_async(
         ) from exc
 
 
+async def run_web_search(
+    query: str, max_results: int = WEB_SEARCH_DEFAULT_RESULTS
+) -> str:
+    """Tool entry returning the formatted web-search text."""
+    return await _search_web_async(query, max_results)
+
+
 WEB_SEARCH_TOOL = Tool(
     name="web_search",
     description=(
-        "Search the public web and return numbered results with title, source "
+        "Read-only. Search the public web and return numbered results with title, source "
         "URL, and snippet. Use it to discover sources for current information; "
         "it does not read page content - call web_fetch on a result URL to read "
         "a page. Results come from public search engines and may be rate-limited. "
@@ -83,7 +90,7 @@ WEB_SEARCH_TOOL = Tool(
         },
         "required": ["query"],
     },
-    func=_search_web_async,
+    func=run_web_search,
     capability=ToolCapability.WEB,
     schedule=ToolSchedule.PARALLEL,
 )

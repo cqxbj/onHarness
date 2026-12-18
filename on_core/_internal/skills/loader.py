@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..config import MAX_OUTPUT_CHARS, READ_DEFAULT_LIMIT
+from ..constants import MAX_OUTPUT_CHARS, READ_DEFAULT_LIMIT
 from .discovery import (
     SKILL_FILENAME,
     skill_body_from_markdown,
@@ -59,7 +59,7 @@ def _skill_page(
 def load_skill(
     name: str,
     workspace: Path,
-    user_skills_dir: Path,
+    user_skills_dir: Path | None = None,
     file: str | None = None,
     offset: int = 1,
     limit: int = READ_DEFAULT_LIMIT,

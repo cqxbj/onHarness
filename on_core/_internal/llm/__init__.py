@@ -4,18 +4,17 @@ Layout:
 - ``connections.py``: connection record, provider presets, resolution, and
   ``config.json`` connection edits.
 - ``client.py``: ``LLMClient`` — one resolved connection plus its provider
-  client, streaming/retry logic, transport quirks, and effort choices.
+  client, streaming/retry logic, transport quirks.
 
-Other ``_internal`` modules import the remote-model surface from this package.
+``LLMClient`` is exported lazily so importing connection helpers (``config.py``)
+does not load the OpenAI/httpx transport.
 """
 
 from __future__ import annotations
 
-from .client import (
-    EFFORT_CHOICES,
-    EFFORT_DEFAULT,
-    LLMClient,
-)
+from typing import TYPE_CHECKING
+
+from ..constants import EFFORT_CHOICES, EFFORT_DEFAULT
 from .connections import (
     PROVIDER_LABELS,
     PROVIDER_PRESETS,
@@ -27,6 +26,9 @@ from .connections import (
     save_connection_config,
     set_default_connection_config,
 )
+
+if TYPE_CHECKING:
+    from .client import LLMClient
 
 __all__ = [
     "ConnectionConfig",
@@ -42,3 +44,11 @@ __all__ = [
     "save_connection_config",
     "set_default_connection_config",
 ]
+
+
+def __getattr__(name: str) -> object:
+    if name == "LLMClient":
+        from .client import LLMClient
+
+        return LLMClient
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

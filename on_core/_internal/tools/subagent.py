@@ -1,39 +1,26 @@
-"""subagent tool: validate a delegation request and forward it to the runner."""
+"""subagent tool: validate a delegation request and return a session request."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Mapping
-from typing import Protocol
-
-from ..agent import ToolCapability
-from ._base import Tool, ToolSchedule
+from ..agent import DEFAULT_SUBAGENT_DESCRIPTIONS, ToolCapability
+from ..constants import SUBAGENT_MAX_PARALLEL
+from ._base import SessionToolView, Tool, ToolSchedule
 
 # Owned by the tool layer; other modules import this instead of defining a copy.
 SUBAGENT_TOOL_NAME = "subagent"
 
-
-class SubagentRunner(Protocol):
-    """Starts one isolated child session for the chosen profile name.
-
-    The session layer supplies this callback, so the tool layer never imports
-    SessionRuntime, sees the parent runtime values, or resolves a profile.
-    """
-
-    def __call__(
-        self,
-        *,
-        agent: str | None,
-        prompt: str,
-    ) -> Awaitable[str]: ...
+_SUBAGENT_NAMES = tuple(DEFAULT_SUBAGENT_DESCRIPTIONS)
+_SUBAGENT_CHOICES = "; ".join(
+    f"{name}: {description.rstrip('.')}"
+    for name, description in DEFAULT_SUBAGENT_DESCRIPTIONS.items()
+)
 
 
-async def run_subagent(
-    description: str,
-    prompt: str,
-    subagent_runner: SubagentRunner | None = None,
-    agent: str | None = None,
-) -> str:
-    """Validate the request and hand the chosen agent name to the runner."""
+def _delegated_prompt(
+    description: object,
+    prompt: object,
+    agent: object,
+) -> tuple[str | None, str]:
     if not isinstance(description, str):
         raise ValueError("description must be a string")
     if not isinstance(prompt, str):
@@ -44,71 +31,61 @@ async def run_subagent(
         raise ValueError("description must not be empty")
     if not prompt.strip():
         raise ValueError("prompt must not be empty")
-    if subagent_runner is None:
-        raise ValueError("subagent runner is not available; cannot delegate")
-
-    return await subagent_runner(
-        agent=agent or None,
-        prompt=f"Delegated task: {description}\n\n{prompt}",
+    return (
+        agent or None,
+        f"Delegated task: {description}\n\n{prompt}",
     )
 
 
-def make_subagent_tool(
-    choices: Mapping[str, str],
+async def run_subagent(
+    description: str,
+    prompt: str,
+    agent: str | None = None,
     *,
-    max_parallel: int,
-) -> Tool:
-    """Build the delegation tool from the session's agent choices.
+    view: SessionToolView,
+) -> str:
+    """Validate and delegate one isolated child session."""
+    agent_name, task = _delegated_prompt(description, prompt, agent)
+    return await view.run_subagent(agent=agent_name, prompt=task)
 
-    ``choices`` maps profile names to one-line descriptions. The tool only
-    forwards the chosen name; the parent session resolves it to a profile.
-    ``max_parallel`` is scheduling policy supplied by the caller.
-    """
-    if not choices:
-        raise ValueError("subagent choices must not be empty")
 
-    names = list(choices)
-    available = "; ".join(
-        f"{name}: {description.rstrip('.')}"
-        for name, description in choices.items()
-    )
-    return Tool(
-        name=SUBAGENT_TOOL_NAME,
-        description=(
-            "Delegate a focused, self-contained task to an independent subagent. "
-            "For independent tasks, emit multiple subagent calls in one response; "
-            f"up to {max_parallel} can run concurrently. "
-            "Do not mix subagent calls with ordinary tool calls in one response. "
-            f"Available agents: {available}. "
-            "The final report is returned as the tool result."
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "description": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Short task label (3-5 words)",
-                },
-                "prompt": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": (
-                        "Complete task context and expected report; the subagent "
-                        "cannot see the parent conversation"
-                    ),
-                },
-                "agent": {
-                    "type": "string",
-                    "enum": names,
-                    "default": names[0],
-                    "description": "Subagent profile to use",
-                },
+SUBAGENT_TOOL = Tool(
+    name=SUBAGENT_TOOL_NAME,
+    description=(
+        "Read-only. Delegate a focused, self-contained task to an independent subagent. "
+        "For independent tasks, emit multiple subagent calls in one response; "
+        f"up to {SUBAGENT_MAX_PARALLEL} can run concurrently. "
+        "Do not mix subagent calls with ordinary tool calls in one response. "
+        f"Available agents: {_SUBAGENT_CHOICES}. "
+        "The final report is returned as the tool result."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "description": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Short task label (3-5 words)",
             },
-            "required": ["description", "prompt"],
+            "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "description": (
+                    "Complete task context and expected report; the subagent "
+                    "cannot see the parent conversation"
+                ),
+            },
+            "agent": {
+                "type": "string",
+                "enum": list(_SUBAGENT_NAMES),
+                "default": _SUBAGENT_NAMES[0],
+                "description": "Subagent profile to use",
+            },
         },
-        func=run_subagent,
-        capability=ToolCapability.DELEGATE,
-        inject=("subagent_runner",),
-        schedule=ToolSchedule.DEFERRED_BATCH,
-    )
+        "required": ["description", "prompt"],
+    },
+    func=run_subagent,
+    needs_view=True,
+    capability=ToolCapability.DELEGATE,
+    schedule=ToolSchedule.DEFERRED_BATCH,
+)

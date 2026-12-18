@@ -13,6 +13,7 @@ from .discovery import (
     skill_roots,
     skill_structure,
 )
+from .loader import load_skill
 from .prompt import (
     SKILL_DESCRIPTION_MAX_CHARS,
     SKILL_INDEX_MAX_CHARS,
@@ -30,6 +31,7 @@ __all__ = [
     "SkillMeta",
     "SkillStructure",
     "discover_prompt_skills",
+    "load_skill",
     "render_skill_index",
     "skill_body_from_markdown",
     "skill_roots",

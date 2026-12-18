@@ -2,24 +2,25 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from ..agent import ToolCapability
-from ._base import Tool, ToolSchedule
-
-if TYPE_CHECKING:
-    from ..mcp import McpManager
+from ._base import SessionToolView, Tool, ToolSchedule
 
 MCP_LIST_TOOL_NAME = "mcp_list"
+
+
+def _clean(value: str | None) -> str | None:
+    return value.strip() if value and value.strip() else None
 
 
 def list_mcp_tools(
     server: str | None = None,
     tool: str | None = None,
     query: str | None = None,
-    mcp_manager: McpManager | None = None,
+    *,
+    view: SessionToolView,
 ) -> str:
-    """List connected MCP tools and return their JSON input schemas on demand."""
+    """List connected MCP servers and tools through the bound manager."""
+    mcp_manager = view.mcp_manager
     if mcp_manager is None:
         return "No MCP servers configured."
     if server is not None and not isinstance(server, str):
@@ -29,9 +30,9 @@ def list_mcp_tools(
     if query is not None and not isinstance(query, str):
         return "Error: mcp_list.query must be a string"
     return mcp_manager.list_tools(
-        server=server.strip() if server and server.strip() else None,
-        tool=tool.strip() if tool and tool.strip() else None,
-        query=query.strip() if query and query.strip() else None,
+        server=_clean(server),
+        tool=_clean(tool),
+        query=_clean(query),
     )
 
 
@@ -60,8 +61,7 @@ MCP_LIST_TOOL = Tool(
         },
     },
     func=list_mcp_tools,
-    # Plan mode forbids MCP entirely.
+    needs_view=True,
     capability=ToolCapability.MCP_READ,
-    inject=("mcp_manager",),
     schedule=ToolSchedule.SERIAL,
 )

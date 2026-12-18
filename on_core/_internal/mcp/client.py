@@ -19,7 +19,7 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
-from ..tools._shell.environment import shell_environment
+from ..shell_env import shell_environment
 from .config import (
     McpServerConfig,
     McpServerState,
@@ -35,7 +35,6 @@ _MAX_LIST_PAGES = 20
 _CLOSE_GRACE_S = 5.0
 _STDERR_TAIL_CHARS = 400
 _INLINE_SCHEMA_LIMIT = 10
-_STATUS_TOOL_PREVIEW = 8
 
 
 def _normalize_schema(raw: object) -> dict[str, object]:
@@ -498,25 +497,9 @@ class McpManager:
 
     def is_auto_approved(self, server: str) -> bool:
         """Whether ``server`` is configured with ``auto_approve=True``."""
-        conn = self._connections.get(server)
-        return conn is not None and conn.config.auto_approve
-
-    def status_summary(self) -> str:
-        """Compact one-line summary of connected servers for ``<agent status>``."""
-        entries: list[str] = []
-        for name in sorted(self._connections):
-            conn = self._connections[name]
-            if conn.state != "connected":
-                continue
-            tool_names = [t.name for t in conn.discovered]
-            if not tool_names:
-                entries.append(f"{name} (0 tools)")
-            elif len(tool_names) <= _STATUS_TOOL_PREVIEW:
-                entries.append(f"{name} ({', '.join(tool_names)})")
-            else:
-                preview = ", ".join(tool_names[:_STATUS_TOOL_PREVIEW])
-                entries.append(f"{name} ({len(tool_names)} tools: {preview}, ...)")
-        return "; ".join(entries)
+        return any(
+            cfg.name == server and cfg.auto_approve for cfg in self._configs
+        )
 
     def list_tools(
         self,

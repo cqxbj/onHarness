@@ -704,7 +704,6 @@ def _SettingsFooter(
     *,
     version: str,
     selected: bool,
-    disabled: bool,
     on_click: Callable[[], None],
 ):
     """Settings entry pinned to the bottom, with the app version pill."""
@@ -741,6 +740,7 @@ def _SettingsFooter(
 
     active_bg = palette.surface_raised if palette.is_dark else palette.surface
     return ft.Container(
+        data="sidebar-settings",
         content=ft.Row(
             row_controls,
             spacing=9,
@@ -750,19 +750,12 @@ def _SettingsFooter(
             active_bg
             if selected
             else palette.surface_hover
-            if hovered and not disabled
+            if hovered
             else "transparent"
         ),
         border_radius=7,
         padding=ft.Padding.symmetric(horizontal=10, vertical=8),
         animate=HOVER_ANIM,
-        opacity=0.55 if disabled else 1.0,
-        disabled=disabled,
-        tooltip=(
-            "Settings are locked while a conversation is running"
-            if disabled
-            else None
-        ),
         on_hover=hover,
         on_click=lambda _e: on_click(),
         ink=True,
@@ -774,7 +767,6 @@ def SidebarView(
     palette: Palette,
     *,
     version: str = "",
-    busy: bool,
     settings_selected: bool,
     browser_selected: bool = False,
     projects: tuple[ProjectItem, ...] = (),
@@ -918,9 +910,6 @@ def SidebarView(
             )
         )
 
-    settings_disabled = busy or any(tab.busy for tab in sessions) or any(
-        tab.busy for project in project_list for tab in project.sessions
-    )
     top_blocks: list[ft.Control] = (
         [
             _macos_chrome_strip(palette, on_toggle_sidebar),
@@ -945,7 +934,6 @@ def SidebarView(
             palette,
             version=version,
             selected=settings_selected,
-            disabled=settings_disabled,
             on_click=on_settings,
         )
     )

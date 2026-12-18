@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
+from .. import persistence as _persistence
 from ..persistence import write_json
 
 __all__ = [
@@ -21,6 +22,7 @@ __all__ = [
     "McpServerStatus",
     "McpToolInfo",
     "McpTransport",
+    "is_server_auto_approved",
     "load_mcp_config",
     "parse_mcp_server_spec",
     "save_mcp_config",
@@ -307,6 +309,14 @@ def load_mcp_config(path: Path) -> tuple[tuple[McpServerConfig, ...], tuple[str,
             warnings.append(f"Skipped MCP server '{name}': {exc}")
     return tuple(configs), tuple(warnings)
 
+
+
+def is_server_auto_approved(server: str, path: Path | None = None) -> bool:
+    """Whether ``server`` is configured with ``auto_approve=True``."""
+    configs, _warnings = load_mcp_config(
+        _persistence.mcp_path() if path is None else path
+    )
+    return any(cfg.name == server and cfg.auto_approve for cfg in configs)
 
 def save_mcp_config(path: Path, servers: Sequence[McpServerConfig]) -> None:
     """Atomically write ``servers`` to ``mcp.json`` (0600), preserving other keys."""

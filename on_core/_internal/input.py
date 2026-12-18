@@ -2,7 +2,7 @@
 
 ``InputInterpreter`` owns the command tree, mention validation, prompt rendering,
 and the file-completion index. Only leaf commands execute; intermediate nodes
-exist to provide hierarchical completion. SessionRuntime injects no-argument
+exist to provide hierarchical completion. SessionOrchestrator injects no-argument
 handlers and runs the resulting prompt, so this module never imports session.
 
 @file and /skill are reminders: they point the model at files/skills to load
@@ -37,7 +37,7 @@ class CommandInfo:
 class InputOutcome:
     """The effect of interpreting input or executing one of its commands.
 
-    ``prompt`` is text for SessionRuntime to run as a turn, or None when no
+    ``prompt`` is text for SessionOrchestrator to run as a turn, or None when no
     turn is needed. ``note`` is an optional message for the UI bridge.
     """
 
@@ -53,6 +53,13 @@ class CommandSpec:
     summary: str
     handler: Callable[[], Awaitable[InputOutcome]] | None = None
     children: tuple[CommandSpec, ...] = ()
+    children_factory: Callable[[], tuple[CommandSpec, ...]] | None = None
+
+
+def _command_children(spec: CommandSpec) -> tuple[CommandSpec, ...]:
+    if spec.children_factory is not None:
+        return spec.children_factory()
+    return spec.children
 
 
 # ===========================================================================
@@ -129,10 +136,15 @@ def _build_file_index(workspace: Path) -> list[str]:
 # ===========================================================================
 
 
+def is_command(text: str) -> bool:
+    """Whether ``text`` uses slash-command syntax."""
+    return text.strip().startswith("/")
+
+
 class InputInterpreter:
     """Interpret composer text and own its command tree and file index.
 
-    Command handlers are injected by SessionRuntime; this object never calls
+    Command handlers are injected by SessionOrchestrator; this object never calls
     session itself, keeping the dependency one-way.
     """
 
@@ -153,7 +165,7 @@ class InputInterpreter:
                 executable=spec.handler is not None,
                 children=tuple(
                     project(child, f"{path}/{child.name}")
-                    for child in spec.children
+                    for child in _command_children(spec)
                 ),
             )
 
@@ -173,21 +185,41 @@ class InputInterpreter:
         """Refresh completion after a turn may have changed workspace files."""
         self._file_index = None
 
+    def is_command(self, text: str) -> bool:
+        """Whether ``text`` uses slash-command syntax."""
+        return is_command(text)
+
+    def prepare_prompt(self, text: str) -> str:
+        """Expand @file mentions in one non-command prompt.
+
+        Raises ValueError for an invalid or out-of-workspace mention.
+        """
+        refs = [
+            _resolve_mention(path, self._workspace)
+            for path in _parse_mentions(text)
+        ]
+        # A file mentioned twice is listed once, in first-seen order.
+        refs = list(dict.fromkeys(refs))
+        return _render_prompt(text, refs)
+
     async def handle(self, text: str) -> InputOutcome:
         text = text.strip()
-        if text.startswith("/"):
+        if self.is_command(text):
             spec: CommandSpec | None = None
             commands = self._commands
             for segment in text[1:].split("/"):
                 spec = commands.get(segment) if segment else None
                 if spec is None:
                     break
-                commands = {child.name: child for child in spec.children}
+                commands = {
+                    child.name: child for child in _command_children(spec)
+                }
 
             if spec is None:
                 return InputOutcome(note=f"Error: unknown command '{text}'")
             if spec.handler is None:
-                choices = ", ".join(child.name for child in spec.children)
+                children = _command_children(spec)
+                choices = ", ".join(child.name for child in children)
                 detail = f"; choices: {choices}" if choices else ""
                 return InputOutcome(
                     note=f"Command '{text}' requires a subcommand{detail}"
@@ -195,16 +227,11 @@ class InputInterpreter:
             try:
                 return await spec.handler()
             except Exception as exc:
-                # Normalize handler failure into a note, like ToolManager.execute.
+                # Normalize handler failure into a note, like tool dispatch.
                 return InputOutcome(note=f"Error: {type(exc).__name__}: {exc}")
 
         try:
-            refs = [
-                _resolve_mention(path, self._workspace)
-                for path in _parse_mentions(text)
-            ]
+            prompt = self.prepare_prompt(text)
         except ValueError as exc:
             return InputOutcome(note=f"Error: {exc}")
-        # A file mentioned twice is listed once, in first-seen order.
-        refs = list(dict.fromkeys(refs))
-        return InputOutcome(prompt=_render_prompt(text, refs))
+        return InputOutcome(prompt=prompt)

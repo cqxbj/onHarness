@@ -1,19 +1,12 @@
-"""Live status cluster for the composer's control row.
-
-Visible surface is context usage (tokens + percentage); the activity line and
-the detailed numbers live in the tooltip. The telemetry belongs to the input
-box, not the conversation stream.
-"""
+"""Live status text for the composer's merged work/context indicator chip."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-import flet as ft
-
-from ..formatting import compact_tokens
+from ..formatting import activity_headline, compact_tokens
 from ..state.ui_state import ActivitySnapshot
-from .theme import MONO_FONT, Palette, mono_style
+from .theme import Palette
 
 
 def _clock(seconds: int | None) -> str:
@@ -24,11 +17,8 @@ def _clock(seconds: int | None) -> str:
 
 def _activity_text(activity: ActivitySnapshot) -> str:
     if activity.active:
-        phase = (
-            "Waiting for approval"
-            if activity.waiting
-            else (activity.phase or "Running")
-        )
+        label, detail = activity_headline(activity)
+        phase = f"{label} · {detail}" if detail else label
         return f"{phase} · {_clock(activity.elapsed_seconds)}"
     if activity.elapsed_seconds is None:
         return "Idle"
@@ -51,17 +41,38 @@ def _percent(ratio: float) -> str:
     return "<1%" if 0 < ratio < 0.01 else f"{ratio * 100:.0f}%"
 
 
+def _cache_percent(value: object) -> str:
+    """Format a cache-hit ratio without rounding sub-100% values up to 100%."""
+    ratio = max(0.0, min(1.0, float(value)))
+    if ratio >= 1.0:
+        return "100%"
+    percent = round(ratio * 100, 1)
+    if percent >= 100.0:
+        percent = 99.9
+    return f"{percent:g}%"
+
+
 def _token_range(usage: Mapping[str, object]) -> str:
     used = int(usage.get("context_tokens", 0))
     window = int(usage.get("context_window", 0))
     return f"{compact_tokens(used)} / {compact_tokens(window)}"
 
 
-def _details(
+def usage_readout(
+    usage: Mapping[str, object] | None, palette: Palette
+) -> tuple[str, str] | None:
+    """Compact ``(percent_text, color)`` for the chip; None when unknown."""
+    if usage is None:
+        return None
+    ratio = _ratio(usage)
+    return _percent(ratio), _percent_color(ratio, palette)
+
+
+def status_details(
     usage: Mapping[str, object] | None,
     activity: ActivitySnapshot,
 ) -> str:
-    # The activity line is no longer visible, so the tooltip always carries it.
+    """Hover tooltip: activity line, context budget, and run counts."""
     parts: list[str] = [_activity_text(activity)]
     if usage is not None:
         parts.append(
@@ -70,7 +81,7 @@ def _details(
         )
         hit = usage.get("cache_hit_ratio")
         if hit is not None:
-            parts.append(f"Cache hit {hit * 100:.0f}%")
+            parts.append(f"Cache hit {_cache_percent(hit)}")
     if activity.active:
         counts: list[str] = []
         if activity.tool_calls:
@@ -91,75 +102,3 @@ def _details(
         if counts:
             parts.append(" · ".join(counts))
     return "\n".join(parts)
-
-
-def status_pill(
-    palette: Palette,
-    *,
-    usage: Mapping[str, object] | None,
-    activity: ActivitySnapshot,
-) -> ft.Container:
-    """Compose the composer-row recessed telemetry capsule."""
-    details = _details(usage, activity) or None
-    controls: list[ft.Control] = []
-    bg_color = palette.surface_raised
-    if usage is not None:
-        ratio = _ratio(usage)
-        if ratio >= 0.9:
-            bg_color = ft.Colors.with_opacity(0.10, palette.red)
-        elif ratio >= 0.75:
-            bg_color = ft.Colors.with_opacity(0.10, palette.yellow)
-        # The model name lives on the connection chip; this slot carries
-        # the raw context budget so the percentage has a clear scale.
-        if int(usage.get("context_window", 0)) > 0:
-            controls.extend(
-                [
-                    ft.Text(
-                        _token_range(usage),
-                        size=palette.fs(11),
-                        font_family=MONO_FONT,
-                        style=mono_style(
-                            palette, size=11, color=palette.text_tertiary
-                        ),
-                    ),
-                    ft.Text("·", size=palette.fs(11), color=palette.text_tertiary),
-                ]
-            )
-        pct_color = _percent_color(ratio, palette)
-        controls.append(
-            ft.Text(
-                _percent(ratio),
-                size=palette.fs(11),
-                weight=ft.FontWeight.W_600,
-                font_family=MONO_FONT,
-                style=mono_style(
-                    palette,
-                    size=11,
-                    weight=ft.FontWeight.W_600,
-                    color=pct_color,
-                ),
-            )
-        )
-    else:
-        # No conversation yet: no usage to show, but keep the hover target.
-        controls.append(
-            ft.Text(
-                "—",
-                size=palette.fs(11),
-                font_family=MONO_FONT,
-                color=palette.text_tertiary,
-            )
-        )
-
-    return ft.Container(
-        content=ft.Row(
-            controls,
-            spacing=5,
-            tight=True,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        bgcolor=bg_color,
-        border_radius=7,
-        padding=ft.Padding.symmetric(horizontal=9, vertical=4.5),
-        tooltip=details,
-    )

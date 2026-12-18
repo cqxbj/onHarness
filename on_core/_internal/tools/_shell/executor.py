@@ -4,15 +4,14 @@ Call flow
 ---------
 ::
 
-    ToolManager(workspace)
-      -> run_shell(command, ..., shell_executor=...)
-      -> executor.run(command, cwd, timeout_s)
-      -> ShellResult -> run_shell formats output / exit code / timeout
+    turn.execute_tool(tools, "shell", args, outputs_dir=outputs_dir)
+      -> bound shell function -> run_local_shell(...)
+      -> ShellResult -> shell.format_shell_result(result, timeout_ms)
 
-``tool_policy.py`` decides *whether* a tool may run. This module decides *how*
+``session/turn.py`` decides *whether* a tool may run. This module decides *how*
 a shell command runs.
 
-The command environment comes from ``environment.shell_environment()``: a
+The command environment comes from ``shell_env.shell_environment()``: a
 one-time login-shell snapshot on POSIX, or the inherited environment on Windows
 and when the probe is disabled. ``bash -c`` itself never reads rc files.
 """
@@ -29,9 +28,9 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, Protocol
+from typing import BinaryIO
 
-from .environment import shell_environment
+from ...shell_env import shell_environment
 
 # Bound taskkill cleanup so a wedged process tree cannot stall the turn.
 _TASKKILL_TIMEOUT_S = 5.0
@@ -68,8 +67,8 @@ class ShellResult:
     pipe flowing) and discarded. ``truncated`` says that happened and
     ``omitted_bytes`` counts the discarded bytes. ``exit_code`` is the shell's
     status, or None when the command was killed by timeout. Backends do not
-    format this for the model; ``run_shell()`` does that so every backend
-    returns the same shape.
+    format this for the model; the shell tool's ``format_shell_result()`` does
+    that so every backend returns the same shape.
     """
 
     output: str
@@ -80,24 +79,6 @@ class ShellResult:
     spill_path: Path | None = None
     spill_lines: int = 0
     spill_capped: bool = False
-
-
-class ShellExecutor(Protocol):
-    """Run one shell command in an already-resolved working directory.
-
-    The caller guarantees ``cwd`` exists and is inside the workspace. The
-    executor owns spawning, timeout/cancellation cleanup, and decoding; it must
-    not apply approval policy.
-    """
-
-    async def run(
-        self,
-        command: str,
-        cwd: Path,
-        timeout_s: float,
-        *,
-        spill_path: Path | None = None,
-    ) -> ShellResult: ...
 
 
 # ===========================================================================
@@ -480,37 +461,36 @@ def _shell_argv(command: str, env: dict[str, str]) -> tuple[str, ...]:
 # ===========================================================================
 
 
-class LocalShellExecutor:
-    """Run commands in the local shell without OS sandboxing.
+async def run_local_shell(
+    command: str,
+    cwd: Path,
+    timeout_s: float,
+    *,
+    spill_path: Path | None = None,
+) -> ShellResult:
+    """Run one command in the local shell without OS sandboxing.
 
     On POSIX this uses non-interactive ``bash -c`` via ``_shell_argv()``.
-    On Windows it uses COMSPEC.
+    On Windows it uses COMSPEC. The caller guarantees ``cwd`` exists and is
+    inside the workspace; this function owns spawning, timeout/cancellation
+    cleanup, and decoding, and never applies approval policy.
     """
-
-    async def run(
-        self,
-        command: str,
-        cwd: Path,
-        timeout_s: float,
-        *,
-        spill_path: Path | None = None,
-    ) -> ShellResult:
-        # start_new_session makes the shell a session leader, so timeout/Stop
-        # can kill the whole process group; on Windows, _kill_process_group
-        # uses taskkill /T instead. The environment is the cached login-shell
-        # snapshot (or the inherited environment on Windows / when disabled).
-        env = await shell_environment()
-        kwargs = {
-            "cwd": cwd,
-            "stdout": asyncio.subprocess.PIPE,
-            "stderr": asyncio.subprocess.PIPE,
-            "env": env,
-            "start_new_session": (sys.platform != "win32"),
-        }
-        if sys.platform == "win32":
-            proc = await asyncio.create_subprocess_shell(command, **kwargs)
-        else:
-            proc = await asyncio.create_subprocess_exec(
-                *_shell_argv(command, env), **kwargs
-            )
-        return await _wait_for_process(proc, timeout_s, spill_path=spill_path)
+    # start_new_session makes the shell a session leader, so timeout/Stop
+    # can kill the whole process group; on Windows, _kill_process_group
+    # uses taskkill /T instead. The environment is the cached login-shell
+    # snapshot (or the inherited environment on Windows / when disabled).
+    env = await shell_environment()
+    kwargs = {
+        "cwd": cwd,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "env": env,
+        "start_new_session": (sys.platform != "win32"),
+    }
+    if sys.platform == "win32":
+        proc = await asyncio.create_subprocess_shell(command, **kwargs)
+    else:
+        proc = await asyncio.create_subprocess_exec(
+            *_shell_argv(command, env), **kwargs
+        )
+    return await _wait_for_process(proc, timeout_s, spill_path=spill_path)

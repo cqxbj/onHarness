@@ -31,7 +31,6 @@ def ConnectionsPanel(
     *,
     connections: tuple[Mapping[str, object], ...] = (),
     presets: tuple[Mapping[str, str], ...] = (),
-    any_busy: bool = False,
     on_save: Callable[
         [dict[str, object], str | None, bool], tuple[str, bool]
     ]
@@ -147,7 +146,7 @@ def ConnectionsPanel(
         set_base_seed(preset_base(pid))
 
     def handle_save(_e: object = None) -> None:
-        if on_save is None or any_busy:
+        if on_save is None:
             return
         name = (field_map["name"].value or "").strip()
         model = (field_map["model"].value or "").strip()
@@ -180,7 +179,7 @@ def ConnectionsPanel(
             set_key_seed("")
 
     def handle_delete(name: str) -> None:
-        if on_delete is None or any_busy:
+        if on_delete is None:
             return
         message, is_error = on_delete(name)
         set_status((message, is_error))
@@ -188,7 +187,7 @@ def ConnectionsPanel(
             set_editing(None)
 
     def handle_default(name: str) -> None:
-        if on_set_default is None or any_busy:
+        if on_set_default is None:
             return
         set_status(on_set_default(name))
 
@@ -199,7 +198,7 @@ def ConnectionsPanel(
             "Add connection",
             icon=ft.Icons.ADD_ROUNDED,
             primary=True,
-            disabled=any_busy or on_save is None,
+            disabled=on_save is None,
             on_click=open_new,
         )
     ]
@@ -233,16 +232,7 @@ def ConnectionsPanel(
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
     ]
-    if any_busy:
-        header_rows.append(
-            ft.Text(
-                "Stop active conversations before changing connections.",
-                size=palette.fs(11.5),
-                weight=ft.FontWeight.W_500,
-                color=palette.yellow,
-            )
-        )
-    elif status_text:
+    if status_text:
         header_rows.append(
             ft.Text(
                 status_text,
@@ -369,7 +359,6 @@ def ConnectionsPanel(
                             for preset in preset_list
                         ],
                         choose_provider,
-                        disabled=any_busy,
                         data_prefix="provider:",
                         icon_for=lambda key, _active: provider_logo(
                             key, palette, size=13.5
@@ -405,21 +394,20 @@ def ConnectionsPanel(
                         "Set as default",
                         as_default,
                         set_as_default,
-                        disabled=any_busy or is_current_default,
+                        disabled=is_current_default,
                     ),
                     ft.Row(
                         [
                             action_button(
                                 palette,
                                 "Cancel",
-                                disabled=any_busy,
                                 on_click=cancel_edit,
                             ),
                             action_button(
                                 palette,
                                 "Save",
                                 primary=True,
-                                disabled=any_busy or on_save is None,
+                                disabled=on_save is None,
                                 on_click=handle_save,
                             ),
                         ],
@@ -520,7 +508,7 @@ def ConnectionsPanel(
                         palette,
                         "Default",
                         icon=ft.Icons.STAR_OUTLINE_ROUNDED,
-                        disabled=any_busy or on_set_default is None,
+                        disabled=on_set_default is None,
                         on_click=lambda _e, n=item_name: handle_default(n),
                     )
                 )
@@ -531,7 +519,6 @@ def ConnectionsPanel(
                         icon_size=15,
                         icon_color=palette.text_secondary,
                         tooltip="Edit",
-                        disabled=any_busy,
                         on_click=lambda _e, s=item: open_edit(s),
                     ),
                     ft.IconButton(
@@ -539,7 +526,7 @@ def ConnectionsPanel(
                         icon_size=15,
                         icon_color=palette.red,
                         tooltip="Delete",
-                        disabled=any_busy or on_delete is None,
+                        disabled=on_delete is None,
                         on_click=lambda _e, n=item_name: handle_delete(n),
                     ),
                 ]

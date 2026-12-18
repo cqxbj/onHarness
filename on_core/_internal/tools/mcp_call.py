@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from ..agent import ToolCapability
-from ._base import Tool, ToolSchedule
-
-if TYPE_CHECKING:
-    from ..mcp import McpManager
+from ._base import SessionToolView, Tool, ToolSchedule
 
 MCP_CALL_TOOL_NAME = "mcp_call"
 
@@ -17,9 +12,11 @@ async def call_mcp_tool(
     server: str,
     tool: str,
     arguments: dict[str, object] | None = None,
-    mcp_manager: McpManager | None = None,
+    *,
+    view: SessionToolView,
 ) -> str:
-    """Invoke ``tool`` on connected MCP ``server`` with JSON object ``arguments``."""
+    """Invoke one MCP tool through the bound manager."""
+    mcp_manager = view.mcp_manager
     if mcp_manager is None:
         return "Error: no MCP servers configured."
     if not isinstance(server, str) or not server.strip():
@@ -28,7 +25,9 @@ async def call_mcp_tool(
         return "Error: mcp_call.tool must be a non-empty string"
     if arguments is not None and not isinstance(arguments, dict):
         return "Error: mcp_call.arguments must be a JSON object"
-    return await mcp_manager.call_tool(server.strip(), tool.strip(), arguments or {})
+    return await mcp_manager.call_tool(
+        server.strip(), tool.strip(), arguments or {}
+    )
 
 
 MCP_CALL_TOOL = Tool(
@@ -58,8 +57,7 @@ MCP_CALL_TOOL = Tool(
         "required": ["server", "tool"],
     },
     func=call_mcp_tool,
-    # Plan forbids MCP; auto allows directly; confirm mode asks unless auto_approve.
+    needs_view=True,
     capability=ToolCapability.MCP_CALL,
-    inject=("mcp_manager",),
     schedule=ToolSchedule.SERIAL,
 )

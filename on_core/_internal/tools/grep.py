@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import os
 import re
@@ -239,10 +240,37 @@ def grep_files(
     return "\n".join(lines)
 
 
+async def run_grep(
+    pattern: str,
+    path: str,
+    include: str | None = None,
+    literal: bool = False,
+    caseSensitive: bool = True,
+    limit: int = GREP_DEFAULT_LIMIT,
+) -> str:
+    """Tool entry: search from a worker thread and stop its scan on cancel."""
+    cancel = threading.Event()
+    try:
+        text = await asyncio.to_thread(
+            grep_files,
+            pattern,
+            path,
+            include,
+            literal,
+            caseSensitive,
+            limit,
+            scan_cancel=cancel,
+        )
+    except asyncio.CancelledError:
+        cancel.set()
+        raise
+    return text
+
+
 GREP_TOOL = Tool(
     name="grep",
     description=(
-        "Search file contents and return `Line N: text` grouped by file. "
+        "Read-only. Search file contents and return `Line N: text` grouped by file. "
         "pattern is a regex by default; set literal=true for plain text. "
         "include filters file names, caseSensitive controls case, and limit "
         "caps matches. Files are streamed; binary/unreadable files and lines "
@@ -290,8 +318,7 @@ GREP_TOOL = Tool(
         },
         "required": ["pattern", "path"],
     },
-    func=grep_files,
+    func=run_grep,
     capability=ToolCapability.READ_FS,
     path_args=("path",),
-    inject=("scan_cancel",),
 )

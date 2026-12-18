@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Protocol
+from uuid import uuid4
 
 from ..agent import ToolCapability
-from ..config import MAX_OUTPUT_CHARS
+from ..constants import MAX_OUTPUT_CHARS
+from ._todo_model import TodoItem
+
+_SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+ToolFunc = Callable[..., str | Awaitable[str]]
 
 
 class ToolSchedule(str, Enum):
@@ -23,21 +32,68 @@ class ToolSchedule(str, Enum):
 
 
 @dataclass(frozen=True)
+class SessionToolView:
+    """Narrow, immutable session values available to tool functions."""
+
+    workspace: Path
+    outputs_dir: Path
+    apply_todos: Callable[..., None]
+    current_todos: Callable[[], tuple[TodoItem, ...]]
+    ask_user: Callable[[dict[str, object]], Awaitable[object]]
+    run_subagent: Callable[..., Awaitable[str]]
+    mcp_manager: McpToolGateway | None = None
+
+
+class McpToolGateway(Protocol):
+    """Minimal MCP capability used by tools and session authorization."""
+
+    def list_tools(
+        self,
+        *,
+        server: str | None = None,
+        tool: str | None = None,
+        query: str | None = None,
+    ) -> str: ...
+
+    async def call_tool(
+        self,
+        server: str,
+        tool: str,
+        arguments: dict[str, object],
+    ) -> str: ...
+
+    def is_auto_approved(self, server: str) -> bool: ...
+
+
+@dataclass(frozen=True)
 class Tool:
     name: str
     description: str
     parameters: dict[str, object]  # hand-written JSON Schema
-    func: Callable[..., str | Awaitable[str]]
-    # Capability class read by the policy engine and schema prefixing.
+    # Bound implementation invoked by tool dispatch with model args only.
+    # Every built-in tool declares its complete func here.
+    func: ToolFunc | None = None
+    # True when func takes a keyword-only ``view: SessionToolView`` parameter.
+    needs_view: bool = False
+    # Capability class read by the policy engine.
     capability: ToolCapability = ToolCapability.EXEC_SHELL
-    # Model-facing output cap applied by ToolManager.execute.
+    # Model-facing output cap applied by tool dispatch.
     max_output_chars: int = MAX_OUTPUT_CHARS
     # Argument names that must be absolute paths (checked by validation & policy).
     path_args: tuple[str, ...] = ()
-    # Runtime dependency parameter names injected by ToolManager.execute.
-    inject: tuple[str, ...] = ()
     # Turn-loop scheduling policy for one assistant reply's tool calls.
     schedule: ToolSchedule = ToolSchedule.SERIAL
+
+
+def spill_file_path(outputs_dir: Path, token: str | None = None) -> Path:
+    """Build a safe, collision-free spill path under ``outputs_dir``."""
+    safe = _SAFE_TOKEN_RE.sub("_", (token or "").strip()).strip("_")[:64]
+    if not safe:
+        safe = uuid4().hex[:12]
+    candidate = outputs_dir / f"tool_{safe}.txt"
+    if candidate.exists():
+        candidate = outputs_dir / f"tool_{safe}_{uuid4().hex[:6]}.txt"
+    return candidate
 
 
 def absolute_path(path: str) -> Path:

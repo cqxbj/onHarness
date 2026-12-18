@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
@@ -22,6 +23,7 @@ PERMISSIONS_NAME = "permissions.json"
 MCP_NAME = "mcp.json"
 SESSIONS_DIR_NAME = "sessions"
 SKILLS_DIR_NAME = "skills"
+OUTPUTS_DIR_NAME = "outputs"
 
 WriteMode = Literal["replace", "merge", "create"]
 
@@ -81,6 +83,16 @@ def sessions_dir() -> Path:
 
 def skills_dir() -> Path:
     return user_dir() / SKILLS_DIR_NAME
+
+
+def outputs_dir(session_id: str, *, subagent: bool = False) -> Path:
+    """Return the per-session scratch directory for spilled tool output."""
+    if subagent:
+        return (
+            Path(tempfile.gettempdir())
+            / f"on-harness-subagent-{session_id}"
+        )
+    return sessions_dir() / session_id / OUTPUTS_DIR_NAME
 
 
 def read_json_object(path: Path) -> Mapping[str, object] | None:

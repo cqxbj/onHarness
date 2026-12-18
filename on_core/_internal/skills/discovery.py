@@ -4,11 +4,11 @@ A skill is a directory containing ``SKILL.md`` with YAML frontmatter
 (``name`` and ``description``) followed by Markdown instructions. The module
 has two consumers:
 
-- Prompt discovery (``discover_prompt_skills``) runs once at session startup
-  and contributes each skill's metadata to the system prompt index.
-- The ``skill`` tool in ``tools/skill.py`` loads one body on demand through
-  ``skill_body_from_markdown``, lists bundled files through
-  ``skill_structure``, and reads them through the same tool.
+- Prompt discovery (``discover_prompt_skills``) queries the user and project
+  skill roots directly.
+- The ``skill`` tool in ``tools/skill.py`` loads one body on demand from the
+  same roots, lists bundled files through ``skill_structure``, and reads them
+  through the same tool.
 
 Both consumers share the root resolution and frontmatter parsing sections
 below. Prompt index rendering lives in the sibling ``prompt.py``.
@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+
+from .. import persistence as _persistence
 
 logger = logging.getLogger(__name__)
 
@@ -37,16 +39,17 @@ PROJECT_SKILLS_PATH = Path(".on-harness") / "skills"
 
 def skill_roots(
     workspace: Path,
-    user_skills_dir: Path,
+    user_skills_dir: Path | None = None,
 ) -> list[tuple[Path, str]]:
     """Return skill roots ordered low to high priority: user, then project.
 
-    ``user_skills_dir`` is supplied by the caller so this module owns no
-    config lookup. The project root is included only when it resolves inside
-    the workspace, so a symlinked ``.on-harness/skills`` cannot pull in
-    an outside tree.
+    ``user_skills_dir`` defaults to the app-global user skills directory. The
+    project root is included only when it resolves inside the workspace, so a
+    symlinked ``.on-harness/skills`` cannot pull in an outside tree.
     """
     workspace = Path(workspace).expanduser().resolve()
+    if user_skills_dir is None:
+        user_skills_dir = _persistence.skills_dir()
     roots: list[tuple[Path, str]] = [
         (Path(user_skills_dir).expanduser(), SKILL_SCOPE_USER)
     ]
@@ -231,7 +234,7 @@ def validate_skill_fields(
 
 
 # ---- prompt discovery -----------------------------------------------------
-# SessionRuntime calls discover_prompt_skills() once; the prompts package
+# Session startup and views call discover_prompt_skills(); the prompts package
 # renders the returned SkillMeta entries into the system prompt index.
 
 @dataclass(frozen=True)
@@ -254,7 +257,7 @@ class SkillInfo:
 
 def discover_prompt_skills(
     workspace: Path,
-    user_skills_dir: Path,
+    user_skills_dir: Path | None = None,
 ) -> list[SkillMeta]:
     """Discover user and project skills for the system prompt index.
 

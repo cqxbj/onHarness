@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from pathlib import Path
 
 from ..agent import ToolCapability
-from ..config import READ_DEFAULT_LIMIT
+from ..constants import READ_DEFAULT_LIMIT
 from ._base import MAX_OUTPUT_CHARS, Tool, absolute_path
 from ._lines import READ_MAX_LINE_CHARS, BinaryFile, ScanCancelled, iter_file_lines
 
@@ -135,6 +136,23 @@ def read_file(
     return _read_file_page(target, offset, limit, scan_cancel)
 
 
+async def run_read(
+    path: str,
+    offset: int = 1,
+    limit: int = READ_DEFAULT_LIMIT,
+) -> str:
+    """Tool entry: read from a worker thread and stop its scan on cancel."""
+    cancel = threading.Event()
+    try:
+        text = await asyncio.to_thread(
+            read_file, path, offset, limit, scan_cancel=cancel
+        )
+    except asyncio.CancelledError:
+        cancel.set()
+        raise
+    return text
+
+
 def _read_directory(target: Path, offset: int, limit: int) -> str:
     entries = [entry for entry in sorted(target.iterdir(), key=lambda p: p.name)]
     if not entries:
@@ -167,7 +185,7 @@ def _read_directory(target: Path, offset: int, limit: int) -> str:
 READ_TOOL = Tool(
     name="read",
     description=(
-        "Read a file or directory. Files return `line: content`; "
+        "Read-only. Read a file or directory. Files return `line: content`; "
         "directories return a non-recursive entry list; use offset/limit for "
         f"large files or directories (default: start at 1, at most "
         f"{READ_DEFAULT_LIMIT} lines/entries). "
@@ -197,8 +215,7 @@ READ_TOOL = Tool(
         },
         "required": ["path"],
     },
-    func=read_file,
+    func=run_read,
     capability=ToolCapability.READ_FS,
     path_args=("path",),
-    inject=("scan_cancel",),
 )

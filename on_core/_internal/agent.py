@@ -24,6 +24,7 @@ class ToolCapability(str, Enum):
     DELEGATE = "delegate"
     WEB = "web"
     ASK_USER = "ask_user"
+    TODO = "todo"
     MCP_READ = "mcp_read"
     MCP_CALL = "mcp_call"
 
@@ -60,8 +61,9 @@ def default_agent_profiles(
             max_steps=max_steps,
             approval=ApprovalMode.AUTO,
             description=(
-                "Shell commands (except deny/confirm rules), MCP calls, and "
-                "outside-workspace targets run automatically."
+                "Autonomous implementation: permitted tools, shell commands, "
+                "MCP calls, and outside-workspace targets run automatically "
+                "unless rules block or ask."
             ),
         ),
         "confirm": AgentProfile(
@@ -69,17 +71,26 @@ def default_agent_profiles(
             max_steps=max_steps,
             approval=ApprovalMode.CONFIRM,
             description=(
-                "In-workspace tools run; shell commands, MCP calls, and "
-                "outside-workspace targets require confirmation."
+                "Implementation: in-workspace file tools run automatically; "
+                "shell commands, MCP calls, and outside-workspace targets "
+                "require confirmation."
             ),
         ),
         "plan": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
             approval=ApprovalMode.PLAN,
-            description="Read-only tools run; outside-workspace targets ask.",
+            description=(
+                "Read-only exploration and planning: write/edit, shell, and "
+                "MCP tools are unavailable; outside-workspace reads may ask."
+            ),
         ),
     }
+
+
+DEFAULT_SUBAGENT_DESCRIPTIONS: dict[str, str] = {
+    "explore": "Read-only codebase exploration, search, and analysis.",
+}
 
 
 def default_subagent_profiles(
@@ -88,10 +99,11 @@ def default_subagent_profiles(
 ) -> dict[str, AgentProfile]:
     """Build the built-in subagent roster from caller-supplied inputs."""
     return {
-        "explore": AgentProfile(
+        name: AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
             approval=ApprovalMode.PLAN,
-            description="Read-only codebase exploration, search, and analysis.",
-        ),
+            description=description,
+        )
+        for name, description in DEFAULT_SUBAGENT_DESCRIPTIONS.items()
     }

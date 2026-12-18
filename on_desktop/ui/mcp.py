@@ -89,7 +89,7 @@ def McpPanel(
     servers: tuple[Mapping[str, object], ...] = (),
     transport_choices: tuple[str, ...] = _DEFAULT_TRANSPORTS,
     config_path: str = "",
-    any_busy: bool = False,
+    service_idle: bool = True,
     on_open_config_folder: Callable[[], None] | None = None,
     on_save_server: Callable[[dict[str, object], str | None], Awaitable[tuple[str, bool]]]
     | None = None,
@@ -245,14 +245,14 @@ def McpPanel(
             "Add server",
             icon=ft.Icons.ADD_ROUNDED,
             primary=True,
-            disabled=working or any_busy,
+            disabled=working or not service_idle,
             on_click=open_new,
         ),
         action_button(
             palette,
             "Reload",
             icon=ft.Icons.REFRESH_ROUNDED,
-            disabled=working or any_busy or on_reload is None,
+            disabled=working or not service_idle or on_reload is None,
             on_click=handle_reload,
         ),
     ]
@@ -327,7 +327,7 @@ def McpPanel(
             padding=ft.Padding.symmetric(horizontal=11, vertical=7),
         ),
     ]
-    if any_busy:
+    if not service_idle:
         header_rows.append(
             ft.Text(
                 "Stop active conversations before changing or reloading MCP servers.",
@@ -572,7 +572,7 @@ def McpPanel(
                                     palette,
                                     "Save",
                                     primary=True,
-                                    disabled=working or any_busy,
+                                    disabled=working or not service_idle,
                                     on_click=handle_save,
                                 ),
                             ],
@@ -674,7 +674,7 @@ def McpPanel(
                     value=bool(st.get("enabled", True)),
                     scale=0.72,
                     active_color=palette.accent,
-                    disabled=working or any_busy or on_set_server_enabled is None,
+                    disabled=working or not service_idle or on_set_server_enabled is None,
                     on_change=_make_set_enabled(srv_name),
                 ),
                 ft.IconButton(
@@ -682,7 +682,7 @@ def McpPanel(
                     icon_size=15,
                     icon_color=palette.text_secondary,
                     tooltip="Edit",
-                    disabled=working or any_busy,
+                    disabled=working or not service_idle,
                     on_click=lambda _e, s=st: open_edit(s),
                 ),
                 ft.IconButton(
@@ -690,7 +690,7 @@ def McpPanel(
                     icon_size=15,
                     icon_color=palette.red,
                     tooltip="Remove",
-                    disabled=working or any_busy or on_delete_server is None,
+                    disabled=working or not service_idle or on_delete_server is None,
                     on_click=_make_delete(srv_name),
                 ),
             ]

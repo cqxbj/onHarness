@@ -60,7 +60,7 @@ def search(query: str, max_results: int) -> list[SearchResult]:
     """Run a metasearch and return normalized results (empty list if none).
 
     Validation errors raise ``ValueError``; rate-limit/timeout/engine failures
-    propagate so the ToolManager reports them as recoverable tool errors.
+    propagate so tool dispatch reports them as recoverable tool errors.
     """
     if not isinstance(query, str):
         raise ValueError("query must be a string")
@@ -77,7 +77,7 @@ def search(query: str, max_results: int) -> list[SearchResult]:
         with DDGS(timeout=SEARCH_TIMEOUT_SECONDS) as ddgs:
             raw = ddgs.text(query, max_results=max_results, backend="auto")
     except (RatelimitException, TimeoutException):
-        # Real failures: let the ToolManager turn them into Error text.
+        # Real failures: let tool dispatch turn them into Error text.
         raise
     except DDGSException as exc:
         if _NO_RESULTS_MARKER in str(exc).lower():

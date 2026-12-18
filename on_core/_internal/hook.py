@@ -1,13 +1,14 @@
-"""Lifecycle hooks for the agent core: per-agent registry and dispatch.
+"""Lifecycle hooks for the agent core: app-global registry and dispatch.
 
-Handlers are registered by payload class on one HookDispatcher per SessionRuntime:
+The Engine owns one HookDispatcher and passes it to every SessionOrchestrator.
+Sessions emit events but never create, register, remove, or clear handlers.
 
-- SessionStartEvent(workspace)
-- SessionStopEvent(reason)
-- PreToolUseEvent(name, args, tool_call_id)
-- PostToolUseEvent(name, args, tool_call_id, result, executed)
-- PreCompactEvent(context)
-- StopEvent(steps, answer, error)
+- SessionStartEvent(session_id, workspace)
+- SessionStopEvent(session_id, reason)
+- PreToolUseEvent(session_id, name, args, tool_call_id)
+- PostToolUseEvent(session_id, name, args, tool_call_id, result, executed)
+- PreCompactEvent(session_id)
+- StopEvent(session_id, steps, answer, error)
 
 PreToolUseEvent and PreCompactEvent are veto events: handlers run in
 registration order, the first truthy return stops the chain and becomes the
@@ -27,23 +28,24 @@ import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from ..context import Context
-
 Handler = Callable[..., Awaitable[object] | object]
 
 
 @dataclass(frozen=True, slots=True)
 class SessionStartEvent:
+    session_id: str
     workspace: str
 
 
 @dataclass(frozen=True, slots=True)
 class SessionStopEvent:
+    session_id: str
     reason: str
 
 
 @dataclass(frozen=True, slots=True)
 class PreToolUseEvent:
+    session_id: str
     name: str
     args: dict[str, object]
     tool_call_id: str | None
@@ -51,6 +53,7 @@ class PreToolUseEvent:
 
 @dataclass(frozen=True, slots=True)
 class PostToolUseEvent:
+    session_id: str
     name: str
     args: dict[str, object]
     tool_call_id: str | None
@@ -60,11 +63,12 @@ class PostToolUseEvent:
 
 @dataclass(frozen=True, slots=True)
 class PreCompactEvent:
-    context: Context
+    session_id: str
 
 
 @dataclass(frozen=True, slots=True)
 class StopEvent:
+    session_id: str
     steps: int
     answer: str | None
     error: str | None
@@ -85,7 +89,7 @@ _VETO_EVENT_TYPES = frozenset({PreToolUseEvent, PreCompactEvent})
 
 
 class HookDispatcher:
-    """Payload-class registry and dispatcher owned by one SessionRuntime."""
+    """App-global payload-class registry shared by every SessionOrchestrator."""
 
     def __init__(self):
         self._handlers: dict[type[HookPayload], list[Handler]] = {}
@@ -108,22 +112,10 @@ class HookDispatcher:
         if handler is None:
 
             def decorator(func: Handler) -> Handler:
-                self.register(event_type, func, prepend=prepend)
-                return func
+                return self.on(event_type, func, prepend=prepend)
 
             return decorator
 
-        self.register(event_type, handler, prepend=prepend)
-        return handler
-
-    def register(
-        self,
-        event_type: type[HookPayload],
-        handler: Handler,
-        *,
-        prepend: bool = False,
-    ) -> Handler:
-        """Register a handler; prepend puts it before existing handlers."""
         handlers = self._handlers.setdefault(event_type, [])
         if prepend:
             handlers.insert(0, handler)
@@ -158,8 +150,8 @@ class HookDispatcher:
     async def emit(self, payload: HookPayload) -> object | None:
         """Dispatch one event payload to its registered handlers.
 
-        Veto events return the first truthy handler result. Notification events
-        run every handler and return None.
+        Veto events return the first truthy handler result; notification
+        events return None.
         """
         event_type = type(payload)
         veto = event_type in _VETO_EVENT_TYPES

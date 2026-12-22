@@ -1,0 +1,457 @@
+"""End-to-end turn execution, streaming events, prompt-cache notice, and compaction tests."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from conftest import FakeLLM
+
+from on_core import Engine, events, views
+from on_core._internal.actions.tools import PRIMARY_TOOLS, SUBAGENT_TOOLS
+from on_core._internal.input.messages import (
+    new_messages,
+    record_usage,
+    summarize_messages,
+    usage,
+)
+from on_core._internal.input.tool_schemas import (
+    PRIMARY_TOOL_SCHEMA_TOKENS,
+    PRIMARY_TOOL_SCHEMAS,
+    SUBAGENT_TOOL_SCHEMA_TOKENS,
+    SUBAGENT_TOOL_SCHEMAS,
+    build_tool_schemas,
+)
+from on_core._internal.state.todo import TodoInternal
+
+
+async def test_turn_emits_typed_events_and_deep_copies_tool_args(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    target = ws / "note.txt"
+    target.write_text("hello world\n", encoding="utf-8")
+
+    fake = FakeLLM(
+        [
+            (
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "Let me read the file.",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "arguments": json.dumps({"path": str(target)}),
+                            },
+                        }
+                    ],
+                },
+                {"prompt_tokens": 100, "completion_tokens": 20, "cached_tokens": 50},
+                "tool_calls",
+            ),
+            (
+                {"role": "assistant", "content": "The file says hello world."},
+                {"prompt_tokens": 140, "completion_tokens": 10, "cached_tokens": 100},
+                "stop",
+            ),
+        ]
+    )
+
+    seen: list[events.SessionEvent] = []
+    hook_args_mutated = False
+
+    def mutating_hook(event: events.HookEvent) -> None:
+        nonlocal hook_args_mutated
+        if isinstance(event, events.PreToolUseHookEvent):
+            event.args["path"] = "MUTATED"
+            hook_args_mutated = True
+
+    def on_event(event: events.SessionEvent) -> None:
+        if isinstance(event, events.ToolCallSessionEvent):
+            event.args["injected"] = True
+        seen.append(event)
+
+    async with Engine.ephemeral(
+        views.EngineInput(
+            connections=(
+                views.ConnectionInput(name="c", api_key="k", default_model="m"),
+            )
+        )
+    ) as engine:
+        engine.add_hook("pre_tool_use", mutating_hook)
+        session = engine.create_session(ws)
+        session._session_orchestrator.llm_client = fake
+        await session.start(on_event=on_event)
+        try:
+            answer = await session.submit("Read note.txt")
+        finally:
+            await session.close()
+
+    assert answer == "The file says hello world."
+    assert hook_args_mutated is True
+    assert isinstance(seen[0], events.TurnStartedSessionEvent)
+    assert isinstance(seen[-1], events.TurnFinishedSessionEvent)
+    assert seen[-1].error is None
+    assert seen[-1].cancelled is False
+    assert any(isinstance(e, events.ThinkingDeltaSessionEvent) for e in seen)
+    assert any(isinstance(e, events.ToolStreamSessionEvent) for e in seen)
+    assert any(isinstance(e, events.TextDeltaSessionEvent) for e in seen)
+
+    tool_call_event = next(e for e in seen if isinstance(e, events.ToolCallSessionEvent))
+    assert tool_call_event.name == "read"
+    tool_result = next(e for e in seen if isinstance(e, events.ToolResultSessionEvent))
+    assert "hello world" in tool_result.result
+
+    usage_events = [e for e in seen if isinstance(e, events.UsageUpdatedSessionEvent)]
+    assert usage_events
+    assert isinstance(usage_events[-1].usage, views.ContextUsageOutput)
+    assert usage_events[-1].usage.total_cached_tokens == 150
+
+
+async def test_multiple_none_id_tool_calls_each_get_matching_result(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a.txt").write_text("alpha", encoding="utf-8")
+    (ws / "b.txt").write_text("beta", encoding="utf-8")
+
+    fake = FakeLLM(
+        [
+            (
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": None,
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "arguments": json.dumps({"path": str(ws / "a.txt")}),
+                            },
+                        },
+                        {
+                            "id": None,
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "arguments": json.dumps({"path": str(ws / "b.txt")}),
+                            },
+                        },
+                    ],
+                },
+                {"prompt_tokens": 50, "completion_tokens": 10},
+                "tool_calls",
+            ),
+            (
+                {"role": "assistant", "content": "read both"},
+                {"prompt_tokens": 80, "completion_tokens": 5},
+                "stop",
+            ),
+        ]
+    )
+
+    tool_results: list[events.ToolResultSessionEvent] = []
+    async with Engine.ephemeral(
+        views.EngineInput(
+            connections=(
+                views.ConnectionInput(name="c", api_key="k", default_model="m"),
+            )
+        )
+    ) as engine:
+        session = engine.create_session(ws)
+        session._session_orchestrator.llm_client = fake
+
+        def on_tool_result(e: events.SessionEvent) -> None:
+            if isinstance(e, events.ToolResultSessionEvent):
+                tool_results.append(e)
+
+        await session.start(on_event=on_tool_result)
+        try:
+            assert await session.submit("read both") == "read both"
+        finally:
+            await session.close()
+
+    assert len(tool_results) == 2
+    assert "alpha" in tool_results[0].result
+    assert "beta" in tool_results[1].result
+
+
+async def test_completed_todos_clear_at_next_turn_and_emit_typed_event(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    todo_events: list[tuple[views.TodoItemOutput, ...]] = []
+
+    async with Engine.ephemeral(
+        views.EngineInput(
+            connections=(
+                views.ConnectionInput(name="c", api_key="k", default_model="m"),
+            )
+        )
+    ) as engine:
+        session = engine.create_session(ws)
+        session._session_orchestrator.llm_client = FakeLLM()
+        await session.start(
+            on_event=lambda e: todo_events.append(e.todos)
+            if isinstance(e, events.TodosUpdatedSessionEvent)
+            else None
+        )
+        try:
+            done_item = TodoInternal(content="finish task", status="completed")
+            session._session_orchestrator.apply_todos((done_item,))
+            assert len(session.snapshot().todos) == 1
+            assert todo_events[-1] == (
+                views.TodoItemOutput(content="finish task", status="completed"),
+            )
+
+            await session.submit("next task")
+            assert session.snapshot().todos == ()
+            assert todo_events[-1] == ()
+        finally:
+            await session.close()
+
+
+async def test_compaction_replaces_history_with_summary() -> None:
+    msgs = new_messages("system prompt", context_window=2_000, compact_at_percent=80)
+    for i in range(6):
+        msgs.messages.append({"role": "user", "content": f"question {i}"})
+        msgs.messages.append({"role": "assistant", "content": f"answer {i}"})
+
+    fake = FakeLLM([({"role": "assistant", "content": "Concise summary."}, None, "stop")])
+    result = await summarize_messages(msgs, fake, "Summarize the conversation.")
+    assert result.error is None
+    assert result.changed is True
+    assert result.summary == "Concise summary."
+    assert msgs.messages[0]["role"] == "system"
+    assert any("Concise summary." in str(m.get("content", "")) for m in msgs.messages)
+    assert len(msgs.messages) < 12
+
+
+async def test_session_compact_returns_structured_compaction_result(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    fake = FakeLLM(
+        [
+            ({"role": "assistant", "content": "answer 1"}, None, "stop"),
+            ({"role": "assistant", "content": "answer 2"}, None, "stop"),
+            ({"role": "assistant", "content": "Short recap."}, None, "stop"),
+        ]
+    )
+    async with Engine.ephemeral(
+        views.EngineInput(
+            connections=(
+                views.ConnectionInput(name="c", api_key="k", default_model="m"),
+            )
+        )
+    ) as engine:
+        session = engine.create_session(ws)
+        session._session_orchestrator.llm_client = fake
+        await session.start()
+        try:
+            # Empty history -> structured no-op.
+            noop = await session.compact()
+            assert isinstance(noop, views.CompactionOutput)
+            assert noop.changed is False
+            assert noop.summarized_messages == 0
+            assert noop.summary is None
+            assert noop.error is None
+            assert noop.message == "Nothing to compact"
+
+            # After turns -> immediate compact() works without manual wait_until_idle().
+            await session.submit("question 1")
+            await session.submit("question 2")
+            res = await session.compact()
+            assert isinstance(res, views.CompactionOutput)
+            assert res.changed is True
+            assert res.summarized_messages > 0
+            assert res.summary == "Short recap."
+            assert res.error is None
+            assert "Short recap." in res.message
+            assert not hasattr(events.UsageUpdatedSessionEvent, "from_values")
+            assert not hasattr(events.TodosUpdatedSessionEvent, "from_pairs")
+        finally:
+            await session.close()
+
+
+def test_tool_schema_descriptions_are_strings() -> None:
+    def check(node: object, path: str) -> None:
+        assert isinstance(node, dict), path
+        if "description" in node:
+            assert isinstance(node["description"], str), f"{path}.description"
+        node_type = node.get("type")
+        if node_type == "object":
+            properties = node.get("properties", {})
+            assert isinstance(properties, dict), f"{path}.properties"
+            for name, child in properties.items():
+                check(child, f"{path}.properties.{name}")
+        elif node_type == "array":
+            check(node.get("items"), f"{path}.items")
+
+    for tool in (*PRIMARY_TOOLS, *SUBAGENT_TOOLS):
+        check(tool.parameters, f"{tool.name}.parameters")
+
+
+def test_tool_schemas_projection_and_fallback_token_estimate() -> None:
+    assert [s["function"]["name"] for s in PRIMARY_TOOL_SCHEMAS] == [t.name for t in PRIMARY_TOOLS]
+    assert [s["function"]["name"] for s in SUBAGENT_TOOL_SCHEMAS] == [
+        t.name for t in SUBAGENT_TOOLS
+    ]
+    assert build_tool_schemas(PRIMARY_TOOLS) == list(PRIMARY_TOOL_SCHEMAS)
+    assert PRIMARY_TOOL_SCHEMA_TOKENS > SUBAGENT_TOOL_SCHEMA_TOKENS > 0
+
+    without_tools = new_messages("system prompt", context_window=100_000, compact_at_percent=80)
+    with_tools = new_messages(
+        "system prompt",
+        context_window=100_000,
+        compact_at_percent=80,
+        tool_schema_tokens=PRIMARY_TOOL_SCHEMA_TOKENS,
+    )
+    snap_without = usage(without_tools)
+    snap_with = usage(with_tools)
+    assert snap_with.estimated is True
+    assert snap_with.context_tokens - snap_without.context_tokens == PRIMARY_TOOL_SCHEMA_TOKENS
+
+    # Provider-reported usage already includes tool schemas, so measured wins.
+    record_usage(with_tools, {"prompt_tokens": 500, "completion_tokens": 50})
+    measured = usage(with_tools)
+    assert measured.estimated is False
+    assert measured.context_tokens == 550
+
+
+async def test_cancellation_mid_turn_leaves_turn_finished_cancelled(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    entered = asyncio.Event()
+    finished: list[events.TurnFinishedSessionEvent] = []
+
+    async def slow_call(_msgs) -> None:
+        entered.set()
+        await asyncio.sleep(10)
+
+    async with Engine.ephemeral(
+        views.EngineInput(
+            connections=(
+                views.ConnectionInput(name="c", api_key="k", default_model="m"),
+            )
+        )
+    ) as engine:
+        session = engine.create_session(ws)
+        session._session_orchestrator.llm_client = FakeLLM(on_call=slow_call)
+
+        def on_finished(e: events.SessionEvent) -> None:
+            if isinstance(e, events.TurnFinishedSessionEvent):
+                finished.append(e)
+
+        await session.start(on_event=on_finished)
+        fut = session.submit("wait forever")
+        await entered.wait()
+        session.stop_current_turn()
+        try:
+            await asyncio.wait_for(fut, timeout=2.0)
+        except asyncio.CancelledError:
+            pass
+        await session.wait_until_idle()
+        await session.close()
+
+    assert finished and finished[-1].cancelled is True
+
+
+async def test_web_toggle_keeps_tool_schema_invariant_for_prompt_cache(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    schemas_seen: list[list[str]] = []
+
+    class SchemaCapturingLLM(FakeLLM):
+        async def chat(self, reasoning_effort, messages, tools=None, **kwargs):
+            schemas_seen.append([t["function"]["name"] for t in (tools or [])])
+            return await super().chat(reasoning_effort, messages, tools=tools, **kwargs)
+
+    async with Engine.ephemeral(
+        views.EngineInput(
+            connections=(
+                views.ConnectionInput(name="c", api_key="k", default_model="m"),
+            )
+        )
+    ) as engine:
+        session = engine.create_session(ws)
+        session._session_orchestrator.llm_client = SchemaCapturingLLM()
+        await session.start()
+        try:
+            assert session.snapshot().web_search_enabled is False
+            await session.submit("turn 1")
+            session.set_web_search_enabled(True)
+            await session.submit("turn 2")
+        finally:
+            await session.close()
+
+    assert len(schemas_seen) == 2
+    assert schemas_seen[0] == schemas_seen[1]
+    assert "web_search" in schemas_seen[0]
+    assert "web_fetch" in schemas_seen[0]
+
+
+async def test_subagent_runs_isolated_child_and_rolls_cache_usage_to_parent(tmp_path: Path) -> None:
+    import pytest
+
+    from on_core._internal.loop.subagent import run_subagent_session
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    fake = FakeLLM(
+        [
+            (
+                {"role": "assistant", "content": "explored result"},
+                {"prompt_tokens": 100, "completion_tokens": 15, "cached_tokens": 60},
+                "stop",
+            )
+        ]
+    )
+
+    async with Engine.ephemeral(
+        views.EngineInput(
+            connections=(
+                views.ConnectionInput(name="c", api_key="k", default_model="m"),
+            )
+        )
+    ) as engine:
+        parent = engine.create_session(ws)
+        runtime = parent._session_orchestrator
+        runtime.llm_client = fake
+        await parent.start()
+        try:
+            result = await run_subagent_session(runtime, agent="explore", prompt="find entry point")
+            assert result == "explored result"
+            assert runtime.cache_usage_totals()[0] == 60
+
+            with pytest.raises(ValueError, match="unknown subagent"):
+                await run_subagent_session(runtime, agent="missing", prompt="nope")
+        finally:
+            await parent.close()
+
+
+async def test_system_prompt_stays_frozen_after_start_and_agent_switch(
+    tmp_path: Path,
+) -> None:
+    import copy
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    async with Engine.ephemeral() as engine:
+        engine.save_memory(views.MemoryInput(content="remember alpha"))
+        session = engine.create_session(ws)
+        runtime = session._session_orchestrator
+        created_prompt = copy.deepcopy(runtime._messages.messages[0]["content"])
+        await session.start()
+        started_prompt = runtime._messages.messages[0]["content"]
+        assert started_prompt == created_prompt
+
+        engine.save_memory(views.MemoryInput(content="remember beta"))
+        engine.delete_memory(engine.memories()[0].id)
+        session.switch_agent("auto")
+        assert runtime._messages.messages[0]["content"] == created_prompt
+        assert "remember alpha" in created_prompt
+        assert "remember beta" not in created_prompt
+        await session.close()

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "on-harness"
+dynamic = ["version"]
+description = "A coding-agent harness built from scratch in Python, with a Flet desktop UI."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=3.60.0,<4",
+    "flet[desktop]>=1.1.4,<2",
+    "playwright>=1.66.0,<2",
+    "PyYAML>=6.0.3,<7",
+    "ddgs>=9.16.1,<10",
+    "httpx>=0.29.0,<1",
+    "trafilatura>=2.4.0,<3",
+    "PySocks>=1.7.1,<2",
+    "mcp>=2.3.0,<3",
+]
+
+[project.scripts]
+on-desktop = "on_desktop.app:main"
+
+[tool.hatch.version]
+path = "on_core/version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["on_core", "on_desktop"]
+
+[tool.flet.app]
+# Keep visible non-runtime trees out of the desktop bundle: other frontends,
+# local tests, and documentation/demo/bug-report trees. Hidden top-level
+# entries (`.on-harness`, `.venv`, `.git`, ...) and `__pycache__`/venvs at any
+# depth are already excluded by Flet's default excludes.
+exclude = ["on_tui", "tests", "demo", "docs", "plan", "bugs"]

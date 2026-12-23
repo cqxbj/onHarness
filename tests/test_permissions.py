@@ -1075,7 +1075,7 @@ def test_auto_mode_respects_global_confirm_and_deny_rules(tmp_path: Path) -> Non
     )
 
 
-def test_multi_obligation_shell_and_session_allow_precedence(tmp_path: Path) -> None:
+def test_multi_check_shell_and_session_allow_precedence(tmp_path: Path) -> None:
     outside = (tmp_path / "outside").resolve()
     outside.mkdir()
     req = ToolPermissionRequest(
@@ -1101,7 +1101,7 @@ def test_multi_obligation_shell_and_session_allow_precedence(tmp_path: Path) -> 
             ),
         )
     )
-    # Command allow alone does not cover the unapproved workdir obligation.
+    # Command allow alone does not cover the unapproved workdir check.
     assert (
         decide_tool_permission(
             req,

@@ -90,7 +90,7 @@ class ToolPermissionDecision:
     ``stage`` names the decision branch: stable labels such as ``mode_gate``,
     ``rule``, ``session_allow``, ``auto_allow``, ``unmatched``,
     ``missing_command`` or ``default_allow``. ``memorizable`` is true only when
-    every CONFIRM obligation came from a default (not a global rule) and can be
+    every CONFIRM check came from a default (not a global rule) and can be
     remembered by ``allow_session``.
     """
 
@@ -128,22 +128,22 @@ def _auto_allow_decision() -> ToolPermissionDecision:
 
 
 @dataclass(frozen=True, slots=True)
-class _PathObligation:
+class _PathCheck:
     ops: ToolPathOp
     path: PermissionPath
 
 
 @dataclass(frozen=True, slots=True)
-class _ShellObligation:
+class _ShellCheck:
     command: str
 
 
 @dataclass(frozen=True, slots=True)
-class _McpObligation:
+class _McpCheck:
     key: str
 
 
-_Obligation = _PathObligation | _ShellObligation | _McpObligation
+_PermissionCheck = _PathCheck | _ShellCheck | _McpCheck
 
 
 def build_tool_permission_request(
@@ -214,13 +214,13 @@ def build_tool_permission_request(
     )
 
 
-def _condition_matches(condition: RuleCondition, obligation: _Obligation) -> bool:
-    if isinstance(condition, PathCondition) and isinstance(obligation, _PathObligation):
-        return condition.matches(obligation.ops, obligation.path.resolved)
-    if isinstance(condition, ShellCondition) and isinstance(obligation, _ShellObligation):
-        return condition.matches(obligation.command)
-    if isinstance(condition, McpCondition) and isinstance(obligation, _McpObligation):
-        return condition.matches(obligation.key)
+def _condition_matches(condition: RuleCondition, check: _PermissionCheck) -> bool:
+    if isinstance(condition, PathCondition) and isinstance(check, _PathCheck):
+        return condition.matches(check.ops, check.path.resolved)
+    if isinstance(condition, ShellCondition) and isinstance(check, _ShellCheck):
+        return condition.matches(check.command)
+    if isinstance(condition, McpCondition) and isinstance(check, _McpCheck):
+        return condition.matches(check.key)
     return False
 
 
@@ -239,12 +239,12 @@ def _decision_from_rule(rule: PermissionRule) -> ToolPermissionDecision:
     )
 
 
-def _default_obligation_decision(
-    obligation: _Obligation,
+def _default_check_decision(
+    check: _PermissionCheck,
     approval: ApprovalMode,
 ) -> ToolPermissionDecision:
-    if isinstance(obligation, _PathObligation):
-        if not obligation.path.outside_workspace:
+    if isinstance(check, _PathCheck):
+        if not check.path.outside_workspace:
             return ToolPermissionDecision(
                 ToolPermission.ALLOW,
                 "target inside the workspace",
@@ -261,7 +261,7 @@ def _default_obligation_decision(
             stage=_STAGE_UNMATCHED,
             memorizable=True,
         )
-    if isinstance(obligation, _ShellObligation):
+    if isinstance(check, _ShellCheck):
         if approval is ApprovalMode.AUTO:
             return _auto_allow_decision()
         return ToolPermissionDecision(
@@ -282,47 +282,47 @@ def _default_obligation_decision(
     )
 
 
-def _evaluate_obligation(
-    obligation: _Obligation,
+def _evaluate_check(
+    check: _PermissionCheck,
     rules: PermissionRuleSet,
     approval: ApprovalMode,
 ) -> ToolPermissionDecision:
     hits = [
-        rule for rule in rules.rules if _condition_matches(rule.condition, obligation)
+        rule for rule in rules.rules if _condition_matches(rule.condition, check)
     ]
     if hits:
         winner = max(hits, key=lambda rule: _STRICTNESS[rule.result])
         return _decision_from_rule(winner)
-    return _default_obligation_decision(obligation, approval)
+    return _default_check_decision(check, approval)
 
 
-def _request_obligations(request: ToolPermissionRequest) -> tuple[_Obligation, ...]:
+def _request_checks(request: ToolPermissionRequest) -> tuple[_PermissionCheck, ...]:
     capability = request.capability
-    obligations: list[_Obligation] = []
+    checks: list[_PermissionCheck] = []
     if capability in (ToolCapability.READ_FILE, ToolCapability.READ_TREE):
-        obligations.extend(
-            _PathObligation(ToolPathOp.READ, path) for path in request.paths
+        checks.extend(
+            _PathCheck(ToolPathOp.READ, path) for path in request.paths
         )
     elif capability is ToolCapability.WRITE_FILE:
-        obligations.extend(
-            _PathObligation(ToolPathOp.WRITE, path) for path in request.paths
+        checks.extend(
+            _PathCheck(ToolPathOp.WRITE, path) for path in request.paths
         )
     elif capability is ToolCapability.SHELL:
         if request.shell_command is not None:
-            obligations.append(_ShellObligation(request.shell_command))
-        obligations.extend(
-            _PathObligation(ToolPathOp.EXEC, path) for path in request.paths
+            checks.append(_ShellCheck(request.shell_command))
+        checks.extend(
+            _PathCheck(ToolPathOp.EXEC, path) for path in request.paths
         )
     elif capability is ToolCapability.MCP_CALL:
-        obligations.append(
-            _McpObligation(
+        checks.append(
+            _McpCheck(
                 f"{request.mcp_server or ''}/{request.mcp_tool or ''}"
             )
         )
-    return tuple(obligations)
+    return tuple(checks)
 
 
-def _aggregate_obligation_decisions(
+def _aggregate_check_decisions(
     decisions: list[ToolPermissionDecision],
 ) -> ToolPermissionDecision:
     winner = max(decisions, key=lambda decision: _STRICTNESS[decision.result])
@@ -349,14 +349,14 @@ def _aggregate_obligation_decisions(
     )
 
 
-def _evaluate_obligations(
+def _evaluate_checks(
     request: ToolPermissionRequest,
     rules: PermissionRuleSet,
     approval: ApprovalMode,
-) -> list[tuple[_Obligation, ToolPermissionDecision]]:
+) -> list[tuple[_PermissionCheck, ToolPermissionDecision]]:
     return [
-        (obligation, _evaluate_obligation(obligation, rules, approval))
-        for obligation in _request_obligations(request)
+        (check, _evaluate_check(check, rules, approval))
+        for check in _request_checks(request)
     ]
 
 
@@ -452,24 +452,24 @@ def decide_tool_permission(
             memorizable=False,
         )
 
-    obligations = _request_obligations(request)
-    if not obligations:
+    checks = _request_checks(request)
+    if not checks:
         return _default_action_decision(request, approval)
-    return _aggregate_obligation_decisions(
+    return _aggregate_check_decisions(
         [
-            _evaluate_obligation(obligation, rules, approval)
-            for obligation in obligations
+            _evaluate_check(check, rules, approval)
+            for check in checks
         ]
     )
 
 
-def _session_rule_for_obligation(
+def _session_rule_for_check(
     request: ToolPermissionRequest,
-    obligation: _Obligation,
+    check: _PermissionCheck,
 ) -> PermissionRule | None:
     capability = request.capability
-    if isinstance(obligation, _PathObligation):
-        path = obligation.path
+    if isinstance(check, _PathCheck):
+        path = check.path
         resolved = path.resolved
         if _is_broad_root_or_home_dir(resolved):
             return None
@@ -494,10 +494,10 @@ def _session_rule_for_obligation(
         return PermissionRule(
             rule_id="session.allow_path",
             result=ToolPermission.ALLOW,
-            condition=PathCondition(ops=obligation.ops, pattern=pattern),
+            condition=PathCondition(ops=check.ops, pattern=pattern),
             reason=f"allowed {pattern} for this session",
         )
-    if isinstance(obligation, _ShellObligation):
+    if isinstance(check, _ShellCheck):
         if capability is not ToolCapability.SHELL:
             return None
         command = request.shell_command
@@ -534,19 +534,19 @@ def derive_tool_session_allow(
 ) -> ToolSessionAllow | None:
     """Derive exact session allows for the tool that requested confirmation.
 
-    Only memorizable default-confirmed obligations are remembered. Directory
+    Only memorizable default-confirmed checks are remembered. Directory
     trees are generated only for ``READ_TREE`` and ``SHELL`` workdir; file-only
     tools pointing at a directory never create a session allow.
     """
     if decision.result is not ToolPermission.CONFIRM or not decision.memorizable:
         return None
     derived: list[PermissionRule] = []
-    for obligation, obligation_decision in _evaluate_obligations(
+    for check, check_decision in _evaluate_checks(
         request, rules, approval
     ):
-        if obligation_decision.result is not ToolPermission.CONFIRM:
+        if check_decision.result is not ToolPermission.CONFIRM:
             continue
-        rule = _session_rule_for_obligation(request, obligation)
+        rule = _session_rule_for_check(request, check)
         if rule is not None:
             derived.append(rule)
     unique = tuple(dict.fromkeys(derived))

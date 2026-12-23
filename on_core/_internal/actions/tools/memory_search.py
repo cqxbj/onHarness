@@ -10,7 +10,7 @@ from ._base import SessionToolView, Tool, ToolSchedule
 MEMORY_SEARCH_TOOL_NAME = "memory_search"
 
 
-def memory_search(
+async def memory_search(
     query: str | None = None,
     scope: str | None = None,
     *,

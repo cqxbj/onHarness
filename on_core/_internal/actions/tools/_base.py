@@ -17,7 +17,7 @@ from ...state.types import ToolCapability
 _SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
-ToolFunc = Callable[..., str | Awaitable[str]]
+ToolFunc = Callable[..., Awaitable[str]]
 
 
 class ToolSchedule(str, Enum):

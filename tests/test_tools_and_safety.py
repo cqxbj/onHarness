@@ -197,3 +197,23 @@ async def test_large_tool_output_spills_to_outputs_dir(tmp_path: Path) -> None:
         spilled = list(runtime.outputs_dir.glob("*")) if runtime.outputs_dir.exists() else []
         assert spilled or "truncated" in out.lower()
         await session.close()
+
+
+def test_all_tool_functions_are_coroutines() -> None:
+    import inspect
+
+    from on_core._internal.actions.tools import PRIMARY_TOOLS, SUBAGENT_TOOLS
+    from on_core._internal.actions.tools._host import make_host_tool
+
+    async def handler(_args: dict[str, object]) -> str:
+        return "ok"
+
+    host_tool = make_host_tool(
+        "host_probe",
+        description="probe",
+        parameters={"type": "object", "properties": {}},
+        handler=handler,
+    )
+    for tool in (*PRIMARY_TOOLS, *SUBAGENT_TOOLS, host_tool):
+        assert tool.func is not None, tool.name
+        assert inspect.iscoroutinefunction(tool.func), tool.name

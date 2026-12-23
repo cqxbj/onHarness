@@ -20,7 +20,7 @@ def _require_id(memory_id: object, action: str) -> str:
     return memory_id.strip()
 
 
-def memory_write(
+async def memory_write(
     action: str,
     scope: str | None = None,
     id: str | None = None,

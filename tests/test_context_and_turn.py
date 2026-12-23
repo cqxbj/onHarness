@@ -214,6 +214,90 @@ async def test_completed_todos_clear_at_next_turn_and_emit_typed_event(tmp_path:
             await session.close()
 
 
+async def test_session_view_tools_run_on_event_loop_thread(tmp_path: Path) -> None:
+    import inspect
+    import threading
+    from dataclasses import replace
+
+    from on_core._internal.loop.tool_dispatch import call_tool_function
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    main_thread = threading.get_ident()
+    todo_threads: list[int] = []
+    memory_threads: list[int] = []
+    mcp_threads: list[int] = []
+
+    class FakeMcp:
+        def list_tools(self, *, server=None, tool=None, query=None) -> str:
+            mcp_threads.append(threading.get_ident())
+            return "srv / ping"
+
+    async with Engine.ephemeral() as engine:
+        session = engine.create_session(ws)
+        runtime = session._session_orchestrator
+        view = runtime.tool_view()
+        assert view.memory is not None
+        for name in ("todo", "memory_search", "memory_write", "mcp_list"):
+            assert inspect.iscoroutinefunction(runtime.tools[name].func), name
+
+        await session.start(
+            on_event=lambda event: todo_threads.append(threading.get_ident())
+            if isinstance(event, events.TodosUpdatedSessionEvent)
+            else None
+        )
+        engine.subscribe(
+            lambda domain: memory_threads.append(threading.get_ident())
+            if domain == "memories"
+            else None
+        )
+        try:
+            todo_out = await call_tool_function(
+                runtime.tools,
+                "todo",
+                {"todos": [{"content": "ship the fix", "status": "in_progress"}]},
+                view=view,
+                call_id="t1",
+                outputs_dir=runtime.outputs_dir,
+            )
+            assert "ship the fix" in todo_out
+            assert todo_threads == [main_thread]
+
+            write_out = await call_tool_function(
+                runtime.tools,
+                "memory_write",
+                {"action": "create", "scope": "user", "content": "loop-thread memory"},
+                view=view,
+                call_id="m1",
+                outputs_dir=runtime.outputs_dir,
+            )
+            assert "Created memory" in write_out
+            assert memory_threads == [main_thread]
+
+            search_out = await call_tool_function(
+                runtime.tools,
+                "memory_search",
+                {"query": "loop-thread"},
+                view=view,
+                call_id="m2",
+                outputs_dir=runtime.outputs_dir,
+            )
+            assert "loop-thread memory" in search_out
+
+            listed = await call_tool_function(
+                runtime.tools,
+                "mcp_list",
+                {},
+                view=replace(view, mcp_manager=FakeMcp()),
+                call_id="mcp1",
+                outputs_dir=runtime.outputs_dir,
+            )
+            assert "ping" in listed
+            assert mcp_threads == [main_thread]
+        finally:
+            await session.close()
+
+
 async def test_compaction_replaces_history_with_summary() -> None:
     msgs = new_messages("system prompt", context_window=2_000, compact_at_percent=80)
     for i in range(6):

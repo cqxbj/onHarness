@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 
 from ...state.types import ToolCapability
@@ -87,6 +88,11 @@ def multi_edit_file(path: str, edits: list[dict[str, object]]) -> str:
     return f"Edited {target} ({len(parsed)} {edits_label}, {replacements} {replacements_label})"
 
 
+async def run_multi_edit(path: str, edits: list[dict[str, object]]) -> str:
+    """Tool entry: run the synchronous multi-edit in a worker thread."""
+    return await asyncio.to_thread(multi_edit_file, path, edits)
+
+
 MULTI_EDIT_TOOL = Tool(
     name="multi_edit",
     description=(
@@ -131,7 +137,7 @@ MULTI_EDIT_TOOL = Tool(
         },
         "required": ["path", "edits"],
     },
-    func=multi_edit_file,
+    func=run_multi_edit,
     capability=ToolCapability.WRITE_FILE,
     path_args=("path",),
     allow_in_subagent=True,

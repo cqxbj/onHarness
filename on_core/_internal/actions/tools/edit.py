@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 from ...state.types import ToolCapability
@@ -60,6 +61,16 @@ def edit_file(
     return f"Edited {target} ({replacements} replacement{suffix})"
 
 
+async def run_edit(
+    path: str,
+    oldString: str,
+    newString: str,
+    replaceAll: bool = False,
+) -> str:
+    """Tool entry: run the synchronous edit in a worker thread."""
+    return await asyncio.to_thread(edit_file, path, oldString, newString, replaceAll)
+
+
 EDIT_TOOL = Tool(
     name="edit",
     description=(
@@ -89,7 +100,7 @@ EDIT_TOOL = Tool(
         },
         "required": ["path", "oldString", "newString"],
     },
-    func=edit_file,
+    func=run_edit,
     capability=ToolCapability.WRITE_FILE,
     path_args=("path",),
     allow_in_subagent=True,
@@ -132,6 +143,11 @@ def write_file(path: str, content: str) -> str:
     return f"{action} file successfully: {target}"
 
 
+async def run_write(path: str, content: str) -> str:
+    """Tool entry: run the synchronous write in a worker thread."""
+    return await asyncio.to_thread(write_file, path, content)
+
+
 WRITE_TOOL = Tool(
     name="write",
     description=(
@@ -149,7 +165,7 @@ WRITE_TOOL = Tool(
         },
         "required": ["path", "content"],
     },
-    func=write_file,
+    func=run_write,
     capability=ToolCapability.WRITE_FILE,
     path_args=("path",),
     allow_in_subagent=True,

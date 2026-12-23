@@ -10,10 +10,12 @@ Keep entries as concise summaries. Each commit appends its category block under 
   - **Fixes**
     - Enforce exact tool-level `allow_session` scoping and stop directory-target widening for file-only tools: `WRITE_FILE`/`READ_FILE` targeting a directory no longer records any session grant, while only `READ_TREE` (`glob`/`grep`) and `SHELL` workdir may store `<dir>/**` rules (fixes issue #9).
     - Isolate child subagent sessions from config changes: each child snapshots the parent's live connection/model/window into its own `LLMClient`, never subscribes to config updates, and closes its client on session close, so unrelated settings changes can no longer rebind or clear the parent session's client (fixes issue #4).
+    - Run session-aware view tools (`todo`, `memory_search`, `memory_write`, `mcp_list`) as coroutines on the session event loop so state mutations and host/Engine callbacks no longer run in worker threads (fixes issue #5).
   - **Improvements**
     - Unify global policy and session allow rules into one `PermissionRule`/`PermissionRuleSet` model with `path` / `shell` / `mcp` conditions and one decision path; global rules stay full and are merged in memory with the current tool's session rules, with `DENY > CONFIRM > ALLOW` precedence.
     - Keep permission metadata declarative on each Tool (`capability`, `path_args`, host tool flags) and evaluate each path/shell workdir/MCP target as a separate check, including plan/web gates, auto-mode policy precedence, and fail-closed missing targets.
     - Persist session allows in a tool-grouped unified rule format with structural validation (rejecting write/any directory-tree grants); legacy ungrouped or intermediate records are validated then dropped safely during restore.
+    - Unify tool invocation as async: all built-in and host tool functions are coroutine functions; edit/write/multi_edit offload their blocking file I/O via `asyncio.to_thread` internally, and `call_tool_function` always awaits the tool coroutine.
 - `2026-12-22`
   - **Features**
     - Add the `multi_edit` tool for ordered, all-or-nothing replacements in one existing file, with nested argument validation, CRLF preservation, desktop transcript/approval adaptation, and plan/path permission coverage.

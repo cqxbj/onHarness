@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import inspect
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -510,14 +509,9 @@ async def call_tool_function(
             return f"Error: missing session view for tool '{name}'"
         values["view"] = view
 
-    # 3. Invoke sync or async implementation; turn failures into tool results.
+    # 3. Invoke the tool coroutine; turn failures into tool results.
     try:
-        if inspect.iscoroutinefunction(func):
-            text = await func(**values)
-        else:
-            text = await asyncio.to_thread(func, **values)
-            if inspect.isawaitable(text):
-                text = await text
+        text = await func(**values)
         if not isinstance(text, str):
             raise TypeError(f"tool '{name}' must return a string")
     except Exception as exc:

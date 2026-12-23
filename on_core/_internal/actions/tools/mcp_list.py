@@ -12,7 +12,7 @@ def _clean(value: str | None) -> str | None:
     return value.strip() if value and value.strip() else None
 
 
-def list_mcp_tools(
+async def list_mcp_tools(
     server: str | None = None,
     tool: str | None = None,
     query: str | None = None,

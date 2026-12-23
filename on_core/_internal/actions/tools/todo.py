@@ -14,7 +14,7 @@ from ...state.types import ToolCapability
 from ._base import SessionToolView, Tool, ToolSchedule
 
 
-def todo(
+async def todo(
     *,
     view: SessionToolView,
     todos: list[dict[str, object]] | None = None,

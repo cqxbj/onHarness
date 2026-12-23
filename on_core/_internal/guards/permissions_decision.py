@@ -1,12 +1,12 @@
 """Pure permission decision engine: normalize a tool call and decide ALLOW/CONFIRM/DENY.
 
-No permission-file I/O, caching, or ambient state: callers pass the rule sets,
-shell rules, and approval mode explicitly.
+No permission-file I/O, caching, or ambient state: callers pass the effective
+``PermissionRuleSet`` (global rules + current tool's session allows),
+approval mode, and web toggle explicitly.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,15 +14,16 @@ from pathlib import Path
 
 from ..state.types import ApprovalMode, ToolCapability, ToolPermission
 from .permissions_rules import (
-    EMPTY_TOOL_PERMISSION_RULES,
-    ToolMcpRule,
+    EMPTY_PERMISSION_RULE_SET,
+    McpCondition,
+    PathCondition,
+    PermissionRule,
+    PermissionRuleSet,
+    RuleCondition,
+    ShellCondition,
     ToolPathOp,
-    ToolPathRule,
-    ToolPermissionRuleSet,
-    ToolShellRule,
+    ToolSessionAllow,
     _is_broad_root_or_home_dir,
-    default_tool_path_rules,
-    match_tool_path_rule,
 )
 
 # ===========================================================================
@@ -32,7 +33,8 @@ from .permissions_rules import (
 
 PLAN_ALLOWED_TOOL_CAPABILITIES: frozenset[ToolCapability] = frozenset(
     {
-        ToolCapability.READ_FS,
+        ToolCapability.READ_FILE,
+        ToolCapability.READ_TREE,
         ToolCapability.SKILL,
         ToolCapability.DELEGATE,
         ToolCapability.WEB,
@@ -43,15 +45,28 @@ PLAN_ALLOWED_TOOL_CAPABILITIES: frozenset[ToolCapability] = frozenset(
     }
 )
 
+_PATH_CAPABILITIES = frozenset(
+    {
+        ToolCapability.READ_FILE,
+        ToolCapability.READ_TREE,
+        ToolCapability.WRITE_FILE,
+    }
+)
+
 
 @dataclass(frozen=True, slots=True)
-class ToolResolvedTarget:
-    """Resolved path facts for one target (no policy conclusions)."""
+class PermissionPath:
+    """Resolved path argument facts for one permission check."""
 
     arg_name: str
     raw: str
     resolved: Path
     outside_workspace: bool
+    is_dir: bool = False
+
+
+# Backwards-compatible alias for older imports in tests/tools.
+ToolResolvedTarget = PermissionPath
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +75,7 @@ class ToolPermissionRequest:
 
     tool_name: str
     capability: ToolCapability
-    targets: tuple[ToolResolvedTarget, ...] = ()
+    paths: tuple[PermissionPath, ...] = ()
     shell_command: str | None = None
     mcp_server: str | None = None
     mcp_tool: str | None = None
@@ -72,26 +87,19 @@ class ToolPermissionRequest:
 class ToolPermissionDecision:
     """Structured outcome returned by ``decide_tool_permission``.
 
-    ``stage`` names the decision branch (stable value such as ``"rule"`` or
-    ``"session_allow"``); ``rule_id`` remains an opaque identifier for display
-    and debugging.
+    ``stage`` names the decision branch: stable labels such as ``mode_gate``,
+    ``rule``, ``session_allow``, ``auto_allow``, ``unmatched``,
+    ``missing_command`` or ``default_allow``. ``memorizable`` is true only when
+    every CONFIRM obligation came from a default (not a global rule) and can be
+    remembered by ``allow_session``.
     """
 
-    action: ToolPermission
+    result: ToolPermission
     reason: str
     rule_id: str
     stage: str
+    memorizable: bool = False
 
-
-_NON_MEMORIZABLE_RULES = frozenset(
-    {
-        "default.shell_missing_command",
-        "config.command_confirm",
-        "default.command_confirm",
-        "default.memory_write",
-        "default.host_action",
-    }
-)
 
 # Strictness order used to pick the winning decision: DENY > CONFIRM > ALLOW.
 _STRICTNESS = {
@@ -100,8 +108,6 @@ _STRICTNESS = {
     ToolPermission.DENY: 2,
 }
 
-# Stable decision-branch labels exposed in preview results. UIs map these to
-# policy stages without parsing rule_id strings.
 _STAGE_MODE_GATE = "mode_gate"
 _STAGE_RULE = "rule"
 _STAGE_SESSION_ALLOW = "session_allow"
@@ -111,12 +117,33 @@ _STAGE_MISSING_COMMAND = "missing_command"
 _STAGE_DEFAULT_ALLOW = "default_allow"
 
 
-_AUTO_ALLOW_DECISION = ToolPermissionDecision(
-    ToolPermission.ALLOW,
-    "allowed in auto mode",
-    "mode.auto_allow",
-    stage=_STAGE_AUTO_ALLOW,
-)
+def _auto_allow_decision() -> ToolPermissionDecision:
+    return ToolPermissionDecision(
+        ToolPermission.ALLOW,
+        "allowed in auto mode",
+        "mode.auto_allow",
+        stage=_STAGE_AUTO_ALLOW,
+        memorizable=False,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PathObligation:
+    ops: ToolPathOp
+    path: PermissionPath
+
+
+@dataclass(frozen=True, slots=True)
+class _ShellObligation:
+    command: str
+
+
+@dataclass(frozen=True, slots=True)
+class _McpObligation:
+    key: str
+
+
+_Obligation = _PathObligation | _ShellObligation | _McpObligation
 
 
 def build_tool_permission_request(
@@ -129,36 +156,40 @@ def build_tool_permission_request(
     """Resolve path targets and extract shell/MCP fields without mutating args."""
     workspace_root = workspace if workspace_is_resolved else workspace.resolve()
     capability = tool.capability
-    resolver = getattr(tool, "capability_for_args", None)
+    resolver = tool.capability_for_args
     if resolver is not None:
         try:
             capability = resolver(args)
         except Exception:  # noqa: BLE001 - resolver failure falls back safely
             capability = tool.capability
 
-    def resolve(arg_name: str, raw: str) -> ToolResolvedTarget:
+    def resolve(arg_name: str, raw: str) -> PermissionPath:
         resolved = Path(raw).expanduser().resolve()
-        return ToolResolvedTarget(
+        return PermissionPath(
             arg_name=arg_name,
             raw=raw,
             resolved=resolved,
             outside_workspace=not resolved.is_relative_to(workspace_root),
+            is_dir=resolved.is_dir(),
         )
 
-    targets: list[ToolResolvedTarget] = []
+    paths: list[PermissionPath] = []
     if capability in (
-        ToolCapability.READ_FS,
-        ToolCapability.WRITE_FS,
-        ToolCapability.EXEC_SHELL,
+        ToolCapability.READ_FILE,
+        ToolCapability.READ_TREE,
+        ToolCapability.WRITE_FILE,
+        ToolCapability.SHELL,
     ):
-        targets = [
+        paths = [
             resolve(arg_name, raw)
             for arg_name in tool.path_args
-            if isinstance(raw := args.get(arg_name), str) and raw and Path(raw).is_absolute()
+            if isinstance(raw := args.get(arg_name), str)
+            and raw
+            and Path(raw).is_absolute()
         ]
 
     shell_command: str | None = None
-    if capability is ToolCapability.EXEC_SHELL and isinstance(
+    if capability is ToolCapability.SHELL and isinstance(
         raw_cmd := args.get("command"), str
     ):
         shell_command = raw_cmd
@@ -174,262 +205,223 @@ def build_tool_permission_request(
     return ToolPermissionRequest(
         tool_name=tool.name,
         capability=capability,
-        targets=tuple(targets),
+        paths=tuple(paths),
         shell_command=shell_command,
         mcp_server=mcp_server,
         mcp_tool=mcp_tool,
-        requires_web=bool(getattr(tool, "requires_web", False)),
-        require_confirmation=bool(getattr(tool, "require_confirmation", True)),
+        requires_web=bool(tool.requires_web),
+        require_confirmation=bool(tool.require_confirmation),
     )
 
 
-def _check_tool_path(
-    target: ToolResolvedTarget,
-    capability: ToolCapability,
-    session_allows: ToolPermissionRuleSet,
-    default: ToolPermissionRuleSet,
-    approval: ApprovalMode = ApprovalMode.CONFIRM,
-) -> ToolPermissionDecision:
-    for rule in default.paths:
-        if match_tool_path_rule(rule, capability, target.resolved):
-            return ToolPermissionDecision(
-                rule.action,
-                rule.reason,
-                rule.rule_id,
-                stage=_STAGE_RULE,
-            )
-    if not target.outside_workspace:
-        return ToolPermissionDecision(
-            ToolPermission.ALLOW,
-            "target inside the workspace",
-            "default.inside_workspace",
-            stage=_STAGE_DEFAULT_ALLOW,
-        )
-    if approval is ApprovalMode.AUTO:
-        return _AUTO_ALLOW_DECISION
-    for rule in session_allows.paths:
-        if rule.action is ToolPermission.ALLOW and match_tool_path_rule(
-            rule, capability, target.resolved
-        ):
-            return ToolPermissionDecision(
-                rule.action,
-                rule.reason,
-                rule.rule_id,
-                stage=_STAGE_SESSION_ALLOW,
-            )
+def _condition_matches(condition: RuleCondition, obligation: _Obligation) -> bool:
+    if isinstance(condition, PathCondition) and isinstance(obligation, _PathObligation):
+        return condition.matches(obligation.ops, obligation.path.resolved)
+    if isinstance(condition, ShellCondition) and isinstance(obligation, _ShellObligation):
+        return condition.matches(obligation.command)
+    if isinstance(condition, McpCondition) and isinstance(obligation, _McpObligation):
+        return condition.matches(obligation.key)
+    return False
+
+
+def _decision_from_rule(rule: PermissionRule) -> ToolPermissionDecision:
+    stage = (
+        _STAGE_SESSION_ALLOW
+        if rule.rule_id.startswith("session.allow")
+        else _STAGE_RULE
+    )
     return ToolPermissionDecision(
-        ToolPermission.CONFIRM,
-        "target outside the workspace",
-        "default.outside_workspace",
-        stage=_STAGE_UNMATCHED,
+        result=rule.result,
+        reason=rule.reason,
+        rule_id=rule.rule_id,
+        stage=stage,
+        memorizable=False,
     )
 
 
-def _check_tool_shell(
-    command: str | None,
-    session_allows: ToolPermissionRuleSet,
-    shell_rules: tuple[ToolShellRule, ...],
-    *,
-    approval: ApprovalMode = ApprovalMode.CONFIRM,
+def _default_obligation_decision(
+    obligation: _Obligation,
+    approval: ApprovalMode,
 ) -> ToolPermissionDecision:
-    if command is None or not command.strip():
+    if isinstance(obligation, _PathObligation):
+        if not obligation.path.outside_workspace:
+            return ToolPermissionDecision(
+                ToolPermission.ALLOW,
+                "target inside the workspace",
+                "default.inside_workspace",
+                stage=_STAGE_DEFAULT_ALLOW,
+                memorizable=False,
+            )
+        if approval is ApprovalMode.AUTO:
+            return _auto_allow_decision()
         return ToolPermissionDecision(
             ToolPermission.CONFIRM,
-            "shell command is missing",
-            "default.shell_missing_command",
-            stage=_STAGE_MISSING_COMMAND,
+            "target outside the workspace",
+            "default.outside_workspace",
+            stage=_STAGE_UNMATCHED,
+            memorizable=True,
         )
-
-    # 1. Global DENY > CONFIRM on the full raw command (never bypassed).
-    strict_hits = [
-        rule
-        for rule in shell_rules
-        if rule.action is not ToolPermission.ALLOW
-        and rule.pattern
-        and re.search(rule.pattern, command, re.IGNORECASE) is not None
-    ]
-    if strict_hits:
-        winner = max(strict_hits, key=lambda r: _STRICTNESS[r.action])
+    if isinstance(obligation, _ShellObligation):
+        if approval is ApprovalMode.AUTO:
+            return _auto_allow_decision()
         return ToolPermissionDecision(
-            winner.action,
-            winner.reason,
-            winner.rule_id,
-            stage=_STAGE_RULE,
+            ToolPermission.CONFIRM,
+            "shell command requires confirmation",
+            "default.shell",
+            stage=_STAGE_UNMATCHED,
+            memorizable=True,
         )
-
-    # Auto mode allows any shell command not matched by deny/confirm rules.
     if approval is ApprovalMode.AUTO:
-        return _AUTO_ALLOW_DECISION
-
-    # 2. Confirm mode: only an explicit session allow bypasses confirmation.
-    # Configured allow rules are intentionally ignored here.
-    for rule in session_allows.shell:
-        if (
-            rule.action is ToolPermission.ALLOW
-            and rule.pattern
-            and re.search(rule.pattern, command, re.IGNORECASE) is not None
-        ):
-            return ToolPermissionDecision(
-                rule.action,
-                rule.reason,
-                rule.rule_id,
-                stage=_STAGE_SESSION_ALLOW,
-            )
-
-    return ToolPermissionDecision(
-        ToolPermission.CONFIRM,
-        "shell command requires confirmation",
-        "default.shell",
-        stage=_STAGE_UNMATCHED,
-    )
-
-
-def _check_tool_mcp(
-    request: ToolPermissionRequest,
-    session_allows: ToolPermissionRuleSet,
-    mcp_auto_approved: bool,
-    *,
-    approval: ApprovalMode = ApprovalMode.CONFIRM,
-) -> ToolPermissionDecision:
-    if approval is ApprovalMode.AUTO:
-        return _AUTO_ALLOW_DECISION
-    server = request.mcp_server or ""
-    tool_name = request.mcp_tool or ""
-    if server and mcp_auto_approved:
-        return ToolPermissionDecision(
-            ToolPermission.ALLOW,
-            "auto-approved MCP server",
-            "default.mcp_auto_approve",
-            stage=_STAGE_RULE,
-        )
-    mcp_key = f"{server}/{tool_name}".casefold()
-    for rule in session_allows.mcp:
-        if rule.action is ToolPermission.ALLOW and fnmatch.fnmatchcase(
-            mcp_key, rule.pattern.casefold()
-        ):
-            return ToolPermissionDecision(
-                rule.action,
-                rule.reason,
-                rule.rule_id,
-                stage=_STAGE_SESSION_ALLOW,
-            )
+        return _auto_allow_decision()
     return ToolPermissionDecision(
         ToolPermission.CONFIRM,
         "external MCP tool call",
         "default.mcp_call",
         stage=_STAGE_UNMATCHED,
+        memorizable=True,
     )
 
 
-def _decide_mcp_call(
-    request: ToolPermissionRequest,
-    *,
+def _evaluate_obligation(
+    obligation: _Obligation,
+    rules: PermissionRuleSet,
     approval: ApprovalMode,
-    session_allows: ToolPermissionRuleSet,
-    default: ToolPermissionRuleSet,
-    mcp_auto_approved: bool,
 ) -> ToolPermissionDecision:
-    return _check_tool_mcp(
-        request,
-        session_allows,
-        mcp_auto_approved,
-        approval=approval,
-    )
-
-
-def _decide_memory_write(
-    request: ToolPermissionRequest,
-    *,
-    approval: ApprovalMode,
-    session_allows: ToolPermissionRuleSet,
-    default: ToolPermissionRuleSet,
-    mcp_auto_approved: bool,
-) -> ToolPermissionDecision:
-    if approval is ApprovalMode.AUTO:
-        return _AUTO_ALLOW_DECISION
-    return ToolPermissionDecision(
-        ToolPermission.CONFIRM,
-        "changing long-term memories requires confirmation",
-        "default.memory_write",
-        stage=_STAGE_UNMATCHED,
-    )
-
-
-def _decide_exec_shell(
-    request: ToolPermissionRequest,
-    *,
-    approval: ApprovalMode,
-    session_allows: ToolPermissionRuleSet,
-    default: ToolPermissionRuleSet,
-    shell_rules: tuple[ToolShellRule, ...],
-) -> ToolPermissionDecision:
-    decisions = [
-        _check_tool_shell(
-            request.shell_command,
-            session_allows,
-            shell_rules,
-            approval=approval,
-        ),
-        *(
-            _check_tool_path(
-                target,
-                request.capability,
-                session_allows,
-                default,
-                approval,
-            )
-            for target in request.targets
-        ),
+    hits = [
+        rule for rule in rules.rules if _condition_matches(rule.condition, obligation)
     ]
-    return max(decisions, key=lambda d: _STRICTNESS[d.action])
+    if hits:
+        winner = max(hits, key=lambda rule: _STRICTNESS[rule.result])
+        return _decision_from_rule(winner)
+    return _default_obligation_decision(obligation, approval)
 
 
-def _decide_host_action(
-    request: ToolPermissionRequest,
-    *,
-    approval: ApprovalMode,
-    session_allows: ToolPermissionRuleSet,
-    default: ToolPermissionRuleSet,
-    mcp_auto_approved: bool,
+def _request_obligations(request: ToolPermissionRequest) -> tuple[_Obligation, ...]:
+    capability = request.capability
+    obligations: list[_Obligation] = []
+    if capability in (ToolCapability.READ_FILE, ToolCapability.READ_TREE):
+        obligations.extend(
+            _PathObligation(ToolPathOp.READ, path) for path in request.paths
+        )
+    elif capability is ToolCapability.WRITE_FILE:
+        obligations.extend(
+            _PathObligation(ToolPathOp.WRITE, path) for path in request.paths
+        )
+    elif capability is ToolCapability.SHELL:
+        if request.shell_command is not None:
+            obligations.append(_ShellObligation(request.shell_command))
+        obligations.extend(
+            _PathObligation(ToolPathOp.EXEC, path) for path in request.paths
+        )
+    elif capability is ToolCapability.MCP_CALL:
+        obligations.append(
+            _McpObligation(
+                f"{request.mcp_server or ''}/{request.mcp_tool or ''}"
+            )
+        )
+    return tuple(obligations)
+
+
+def _aggregate_obligation_decisions(
+    decisions: list[ToolPermissionDecision],
 ) -> ToolPermissionDecision:
-    if approval is ApprovalMode.AUTO or not request.require_confirmation:
-        return _AUTO_ALLOW_DECISION
+    winner = max(decisions, key=lambda decision: _STRICTNESS[decision.result])
+    if winner.result is not ToolPermission.CONFIRM:
+        return ToolPermissionDecision(
+            winner.result,
+            winner.reason,
+            winner.rule_id,
+            stage=winner.stage,
+            memorizable=False,
+        )
+    confirm_decisions = [
+        decision for decision in decisions if decision.result is ToolPermission.CONFIRM
+    ]
+    memorizable = bool(confirm_decisions) and all(
+        decision.memorizable for decision in confirm_decisions
+    )
     return ToolPermissionDecision(
-        ToolPermission.CONFIRM,
-        f"host tool '{request.tool_name}' requires confirmation",
-        "default.host_action",
-        stage=_STAGE_UNMATCHED,
+        winner.result,
+        winner.reason,
+        winner.rule_id,
+        stage=winner.stage,
+        memorizable=memorizable,
     )
 
 
-_CAPABILITY_DECIDERS = {
-    ToolCapability.MCP_CALL: _decide_mcp_call,
-    ToolCapability.MEMORY_WRITE: _decide_memory_write,
-    ToolCapability.HOST_ACTION: _decide_host_action,
-}
+def _evaluate_obligations(
+    request: ToolPermissionRequest,
+    rules: PermissionRuleSet,
+    approval: ApprovalMode,
+) -> list[tuple[_Obligation, ToolPermissionDecision]]:
+    return [
+        (obligation, _evaluate_obligation(obligation, rules, approval))
+        for obligation in _request_obligations(request)
+    ]
+
+
+def _default_action_decision(
+    request: ToolPermissionRequest,
+    approval: ApprovalMode,
+) -> ToolPermissionDecision:
+    capability = request.capability
+    if capability is ToolCapability.MEMORY_WRITE:
+        if approval is ApprovalMode.AUTO:
+            return _auto_allow_decision()
+        return ToolPermissionDecision(
+            ToolPermission.CONFIRM,
+            "changing long-term memories requires confirmation",
+            "default.memory_write",
+            stage=_STAGE_UNMATCHED,
+            memorizable=False,
+        )
+    if capability is ToolCapability.HOST_ACTION:
+        if approval is ApprovalMode.AUTO:
+            return _auto_allow_decision()
+        if not request.require_confirmation:
+            return ToolPermissionDecision(
+                ToolPermission.ALLOW,
+                "host tool does not require confirmation",
+                "default.host_action",
+                stage=_STAGE_DEFAULT_ALLOW,
+                memorizable=False,
+            )
+        return ToolPermissionDecision(
+            ToolPermission.CONFIRM,
+            f"host tool '{request.tool_name}' requires confirmation",
+            "default.host_action",
+            stage=_STAGE_UNMATCHED,
+            memorizable=False,
+        )
+    return ToolPermissionDecision(
+        ToolPermission.ALLOW,
+        "allowed by default",
+        "default.allow",
+        stage=_STAGE_DEFAULT_ALLOW,
+        memorizable=False,
+    )
 
 
 def decide_tool_permission(
     request: ToolPermissionRequest,
     *,
     approval: ApprovalMode,
+    rules: PermissionRuleSet = EMPTY_PERMISSION_RULE_SET,
     web_search_enabled: bool = True,
-    session_allows: ToolPermissionRuleSet = EMPTY_TOOL_PERMISSION_RULES,
-    shell_rules: tuple[ToolShellRule, ...] = (),
-    default_tool_path_ruleset: ToolPermissionRuleSet | None = None,
-    mcp_auto_approved: bool = False,
 ) -> ToolPermissionDecision:
-    """Evaluate one tool call and return the resulting decision."""
+    """Evaluate one normalized request against its effective rule set."""
+    capability = request.capability
     if not web_search_enabled and (
-        request.capability is ToolCapability.WEB or request.requires_web
+        capability is ToolCapability.WEB or request.requires_web
     ):
         return ToolPermissionDecision(
             ToolPermission.DENY,
             f"tool '{request.tool_name}' is disabled for this session",
             "mode.web_disabled",
             stage=_STAGE_MODE_GATE,
+            memorizable=False,
         )
-    if approval is ApprovalMode.PLAN and request.capability not in PLAN_ALLOWED_TOOL_CAPABILITIES:
+    if approval is ApprovalMode.PLAN and capability not in PLAN_ALLOWED_TOOL_CAPABILITIES:
         return ToolPermissionDecision(
             ToolPermission.DENY,
             (
@@ -438,146 +430,129 @@ def decide_tool_permission(
             ),
             "mode.plan_readonly",
             stage=_STAGE_MODE_GATE,
+            memorizable=False,
         )
 
-    default = (
-        default_tool_path_ruleset
-        if default_tool_path_ruleset is not None
-        else default_tool_path_rules()
-    )
+    if capability is ToolCapability.SHELL and (
+        request.shell_command is None or not request.shell_command.strip()
+    ):
+        return ToolPermissionDecision(
+            ToolPermission.CONFIRM,
+            "shell command is missing",
+            "default.shell_missing_command",
+            stage=_STAGE_MISSING_COMMAND,
+            memorizable=False,
+        )
+    if capability in _PATH_CAPABILITIES and not request.paths:
+        return ToolPermissionDecision(
+            ToolPermission.CONFIRM,
+            "target path is missing or invalid",
+            "default.missing_target",
+            stage=_STAGE_UNMATCHED,
+            memorizable=False,
+        )
 
-    capability_decider = _CAPABILITY_DECIDERS.get(request.capability)
-    if capability_decider is not None:
-        return capability_decider(
-            request,
-            approval=approval,
-            session_allows=session_allows,
-            default=default,
-            mcp_auto_approved=mcp_auto_approved,
-        )
-    if request.capability is ToolCapability.EXEC_SHELL:
-        return _decide_exec_shell(
-            request,
-            approval=approval,
-            session_allows=session_allows,
-            default=default,
-            shell_rules=shell_rules,
-        )
-    if request.targets:
-        decisions = [
-            _check_tool_path(target, request.capability, session_allows, default, approval)
-            for target in request.targets
+    obligations = _request_obligations(request)
+    if not obligations:
+        return _default_action_decision(request, approval)
+    return _aggregate_obligation_decisions(
+        [
+            _evaluate_obligation(obligation, rules, approval)
+            for obligation in obligations
         ]
-        return max(decisions, key=lambda d: _STRICTNESS[d.action])
-    return ToolPermissionDecision(
-        ToolPermission.ALLOW,
-        "allowed by default",
-        "default.allow",
-        stage=_STAGE_DEFAULT_ALLOW,
     )
 
 
-def _tool_path_allow_rules(
+def _session_rule_for_obligation(
     request: ToolPermissionRequest,
-    default: ToolPermissionRuleSet,
-) -> tuple[ToolPathRule, ...]:
-    path_rules: list[ToolPathRule] = []
-    if request.capability is ToolCapability.READ_FS:
-        ops = ToolPathOp.READ
-    elif request.capability is ToolCapability.WRITE_FS:
-        ops = ToolPathOp.WRITE
-    elif request.capability is ToolCapability.EXEC_SHELL:
-        ops = ToolPathOp.EXEC
-    else:
-        ops = ToolPathOp.ANY
-    for target in request.targets:
-        t_dec = _check_tool_path(target, request.capability, EMPTY_TOOL_PERMISSION_RULES, default)
-        if t_dec.action is not ToolPermission.CONFIRM:
-            continue
-        resolved = target.resolved
-        # Never allow memorizing filesystem root, user HOME, or a parent of HOME.
+    obligation: _Obligation,
+) -> PermissionRule | None:
+    capability = request.capability
+    if isinstance(obligation, _PathObligation):
+        path = obligation.path
+        resolved = path.resolved
         if _is_broad_root_or_home_dir(resolved):
-            continue
-        is_dir_target = resolved.is_dir() or (
-            request.tool_name in ("glob", "grep") and not resolved.is_file()
-        )
-        pattern = f"{resolved.as_posix()}/**" if is_dir_target else resolved.as_posix()
-        path_rules.append(
-            ToolPathRule(
-                rule_id="session.allow_path",
-                action=ToolPermission.ALLOW,
-                ops=ops,
-                pattern=pattern,
-                reason=f"allowed {pattern} for this session",
+            return None
+        if capability is ToolCapability.READ_FILE:
+            if path.is_dir:
+                return None
+            pattern = resolved.as_posix()
+        elif capability is ToolCapability.READ_TREE:
+            pattern = (
+                f"{resolved.as_posix()}/**" if path.is_dir else resolved.as_posix()
             )
+        elif capability is ToolCapability.WRITE_FILE:
+            if path.is_dir:
+                return None
+            pattern = resolved.as_posix()
+        elif capability is ToolCapability.SHELL:
+            if not path.is_dir:
+                return None
+            pattern = f"{resolved.as_posix()}/**"
+        else:
+            return None
+        return PermissionRule(
+            rule_id="session.allow_path",
+            result=ToolPermission.ALLOW,
+            condition=PathCondition(ops=obligation.ops, pattern=pattern),
+            reason=f"allowed {pattern} for this session",
         )
-    return tuple(path_rules)
+    if isinstance(obligation, _ShellObligation):
+        if capability is not ToolCapability.SHELL:
+            return None
+        command = request.shell_command
+        if command is None or not command.strip():
+            return None
+        exact = command.strip()
+        return PermissionRule(
+            rule_id="session.allow_shell",
+            result=ToolPermission.ALLOW,
+            condition=ShellCondition(
+                pattern=rf"\A\s*{re.escape(exact)}\s*\Z"
+            ),
+            reason="allowed exact shell command for this session",
+        )
+    if capability is not ToolCapability.MCP_CALL:
+        return None
+    if not request.mcp_server or not request.mcp_tool:
+        return None
+    pattern = f"{request.mcp_server}/{request.mcp_tool}"
+    return PermissionRule(
+        rule_id="session.allow_mcp",
+        result=ToolPermission.ALLOW,
+        condition=McpCondition(pattern=pattern),
+        reason=f"allowed {pattern} for this session",
+    )
 
 
-def derive_tool_session_allow_rules(
+def derive_tool_session_allow(
     request: ToolPermissionRequest,
     decision: ToolPermissionDecision,
     *,
     approval: ApprovalMode = ApprovalMode.CONFIRM,
-    shell_rules: tuple[ToolShellRule, ...] = (),
-    default_tool_path_ruleset: ToolPermissionRuleSet | None = None,
-) -> ToolPermissionRuleSet:
-    """Derive exact, conservative session-scoped ALLOW rules for a CONFIRM call.
+    rules: PermissionRuleSet = EMPTY_PERMISSION_RULE_SET,
+) -> ToolSessionAllow | None:
+    """Derive exact session allows for the tool that requested confirmation.
 
-    Principle: remember only what was requested — exact file paths for files
-    (never widening to a parent directory), target directories for directory
-    calls (forbidding filesystem root and HOME), and exact ``server/tool`` for
-    MCP. High-risk shell commands and sensitive files are never memorized.
+    Only memorizable default-confirmed obligations are remembered. Directory
+    trees are generated only for ``READ_TREE`` and ``SHELL`` workdir; file-only
+    tools pointing at a directory never create a session allow.
     """
-    if decision.action is not ToolPermission.CONFIRM or decision.rule_id in _NON_MEMORIZABLE_RULES:
-        return EMPTY_TOOL_PERMISSION_RULES
-
-    default = (
-        default_tool_path_ruleset
-        if default_tool_path_ruleset is not None
-        else default_tool_path_rules()
+    if decision.result is not ToolPermission.CONFIRM or not decision.memorizable:
+        return None
+    derived: list[PermissionRule] = []
+    for obligation, obligation_decision in _evaluate_obligations(
+        request, rules, approval
+    ):
+        if obligation_decision.result is not ToolPermission.CONFIRM:
+            continue
+        rule = _session_rule_for_obligation(request, obligation)
+        if rule is not None:
+            derived.append(rule)
+    unique = tuple(dict.fromkeys(derived))
+    if not unique:
+        return None
+    return ToolSessionAllow(
+        tool_name=request.tool_name,
+        rules=PermissionRuleSet(rules=unique),
     )
-
-    if request.capability is ToolCapability.EXEC_SHELL:
-        cmd_dec = _check_tool_shell(
-            request.shell_command, EMPTY_TOOL_PERMISSION_RULES, shell_rules, approval=approval
-        )
-        if cmd_dec.rule_id in _NON_MEMORIZABLE_RULES:
-            return EMPTY_TOOL_PERMISSION_RULES
-        cmd_rules: tuple[ToolShellRule, ...] = ()
-        if (
-            cmd_dec.action is ToolPermission.CONFIRM
-            and request.shell_command
-            and request.shell_command.strip()
-        ):
-            exact = request.shell_command.strip()
-            cmd_rules = (
-                ToolShellRule(
-                    rule_id="session.allow_shell",
-                    action=ToolPermission.ALLOW,
-                    pattern=rf"\A\s*{re.escape(exact)}\s*\Z",
-                    reason="allowed exact shell command for this session",
-                ),
-            )
-        path_rules = _tool_path_allow_rules(request, default)
-        if not cmd_rules and not path_rules:
-            return EMPTY_TOOL_PERMISSION_RULES
-        return ToolPermissionRuleSet(paths=path_rules, shell=cmd_rules)
-
-    if request.capability is ToolCapability.MCP_CALL and request.mcp_server and request.mcp_tool:
-        pattern = f"{request.mcp_server}/{request.mcp_tool}"
-        return ToolPermissionRuleSet(
-            mcp=(
-                ToolMcpRule(
-                    rule_id="session.allow_mcp",
-                    action=ToolPermission.ALLOW,
-                    pattern=pattern,
-                    reason=f"allowed {pattern} for this session",
-                ),
-            )
-        )
-
-    path_rules = _tool_path_allow_rules(request, default)
-    if not path_rules:
-        return EMPTY_TOOL_PERMISSION_RULES
-    return ToolPermissionRuleSet(paths=path_rules)

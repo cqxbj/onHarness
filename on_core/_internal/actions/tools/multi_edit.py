@@ -132,7 +132,7 @@ MULTI_EDIT_TOOL = Tool(
         "required": ["path", "edits"],
     },
     func=multi_edit_file,
-    capability=ToolCapability.WRITE_FS,
+    capability=ToolCapability.WRITE_FILE,
     path_args=("path",),
     allow_in_subagent=True,
 )

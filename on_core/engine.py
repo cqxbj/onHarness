@@ -170,7 +170,7 @@ def _permission_decision_view(
 ) -> views.PermissionDecisionOutput:
     """Project one internal permission decision to the public view."""
     return views.PermissionDecisionOutput(
-        action=decision.action.value,
+        action=decision.result.value,
         stage=decision.stage,
         reason=decision.reason,
         rule_id=decision.rule_id,

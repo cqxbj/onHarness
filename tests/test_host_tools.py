@@ -202,27 +202,27 @@ async def test_host_tools_are_session_snapshotted_with_permission_classes(tmp_pa
         )
         assert read_req.capability is ToolCapability.HOST_READ
         assert (
-            decide_tool_permission(read_req, approval=ApprovalMode.PLAN).action
+            decide_tool_permission(read_req, approval=ApprovalMode.PLAN).result
             is ToolPermission.ALLOW
         )
         assert (
-            decide_tool_permission(read_req, approval=ApprovalMode.CONFIRM).action
+            decide_tool_permission(read_req, approval=ApprovalMode.CONFIRM).result
             is ToolPermission.ALLOW
         )
         assert (
-            decide_tool_permission(read_req, approval=ApprovalMode.AUTO).action
+            decide_tool_permission(read_req, approval=ApprovalMode.AUTO).result
             is ToolPermission.ALLOW
         )
         assert (
-            decide_tool_permission(action_req, approval=ApprovalMode.PLAN).action
+            decide_tool_permission(action_req, approval=ApprovalMode.PLAN).result
             is ToolPermission.DENY
         )
         assert (
-            decide_tool_permission(action_req, approval=ApprovalMode.CONFIRM).action
+            decide_tool_permission(action_req, approval=ApprovalMode.CONFIRM).result
             is ToolPermission.CONFIRM
         )
         assert (
-            decide_tool_permission(action_req, approval=ApprovalMode.AUTO).action
+            decide_tool_permission(action_req, approval=ApprovalMode.AUTO).result
             is ToolPermission.ALLOW
         )
 

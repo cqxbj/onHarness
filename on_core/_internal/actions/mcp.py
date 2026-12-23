@@ -830,6 +830,10 @@ class McpManager:
         """Whether ``server`` is configured with ``auto_approve=True``."""
         return any(cfg.name == server and cfg.auto_approve for cfg in self._configs)
 
+    def auto_approved_servers(self) -> tuple[str, ...]:
+        """Names of configured MCP servers with ``auto_approve=True``."""
+        return tuple(cfg.name for cfg in self._configs if cfg.auto_approve)
+
     def list_tools(
         self,
         *,

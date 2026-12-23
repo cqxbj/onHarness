@@ -7,6 +7,8 @@ shared by the decision engine (``permissions_decision.py``) and the store
 
 from __future__ import annotations
 
+import fnmatch
+import glob
 import os
 import re
 import tempfile
@@ -16,7 +18,7 @@ from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 
-from ..state.types import ToolCapability, ToolPermission
+from ..state.types import ToolPermission
 
 # ===========================================================================
 # Rule model
@@ -31,14 +33,13 @@ class ToolPathOp(str, Enum):
 
 
 @dataclass(frozen=True, slots=True)
-class ToolPathRule:
-    rule_id: str
-    action: ToolPermission
+class PathCondition:
+    """A rule matches path targets for the listed operation scope."""
+
     ops: ToolPathOp
     pattern: str
-    reason: str
-    # Resolved pattern parts cached when the rule is created; excluded from
-    # equality/serialization because they are derived from ``pattern``.
+    # Resolved pattern parts cached when the condition is created; excluded
+    # from equality/serialization because they derive from ``pattern``.
     _match_data: tuple[tuple[str, ...], bool] | None = field(
         init=False, default=None, repr=False, compare=False
     )
@@ -61,43 +62,150 @@ class ToolPathRule:
         parts = tuple(p.casefold() for p in base.parts)
         object.__setattr__(self, "_match_data", (parts, is_tree))
 
+    def matches(self, ops: ToolPathOp, resolved: Path) -> bool:
+        """Whether this condition applies to ``ops`` and matches ``resolved``."""
+        if self.ops is not ToolPathOp.ANY and self.ops is not ops:
+            return False
+        match_data = self._match_data
+        if match_data is None:
+            return False
+        base_parts, is_tree = match_data
+        # Case-insensitive comparison on resolved paths (handles macOS symlinks).
+        t_parts = tuple(p.casefold() for p in resolved.parts)
+        if is_tree:
+            return len(t_parts) >= len(base_parts) and t_parts[: len(base_parts)] == base_parts
+        return t_parts == base_parts
+
 
 @dataclass(frozen=True, slots=True)
-class ToolShellRule:
-    rule_id: str
-    action: ToolPermission
+class ShellCondition:
+    """A rule matches shell commands with a compiled regex."""
+
     pattern: str
+
+    def matches(self, command: str | None) -> bool:
+        if not command or not self.pattern:
+            return False
+        return re.search(self.pattern, command, re.IGNORECASE) is not None
+
+
+@dataclass(frozen=True, slots=True)
+class McpCondition:
+    """A rule matches an MCP ``server/tool`` key."""
+
+    pattern: str
+
+    def matches(self, key: str) -> bool:
+        if not self.pattern or not key:
+            return False
+        return fnmatch.fnmatchcase(key.casefold(), self.pattern.casefold())
+
+
+RuleCondition = PathCondition | ShellCondition | McpCondition
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionRule:
+    """One rule used by both global policy and session allows."""
+
+    rule_id: str
+    result: ToolPermission
+    condition: RuleCondition
     reason: str
 
 
 @dataclass(frozen=True, slots=True)
-class ToolMcpRule:
-    rule_id: str
-    action: ToolPermission
-    pattern: str
-    reason: str
+class PermissionRuleSet:
+    """An ordered set of permission rules (shared by global and session sides)."""
+
+    rules: tuple[PermissionRule, ...] = ()
 
 
-@dataclass(frozen=True, slots=True)
-class ToolPermissionRuleSet:
-    paths: tuple[ToolPathRule, ...] = ()
-    shell: tuple[ToolShellRule, ...] = ()
-    mcp: tuple[ToolMcpRule, ...] = ()
+EMPTY_PERMISSION_RULE_SET = PermissionRuleSet()
 
 
-EMPTY_TOOL_PERMISSION_RULES = ToolPermissionRuleSet()
-
-
-def merge_tool_permission_rules(
-    existing: ToolPermissionRuleSet,
-    added: ToolPermissionRuleSet,
-) -> ToolPermissionRuleSet:
-    """Combine two tool permission rule sets, preserving order and deduplicating."""
-    return ToolPermissionRuleSet(
-        paths=tuple(dict.fromkeys((*existing.paths, *added.paths))),
-        shell=tuple(dict.fromkeys((*existing.shell, *added.shell))),
-        mcp=tuple(dict.fromkeys((*existing.mcp, *added.mcp))),
+def merge_permission_rule_sets(
+    existing: PermissionRuleSet,
+    added: PermissionRuleSet,
+) -> PermissionRuleSet:
+    """Combine two rule sets, preserving order and deduplicating exact rules."""
+    return PermissionRuleSet(
+        rules=tuple(dict.fromkeys((*existing.rules, *added.rules))),
     )
+
+
+def build_global_rules(
+    *,
+    path_rules: Sequence[PermissionRule] = (),
+    shell_rules: Sequence[PermissionRule] = (),
+    mcp_auto_approved_servers: Sequence[str] = (),
+) -> PermissionRuleSet:
+    """Build the full global rule set (never filtered by the current request).
+
+    MCP server ``auto_approve`` configuration is materialized as ordinary
+    ``ALLOW`` rules matching ``server/*`` so MCP rules share the same shape and
+    evaluation path as path and shell rules.
+    """
+    rules: list[PermissionRule] = [*path_rules, *shell_rules]
+    seen_servers: set[str] = set()
+    for server in mcp_auto_approved_servers:
+        if not server or server in seen_servers:
+            continue
+        seen_servers.add(server)
+        pattern = f"{glob.escape(server)}/*"
+        rules.append(
+            PermissionRule(
+                rule_id="default.mcp_auto_approve",
+                result=ToolPermission.ALLOW,
+                condition=McpCondition(pattern=pattern),
+                reason=f"auto-approved MCP server: {server}",
+            )
+        )
+    return PermissionRuleSet(tuple(rules))
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSessionAllow:
+    """One exact tool's remembered session allow rules."""
+
+    tool_name: str
+    rules: PermissionRuleSet = EMPTY_PERMISSION_RULE_SET
+
+
+@dataclass(frozen=True, slots=True)
+class SessionAllows:
+    """Session approvals grouped by the exact tool that requested them."""
+
+    entries: tuple[ToolSessionAllow, ...] = ()
+
+    def for_tool(self, tool_name: str) -> PermissionRuleSet:
+        """Return only this tool's session allows (never another tool's)."""
+        rules = EMPTY_PERMISSION_RULE_SET
+        for entry in self.entries:
+            if entry.tool_name == tool_name:
+                rules = merge_permission_rule_sets(rules, entry.rules)
+        return rules
+
+
+EMPTY_SESSION_ALLOWS = SessionAllows()
+
+
+def merge_tool_session_allow(
+    existing: SessionAllows,
+    added: ToolSessionAllow,
+) -> SessionAllows:
+    """Merge one tool's rules into the session allow map without cross-tool leaks."""
+    for index, entry in enumerate(existing.entries):
+        if entry.tool_name == added.tool_name:
+            merged = merge_permission_rule_sets(entry.rules, added.rules)
+            if merged == entry.rules:
+                return existing
+            entries = list(existing.entries)
+            entries[index] = ToolSessionAllow(entry.tool_name, merged)
+            return SessionAllows(tuple(entries))
+    if added.rules == EMPTY_PERMISSION_RULE_SET:
+        return existing
+    return SessionAllows((*existing.entries, added))
 
 
 def _is_broad_root_or_home_dir(resolved: Path) -> bool:
@@ -179,32 +287,33 @@ def default_tool_permissions_config() -> dict[str, object]:
     }
 
 
-def default_tool_path_rules(
+def default_policy_path_rules(
     *,
     read_only_roots: Sequence[Path] = (),
-) -> ToolPermissionRuleSet:
-    """Return built-in default path rules (commands live in ``permissions.json``)."""
+) -> tuple[PermissionRule, ...]:
+    """Return built-in global policy path rules (commands live in ``permissions.json``)."""
     allow_any = tuple(
-        ToolPathRule(
+        PermissionRule(
             rule_id="default.exempt_outside",
-            action=ToolPermission.ALLOW,
-            ops=ToolPathOp.ANY,
-            pattern=pattern,
+            result=ToolPermission.ALLOW,
+            condition=PathCondition(ops=ToolPathOp.ANY, pattern=pattern),
             reason="exempt outside path",
         )
         for pattern in _default_allow_paths()
     )
     allow_read = tuple(
-        ToolPathRule(
+        PermissionRule(
             rule_id="default.session_outputs",
-            action=ToolPermission.ALLOW,
-            ops=ToolPathOp.READ,
-            pattern=f"{Path(root).expanduser().resolve().as_posix()}/**",
+            result=ToolPermission.ALLOW,
+            condition=PathCondition(
+                ops=ToolPathOp.READ,
+                pattern=f"{Path(root).expanduser().resolve().as_posix()}/**",
+            ),
             reason="session tool outputs directory",
         )
         for root in read_only_roots
     )
-    return ToolPermissionRuleSet(paths=(*allow_any, *allow_read))
+    return (*allow_any, *allow_read)
 
 
 def default_tool_permissions_shell() -> dict[str, tuple[str, ...]]:
@@ -216,32 +325,6 @@ def default_tool_permissions_shell() -> dict[str, tuple[str, ...]]:
         action.value: tuple(str(x) for x in raw_cmds.get(action.value, ()))
         for action in _CONFIG_ACTIONS
     }
-
-
-_CAPABILITY_OPS: dict[ToolCapability, tuple[ToolPathOp, ...]] = {
-    ToolCapability.READ_FS: (ToolPathOp.READ, ToolPathOp.ANY),
-    ToolCapability.WRITE_FS: (ToolPathOp.WRITE, ToolPathOp.ANY),
-    ToolCapability.EXEC_SHELL: (ToolPathOp.EXEC, ToolPathOp.ANY),
-}
-
-
-def match_tool_path_rule(
-    rule: ToolPathRule,
-    capability: ToolCapability,
-    resolved: Path,
-) -> bool:
-    """Whether ``rule`` applies to ``capability`` and matches ``resolved``."""
-    if rule.ops not in _CAPABILITY_OPS.get(capability, ()):
-        return False
-    match_data = rule._match_data
-    if match_data is None:
-        return False
-    base_parts, is_tree = match_data
-    # Case-insensitive comparison on resolved paths (handles macOS symlinks).
-    t_parts = tuple(p.casefold() for p in resolved.parts)
-    if is_tree:
-        return len(t_parts) >= len(base_parts) and t_parts[: len(base_parts)] == base_parts
-    return t_parts == base_parts
 
 
 _CONFIG_ACTIONS = (
@@ -366,9 +449,9 @@ def _compile_shell_section(
     rule_id_prefix: str = "config",
     warnings: list[str] | None = None,
     raw_patterns: dict[str, list[str]] | None = None,
-) -> tuple[ToolShellRule, ...]:
-    """Compile a shell-rules mapping into validated ``ToolShellRule`` items."""
-    shell_rules: list[ToolShellRule] = []
+) -> tuple[PermissionRule, ...]:
+    """Compile a shell-rules mapping into validated ``PermissionRule`` items."""
+    shell_rules: list[PermissionRule] = []
     for action in actions:
         entries = section.get(action.value)
         if entries is None:
@@ -405,10 +488,10 @@ def _compile_shell_section(
             if raw_patterns is not None:
                 raw_patterns.setdefault(action.value, []).append(pattern)
             shell_rules.append(
-                ToolShellRule(
+                PermissionRule(
                     rule_id=f"{rule_id_prefix}.command_{action.value}",
-                    action=action,
-                    pattern=compiled,
+                    result=action,
+                    condition=ShellCondition(pattern=compiled),
                     reason=f"configured shell rule {action.value}: {pattern}",
                 )
             )
@@ -434,13 +517,13 @@ def validate_tool_shell_pattern(action: str, raw_pattern: object) -> str:
 
 def compile_tool_shell_rules(
     shell_rules: Mapping[str, Sequence[str]],
-) -> tuple[ToolShellRule, ...]:
+) -> tuple[PermissionRule, ...]:
     """Compile an in-memory shell-rules mapping without touching disk."""
     return _compile_shell_section(shell_rules)
 
 
 @lru_cache(maxsize=1)
-def default_tool_strict_shell_rules() -> tuple[ToolShellRule, ...]:
+def default_tool_strict_shell_rules() -> tuple[PermissionRule, ...]:
     """Built-in ``deny`` / ``confirm`` command rules for missing config."""
     section = default_tool_permissions_config().get("shell")
     if not isinstance(section, Mapping):

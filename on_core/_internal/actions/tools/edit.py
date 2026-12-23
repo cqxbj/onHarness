@@ -90,7 +90,7 @@ EDIT_TOOL = Tool(
         "required": ["path", "oldString", "newString"],
     },
     func=edit_file,
-    capability=ToolCapability.WRITE_FS,
+    capability=ToolCapability.WRITE_FILE,
     path_args=("path",),
     allow_in_subagent=True,
 )
@@ -150,7 +150,7 @@ WRITE_TOOL = Tool(
         "required": ["path", "content"],
     },
     func=write_file,
-    capability=ToolCapability.WRITE_FS,
+    capability=ToolCapability.WRITE_FILE,
     path_args=("path",),
     allow_in_subagent=True,
 )

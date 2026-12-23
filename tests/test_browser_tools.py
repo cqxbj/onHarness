@@ -726,7 +726,7 @@ async def test_browser_tool_permissions_and_plan_mode_capability(tmp_path: Path)
                 snapshot_req,
                 approval=ApprovalMode.CONFIRM,
                 web_search_enabled=False,
-            ).action
+            ).result
             is ToolPermission.ALLOW
         )
         assert (
@@ -734,7 +734,7 @@ async def test_browser_tool_permissions_and_plan_mode_capability(tmp_path: Path)
                 snapshot_req,
                 approval=ApprovalMode.PLAN,
                 web_search_enabled=False,
-            ).action
+            ).result
             is ToolPermission.ALLOW
         )
 
@@ -746,7 +746,7 @@ async def test_browser_tool_permissions_and_plan_mode_capability(tmp_path: Path)
                 action_req,
                 approval=ApprovalMode.CONFIRM,
                 web_search_enabled=False,
-            ).action
+            ).result
             is ToolPermission.ALLOW
         )
         assert (
@@ -754,7 +754,7 @@ async def test_browser_tool_permissions_and_plan_mode_capability(tmp_path: Path)
                 action_req,
                 approval=ApprovalMode.PLAN,
                 web_search_enabled=False,
-            ).action
+            ).result
             is ToolPermission.DENY
         )
 
@@ -776,7 +776,7 @@ async def test_browser_tool_permissions_and_plan_mode_capability(tmp_path: Path)
                 list_req,
                 approval=ApprovalMode.PLAN,
                 web_search_enabled=False,
-            ).action
+            ).result
             is ToolPermission.ALLOW
         )
         assert (
@@ -784,7 +784,7 @@ async def test_browser_tool_permissions_and_plan_mode_capability(tmp_path: Path)
                 new_req,
                 approval=ApprovalMode.PLAN,
                 web_search_enabled=False,
-            ).action
+            ).result
             is ToolPermission.DENY
         )
         await session.close()

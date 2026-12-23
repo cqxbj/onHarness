@@ -20,14 +20,17 @@ from ...events import ToolCallSessionEvent, ToolResultSessionEvent
 from ..actions.tools import SessionToolView, Tool, ToolSchedule, spill_file_path
 from ..guards.hooks import HookDispatcher, PostToolUseHookEvent, PreToolUseHookEvent
 from ..guards.permissions_decision import (
+    ToolPermissionDecision,
     build_tool_permission_request,
     decide_tool_permission,
-    derive_tool_session_allow_rules,
+    derive_tool_session_allow,
 )
 from ..guards.permissions_rules import (
-    EMPTY_TOOL_PERMISSION_RULES,
-    ToolShellRule,
+    PermissionRule,
+    PermissionRuleSet,
+    build_global_rules,
     default_tool_strict_shell_rules,
+    merge_permission_rule_sets,
 )
 from ..input.messages import Messages, append_tool_result
 from ..state.constants import PARALLEL_TOOL_MAX, SUBAGENT_MAX_PARALLEL
@@ -38,10 +41,41 @@ from .session_bridge import SessionBridge
 CANCELLED_TOOL_RESULT = "Error: tool call cancelled before it finished."
 
 
-def _active_shell_rules(session) -> tuple[ToolShellRule, ...]:
+def _active_shell_rules(session) -> tuple[PermissionRule, ...]:
     """Return the session's compiled shell rules, falling back to strict defaults."""
     rules = session.shell_rules()
     return rules if rules is not None else default_tool_strict_shell_rules()
+
+
+def _global_rules(session) -> PermissionRuleSet:
+    """Build the full global rule set (defaults + active shell + MCP auto-approve)."""
+    return build_global_rules(
+        path_rules=session.policy_path_rules,
+        shell_rules=_active_shell_rules(session),
+        mcp_auto_approved_servers=session.mcp_auto_approved_servers(),
+    )
+
+
+def _effective_rules(session, tool_name: str) -> PermissionRuleSet:
+    return merge_permission_rule_sets(
+        _global_rules(session),
+        session.session_allows.for_tool(tool_name),
+    )
+
+
+def _decide_current_permission(
+    session,
+    request,
+) -> tuple[ToolPermissionDecision, PermissionRuleSet]:
+    """Single loop-side evaluation path used before and inside confirm_lock."""
+    effective_rules = _effective_rules(session, request.tool_name)
+    decision = decide_tool_permission(
+        request,
+        approval=session.approval_mode,
+        web_search_enabled=session.web_search_enabled,
+        rules=effective_rules,
+    )
+    return decision, effective_rules
 
 
 async def process_tool_calls(
@@ -252,39 +286,25 @@ async def authorize_tool_call(
     bridge: SessionBridge,
 ) -> str | None:
     """Evaluate permission and ask for confirmation; return denial text or None."""
-    # 1. Collect the session's permission context.
-    approval = session.approval_mode
-    default_ruleset = session.default_tool_path_ruleset
+    # 1. Normalize this tool call into one permission request.
     request = build_tool_permission_request(
         tool,
         tool_args,
         session.workspace,
         workspace_is_resolved=True,
     )
-    mcp_auto_approved = bool(
-        request.mcp_server and session.is_mcp_server_auto_approved(request.mcp_server)
-    )
 
-    # 2. Evaluate the permission decision through the pure decision engine.
-    session_shell_rules = _active_shell_rules(session)
-    decision = decide_tool_permission(
-        request,
-        approval=approval,
-        web_search_enabled=session.web_search_enabled,
-        session_allows=session.session_allows,
-        shell_rules=session_shell_rules,
-        default_tool_path_ruleset=default_ruleset,
-        mcp_auto_approved=mcp_auto_approved,
-    )
+    # 2. Evaluate through the single loop-side decision path.
+    decision, effective_rules = _decide_current_permission(session, request)
 
     # 3. DENY: return an error text to the model.
-    if decision.action is ToolPermission.DENY:
+    if decision.result is ToolPermission.DENY:
         if decision.rule_id.startswith("mode."):
             return f"Error: {decision.reason}"
         return f"Error: tool '{tool.name}' denied: {decision.reason}"
 
     # 4. ALLOW: run without asking the user.
-    if decision.action is ToolPermission.ALLOW:
+    if decision.result is ToolPermission.ALLOW:
         return None
 
     # 5. CONFIRM: serialize confirmation per session and re-check policy
@@ -292,24 +312,12 @@ async def authorize_tool_call(
     #    call immediately allows waiting calls without prompting again.
     async with session.confirm_lock:
         approval = session.approval_mode
-        mcp_auto_approved = bool(
-            request.mcp_server and session.is_mcp_server_auto_approved(request.mcp_server)
-        )
-        session_shell_rules = _active_shell_rules(session)
-        decision = decide_tool_permission(
-            request,
-            approval=approval,
-            web_search_enabled=session.web_search_enabled,
-            session_allows=session.session_allows,
-            shell_rules=session_shell_rules,
-            default_tool_path_ruleset=default_ruleset,
-            mcp_auto_approved=mcp_auto_approved,
-        )
-        if decision.action is ToolPermission.DENY:
+        decision, effective_rules = _decide_current_permission(session, request)
+        if decision.result is ToolPermission.DENY:
             if decision.rule_id.startswith("mode."):
                 return f"Error: {decision.reason}"
             return f"Error: tool '{tool.name}' denied: {decision.reason}"
-        if decision.action is ToolPermission.ALLOW:
+        if decision.result is ToolPermission.ALLOW:
             return None
 
         try:
@@ -327,14 +335,13 @@ async def authorize_tool_call(
         if user_choice != "allow_session":
             return "The user declined this tool call. Consider another approach or ask the user."
 
-        added = derive_tool_session_allow_rules(
+        added = derive_tool_session_allow(
             request,
             decision,
             approval=approval,
-            shell_rules=session_shell_rules,
-            default_tool_path_ruleset=default_ruleset,
+            rules=effective_rules,
         )
-        if added != EMPTY_TOOL_PERMISSION_RULES and session.on_session_allow is not None:
+        if added is not None and session.on_session_allow is not None:
             session.on_session_allow(added)
         return None
 
@@ -461,10 +468,11 @@ def validate_tool_args(
             return message if message.startswith("Error:") else f"Error: {message}"
 
     # Validate declared absolute paths as-is; never rewrite them against cwd.
-    if not tool.path_args:
+    path_args = tool.path_args
+    if not path_args:
         return None
     required_set = set(required_keys)
-    for arg_name in tool.path_args:
+    for arg_name in path_args:
         raw = args.get(arg_name)
         if raw is None:
             if properties and arg_name not in required_set:

@@ -10,9 +10,8 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TypeVar
 
 from ..primitives import persistence as _persistence
 from ..primitives.persistence import write_json
@@ -24,19 +23,22 @@ from .permissions_decision import (
 )
 from .permissions_rules import (
     _CONFIG_ACTIONS,
-    EMPTY_TOOL_PERMISSION_RULES,
-    ToolMcpRule,
+    EMPTY_PERMISSION_RULE_SET,
+    EMPTY_SESSION_ALLOWS,
+    McpCondition,
+    PathCondition,
+    PermissionRule,
+    PermissionRuleSet,
+    SessionAllows,
+    ShellCondition,
     ToolPathOp,
-    ToolPathRule,
-    ToolPermissionRuleSet,
-    ToolShellRule,
+    ToolSessionAllow,
     _compile_shell_section,
     _is_broad_root_or_home_dir,
     compile_tool_shell_rules,
     default_tool_permissions_config,
     default_tool_permissions_shell,
     default_tool_strict_shell_rules,
-    merge_tool_permission_rules,
     validate_tool_shell_pattern,
 )
 
@@ -46,108 +48,21 @@ from .permissions_rules import (
 
 
 _SESSION_ALLOW_SECTIONS = frozenset({"paths", "shell", "mcp"})
-
+_SESSION_ENTRY_FIELDS = frozenset({"tool", "rules"})
+_SESSION_RULE_FIELDS = frozenset({"rule_id", "result", "condition", "reason"})
 _SESSION_PATH_RULE_FIELDS = frozenset({"rule_id", "action", "ops", "pattern", "reason"})
-
 _SESSION_SHELL_OR_MCP_RULE_FIELDS = frozenset({"rule_id", "action", "pattern", "reason"})
 
 
-def encode_session_allow_rules(
-    rules: ToolPermissionRuleSet,
-) -> dict[str, object]:
-    """Encode session-scoped allow rules into an archive JSON mapping."""
-    return {
-        "paths": [
-            {
-                "rule_id": rule.rule_id,
-                "action": rule.action.value,
-                "ops": rule.ops.value,
-                "pattern": rule.pattern,
-                "reason": rule.reason,
-            }
-            for rule in rules.paths
-        ],
-        "shell": [
-            {
-                "rule_id": rule.rule_id,
-                "action": rule.action.value,
-                "pattern": rule.pattern,
-                "reason": rule.reason,
-            }
-            for rule in rules.shell
-        ],
-        "mcp": [
-            {
-                "rule_id": rule.rule_id,
-                "action": rule.action.value,
-                "pattern": rule.pattern,
-                "reason": rule.reason,
-            }
-            for rule in rules.mcp
-        ],
-    }
-
-
-def _require_session_rule_mapping(
-    value: object,
-    location: str,
-    allowed_fields: frozenset[str],
-) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{location} must be an object")
-    unknown_fields = sorted(set(value) - allowed_fields)
-    if unknown_fields:
-        unknown_text = ", ".join(unknown_fields)
-        raise ValueError(f"{location} has unknown field(s): {unknown_text}")
-    return value
-
-
-def _require_session_rule_text(
-    rule: Mapping[str, object],
-    field_name: str,
-    location: str,
-) -> str:
-    value = rule.get(field_name)
+def _validate_session_tool_name(value: object, location: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{location}.{field_name} must be a non-empty string")
+        raise ValueError(f"{location}.tool must be a non-empty string")
+    if value != value.strip() or any(ch.isspace() for ch in value) or "\x00" in value:
+        raise ValueError(f"{location}.tool must be an exact tool name without whitespace")
     return value
 
 
-def _decode_session_allow_action(
-    rule: Mapping[str, object],
-    location: str,
-) -> ToolPermission:
-    action = rule.get("action")
-    if action != ToolPermission.ALLOW.value:
-        raise ValueError(f"{location}.action must be 'allow'")
-    return ToolPermission.ALLOW
-
-
-def _decode_session_rule_common(
-    value: object,
-    location: str,
-    allowed_fields: frozenset[str],
-) -> tuple[Mapping[str, object], str, ToolPermission, str]:
-    rule = _require_session_rule_mapping(value, location, allowed_fields)
-    rule_id = _require_session_rule_text(rule, "rule_id", location)
-    action = _decode_session_allow_action(rule, location)
-    reason = _require_session_rule_text(rule, "reason", location)
-    return rule, rule_id, action, reason
-
-
-def _decode_session_path_rule(value: object, location: str) -> ToolPathRule:
-    rule, rule_id, action, reason = _decode_session_rule_common(
-        value, location, _SESSION_PATH_RULE_FIELDS
-    )
-    allowed_ops = ", ".join(op.value for op in ToolPathOp)
-    raw_ops = rule.get("ops")
-    if not isinstance(raw_ops, str):
-        raise ValueError(f"{location}.ops must be one of: {allowed_ops}")
-    try:
-        ops = ToolPathOp(raw_ops)
-    except ValueError as exc:
-        raise ValueError(f"{location}.ops must be one of: {allowed_ops}") from exc
-    pattern = _require_session_rule_text(rule, "pattern", location)
+def _validate_path_pattern(pattern: str, location: str) -> None:
     if "\x00" in pattern:
         raise ValueError(f"{location}.pattern must not contain NUL bytes")
     is_tree_pattern = pattern.endswith("/**")
@@ -165,92 +80,297 @@ def _decode_session_path_rule(value: object, location: str) -> ToolPathRule:
         raise ValueError(
             f"{location}.pattern must not allow the filesystem root, home, or its parent"
         )
-    return ToolPathRule(
-        rule_id=rule_id,
-        action=action,
-        ops=ops,
-        pattern=pattern,
-        reason=reason,
-    )
 
 
-def _decode_session_shell_rule(value: object, location: str) -> ToolShellRule:
-    rule, rule_id, action, reason = _decode_session_rule_common(
-        value, location, _SESSION_SHELL_OR_MCP_RULE_FIELDS
-    )
-    pattern = _require_session_rule_text(rule, "pattern", location)
+def _validate_session_path_scope(
+    ops: ToolPathOp,
+    pattern: str,
+    location: str,
+) -> None:
+    _validate_path_pattern(pattern, location)
+    if pattern.endswith("/**") and ops not in (ToolPathOp.READ, ToolPathOp.EXEC):
+        raise ValueError(
+            f"{location}.pattern directory tree requires ops='read' or 'exec'"
+        )
+
+
+def _validate_shell_pattern(pattern: str, location: str) -> None:
+    if not pattern:
+        raise ValueError(f"{location}.pattern must be a non-empty string")
     try:
         re.compile(pattern, re.IGNORECASE)
     except re.error as exc:
         raise ValueError(f"{location}.pattern must be a valid regex: {exc}") from exc
-    return ToolShellRule(
-        rule_id=rule_id,
-        action=action,
-        pattern=pattern,
-        reason=reason,
-    )
 
 
-def _decode_session_mcp_rule(value: object, location: str) -> ToolMcpRule:
-    rule, rule_id, action, reason = _decode_session_rule_common(
-        value, location, _SESSION_SHELL_OR_MCP_RULE_FIELDS
-    )
-    pattern = _require_session_rule_text(rule, "pattern", location)
-    server_name, separator, tool_name = pattern.partition("/")
-    if not separator or not server_name.strip() or not tool_name.strip():
+def _validate_mcp_pattern(pattern: str, location: str) -> None:
+    if not pattern:
+        raise ValueError(f"{location}.pattern must be a non-empty string")
+    server_name, separator, mcp_tool = pattern.partition("/")
+    if not separator or not server_name.strip() or not mcp_tool.strip():
         raise ValueError(f"{location}.pattern must be a non-empty 'server/tool' string")
     if any(character in pattern for character in "*?[]"):
         raise ValueError(f"{location}.pattern must not contain wildcard characters")
-    return ToolMcpRule(
+
+
+def _encode_condition(condition: object, location: str) -> dict[str, object]:
+    if isinstance(condition, PathCondition):
+        _validate_session_path_scope(condition.ops, condition.pattern, location)
+        return {
+            "type": "path",
+            "ops": condition.ops.value,
+            "pattern": condition.pattern,
+        }
+    if isinstance(condition, ShellCondition):
+        _validate_shell_pattern(condition.pattern, location)
+        return {"type": "shell", "pattern": condition.pattern}
+    if isinstance(condition, McpCondition):
+        _validate_mcp_pattern(condition.pattern, location)
+        return {"type": "mcp", "pattern": condition.pattern}
+    raise ValueError(f"{location}.condition has unsupported type {type(condition).__name__}")
+
+
+def _encode_session_rule(rule: PermissionRule, location: str) -> dict[str, object]:
+    if not isinstance(rule, PermissionRule):
+        raise ValueError(f"{location} must be a PermissionRule")
+    if rule.result is not ToolPermission.ALLOW:
+        raise ValueError(f"{location}.result must be 'allow'")
+    return {
+        "rule_id": rule.rule_id,
+        "result": rule.result.value,
+        "condition": _encode_condition(rule.condition, location),
+        "reason": rule.reason,
+    }
+
+
+def encode_session_allows(allows: SessionAllows) -> list[dict[str, object]]:
+    """Encode tool-scoped session allows into an archive JSON list."""
+    encoded: list[dict[str, object]] = []
+    seen_tools: set[str] = set()
+    for entry in allows.entries:
+        tool_name = _validate_session_tool_name(entry.tool_name, "session_allows")
+        if tool_name in seen_tools:
+            raise ValueError(f"session_allows has duplicate tool '{tool_name}'")
+        seen_tools.add(tool_name)
+        if entry.rules == EMPTY_PERMISSION_RULE_SET:
+            continue
+        rules = [
+            _encode_session_rule(rule, f"session_allows[{tool_name}].rules[{index}]")
+            for index, rule in enumerate(entry.rules.rules)
+        ]
+        encoded.append({"tool": tool_name, "rules": rules})
+    return encoded
+
+
+def _require_mapping(
+    value: object,
+    location: str,
+    allowed_fields: frozenset[str] | None = None,
+    required_fields: frozenset[str] = frozenset(),
+) -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{location} must be an object")
+    if allowed_fields is not None:
+        unknown_fields = sorted(set(value) - allowed_fields)
+        if unknown_fields:
+            unknown_text = ", ".join(unknown_fields)
+            raise ValueError(f"{location} has unknown field(s): {unknown_text}")
+    for field_name in sorted(required_fields):
+        if field_name not in value:
+            raise ValueError(f"{location}.{field_name} is required")
+    return value
+
+
+def _require_text(rule: Mapping[str, object], field_name: str, location: str) -> str:
+    value = rule.get(field_name)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{location}.{field_name} must be a non-empty string")
+    return value
+
+
+def _decode_condition(
+    value: object,
+    location: str,
+) -> PathCondition | ShellCondition | McpCondition:
+    condition = _require_mapping(value, location)
+    kind = condition.get("type")
+    if kind == "path":
+        _require_mapping(
+            condition,
+            location,
+            frozenset({"type", "ops", "pattern"}),
+            frozenset({"ops", "pattern"}),
+        )
+        allowed_ops = ", ".join(op.value for op in ToolPathOp)
+        raw_ops = condition.get("ops")
+        if not isinstance(raw_ops, str):
+            raise ValueError(f"{location}.ops must be one of: {allowed_ops}")
+        try:
+            ops = ToolPathOp(raw_ops)
+        except ValueError as exc:
+            raise ValueError(f"{location}.ops must be one of: {allowed_ops}") from exc
+        pattern = _require_text(condition, "pattern", location)
+        _validate_session_path_scope(ops, pattern, location)
+        return PathCondition(ops=ops, pattern=pattern)
+    if kind == "shell":
+        _require_mapping(
+            condition,
+            location,
+            frozenset({"type", "pattern"}),
+            frozenset({"pattern"}),
+        )
+        pattern = _require_text(condition, "pattern", location)
+        _validate_shell_pattern(pattern, location)
+        return ShellCondition(pattern=pattern)
+    if kind == "mcp":
+        _require_mapping(
+            condition,
+            location,
+            frozenset({"type", "pattern"}),
+            frozenset({"pattern"}),
+        )
+        pattern = _require_text(condition, "pattern", location)
+        _validate_mcp_pattern(pattern, location)
+        return McpCondition(pattern=pattern)
+    raise ValueError(f"{location}.type must be one of: path, shell, mcp")
+
+
+def _decode_session_rule(value: object, location: str) -> PermissionRule:
+    rule = _require_mapping(
+        value,
+        location,
+        _SESSION_RULE_FIELDS,
+        _SESSION_RULE_FIELDS,
+    )
+    rule_id = _require_text(rule, "rule_id", location)
+    raw_result = rule.get("result")
+    if raw_result != ToolPermission.ALLOW.value:
+        raise ValueError(f"{location}.result must be 'allow'")
+    condition = _decode_condition(rule.get("condition"), f"{location}.condition")
+    reason = _require_text(rule, "reason", location)
+    return PermissionRule(
         rule_id=rule_id,
-        action=action,
-        pattern=pattern,
+        result=ToolPermission.ALLOW,
+        condition=condition,
         reason=reason,
     )
 
 
-def _decode_session_allow_section(
-    raw: Mapping[str, object],
-    section_name: str,
-    decode_rule: Callable[[object, str], _DecodedSessionRule],
-) -> tuple[_DecodedSessionRule, ...]:
-    if section_name not in raw:
-        return ()
-    section_values = raw[section_name]
-    if not isinstance(section_values, (list, tuple)):
-        raise ValueError(f"session_allows.{section_name} must be a list")
-    return tuple(
-        decode_rule(item, f"session_allows.{section_name}[{index}]")
-        for index, item in enumerate(section_values)
+def _decode_session_entry(value: object, location: str) -> ToolSessionAllow:
+    entry = _require_mapping(value, location, _SESSION_ENTRY_FIELDS, frozenset({"tool"}))
+    tool_name = _validate_session_tool_name(entry["tool"], location)
+    raw_rules = entry.get("rules", [])
+    if not isinstance(raw_rules, (list, tuple)):
+        raise ValueError(f"{location}.rules must be a list")
+    rules = tuple(
+        _decode_session_rule(item, f"{location}.rules[{index}]")
+        for index, item in enumerate(raw_rules)
     )
+    return ToolSessionAllow(tool_name, PermissionRuleSet(tuple(dict.fromkeys(rules))))
 
 
-_DecodedSessionRule = TypeVar(
-    "_DecodedSessionRule",
-    ToolPathRule,
-    ToolShellRule,
-    ToolMcpRule,
-)
+def _validate_legacy_rule(
+    value: object,
+    location: str,
+    *,
+    kind: str,
+) -> None:
+    fields = (
+        _SESSION_PATH_RULE_FIELDS
+        if kind == "paths"
+        else _SESSION_SHELL_OR_MCP_RULE_FIELDS
+    )
+    rule = _require_mapping(value, location, fields)
+    _require_text(rule, "rule_id", location)
+    if rule.get("action") != ToolPermission.ALLOW.value:
+        raise ValueError(f"{location}.action must be 'allow'")
+    reason = _require_text(rule, "reason", location)
+    del reason
+    pattern = _require_text(rule, "pattern", location)
+    if kind == "paths":
+        allowed_ops = ", ".join(op.value for op in ToolPathOp)
+        raw_ops = rule.get("ops")
+        if not isinstance(raw_ops, str):
+            raise ValueError(f"{location}.ops must be one of: {allowed_ops}")
+        try:
+            ToolPathOp(raw_ops)
+        except ValueError as exc:
+            raise ValueError(f"{location}.ops must be one of: {allowed_ops}") from exc
+        _validate_path_pattern(pattern, location)
+    elif kind == "shell":
+        _validate_shell_pattern(pattern, location)
+    else:
+        _validate_mcp_pattern(pattern, location)
 
 
-def decode_session_allow_rules(raw: object) -> ToolPermissionRuleSet:
-    """Validate and decode archived session-scoped allow rules."""
-    if not isinstance(raw, Mapping):
-        raise ValueError("session_allows must be an object")
-    unknown_sections = sorted(set(raw) - _SESSION_ALLOW_SECTIONS)
+def _validate_legacy_sections(
+    raw: Mapping[str, object],
+    location: str,
+    *,
+    allow_tool: bool = False,
+) -> None:
+    allowed = _SESSION_ALLOW_SECTIONS | ({"tool"} if allow_tool else set())
+    unknown_sections = sorted(set(raw) - allowed)
     if unknown_sections:
         unknown_text = ", ".join(unknown_sections)
-        raise ValueError(f"session_allows has unknown field(s): {unknown_text}")
+        raise ValueError(f"{location} has unknown field(s): {unknown_text}")
+    for section in ("paths", "shell", "mcp"):
+        if section not in raw:
+            continue
+        values = raw[section]
+        if not isinstance(values, (list, tuple)):
+            raise ValueError(f"{location}.{section} must be a list")
+        for index, item in enumerate(values):
+            _validate_legacy_rule(item, f"{location}.{section}[{index}]", kind=section)
 
-    decoded_rules = ToolPermissionRuleSet(
-        paths=_decode_session_allow_section(raw, "paths", _decode_session_path_rule),
-        shell=_decode_session_allow_section(raw, "shell", _decode_session_shell_rule),
-        mcp=_decode_session_allow_section(raw, "mcp", _decode_session_mcp_rule),
+
+def _decode_legacy_session_allows(raw: Mapping[str, object]) -> None:
+    """Validate old flat/intermediate session_allows shapes, then discard them."""
+    if _SESSION_ALLOW_SECTIONS & set(raw):
+        _validate_legacy_sections(raw, "session_allows")
+        return
+    if "tool" in raw:
+        _validate_session_tool_name(raw.get("tool"), "session_allows[0]")
+        _validate_legacy_sections(raw, "session_allows[0]", allow_tool=True)
+        return
+    _validate_legacy_sections(raw, "session_allows")
+
+
+def _is_legacy_entry_list(raw: list[object]) -> bool:
+    if not raw:
+        return False
+    return all(
+        isinstance(item, Mapping) and "rules" not in item and "tool" in item
+        for item in raw
     )
-    return merge_tool_permission_rules(
-        EMPTY_TOOL_PERMISSION_RULES,
-        decoded_rules,
-    )
+
+
+def decode_session_allows(raw: object) -> SessionAllows:
+    """Decode tool-scoped session allows; legacy shapes are validated then dropped."""
+    if isinstance(raw, Mapping):
+        _decode_legacy_session_allows(raw)
+        return EMPTY_SESSION_ALLOWS
+    if not isinstance(raw, list):
+        raise ValueError("session_allows must be a list")
+    if _is_legacy_entry_list(raw):
+        for index, item in enumerate(raw):
+            assert isinstance(item, Mapping)
+            _validate_session_tool_name(item.get("tool"), f"session_allows[{index}]")
+            _validate_legacy_sections(
+                item, f"session_allows[{index}]", allow_tool=True
+            )
+        return EMPTY_SESSION_ALLOWS
+    entries: list[ToolSessionAllow] = []
+    seen_tools: set[str] = set()
+    for index, value in enumerate(raw):
+        entry = _decode_session_entry(value, f"session_allows[{index}]")
+        if entry.tool_name in seen_tools:
+            raise ValueError(
+                f"session_allows[{index}].tool duplicates tool '{entry.tool_name}'"
+            )
+        seen_tools.add(entry.tool_name)
+        entries.append(entry)
+    return SessionAllows(tuple(entries))
 
 
 def permission_file_path(path: Path | None = None) -> Path:
@@ -276,7 +396,7 @@ def _parse_tool_permissions_file(
     warnings: list[str] | None = None,
     *,
     raw_patterns: dict[str, list[str]] | None = None,
-) -> tuple[tuple[ToolShellRule, ...], bool]:
+) -> tuple[tuple[PermissionRule, ...], bool]:
     """Read ``permissions.json`` and return ``(shell_rules, file_loaded_ok)``."""
     if not path.exists():
         return (), False
@@ -378,7 +498,7 @@ def reset_tool_permissions_shell(
 def load_tool_permissions_config(
     path: Path | None = None,
     warnings: list[str] | None = None,
-) -> tuple[ToolShellRule, ...]:
+) -> tuple[PermissionRule, ...]:
     """Load command rules from ``permissions.json``.
 
     Only the ``shell`` section (``deny`` / ``confirm``) is read, with the
@@ -408,13 +528,13 @@ def file_signature(path: Path) -> tuple[int, int] | None:
 
 def load_tool_permissions_rules(
     path: Path | None = None,
-) -> tuple[tuple[ToolShellRule, ...], bool]:
+) -> tuple[tuple[PermissionRule, ...], bool]:
     """Return ``(rules, loaded_ok)`` for cache-friendly loading."""
     return _parse_tool_permissions_file(permission_file_path(path))
 
 
 _PERMISSION_LOCK = threading.RLock()
-_PERMISSION_CACHE: dict[Path, tuple[tuple[int, int] | None, tuple[ToolShellRule, ...] | None]] = {}
+_PERMISSION_CACHE: dict[Path, tuple[tuple[int, int] | None, tuple[PermissionRule, ...] | None]] = {}
 
 
 def _invalidate_permission_cache(path: Path | None = None) -> None:
@@ -425,7 +545,7 @@ def _invalidate_permission_cache(path: Path | None = None) -> None:
 
 def cached_shell_rules(
     path: Path | None = None,
-) -> tuple[ToolShellRule, ...] | None:
+) -> tuple[PermissionRule, ...] | None:
     target = permission_file_path(path)
     with _PERMISSION_LOCK:
         signature = file_signature(target)
@@ -433,7 +553,7 @@ def cached_shell_rules(
         if cached is not None and cached[0] == signature:
             return cached[1]
         if signature is None:
-            loaded: tuple[ToolShellRule, ...] | None = None
+            loaded: tuple[PermissionRule, ...] | None = None
         else:
             rules, loaded_ok = load_tool_permissions_rules(target)
             loaded = rules if loaded_ok else None
@@ -478,7 +598,7 @@ class PermissionStore:
         load_tool_permissions_config(self._path, warnings)
         return tuple(warnings)
 
-    def shell_rules(self) -> tuple[ToolShellRule, ...]:
+    def shell_rules(self) -> tuple[PermissionRule, ...]:
         """Return active compiled shell rules without mutating disk."""
         if self._path is None:
             with self._lock:
@@ -547,14 +667,15 @@ class PermissionStore:
             rules = self.shell_rules()
         request = ToolPermissionRequest(
             tool_name="shell",
-            capability=ToolCapability.EXEC_SHELL,
+            capability=ToolCapability.SHELL,
             shell_command=shell_command,
         )
+        effective = PermissionRuleSet(rules=rules)
         return {
             mode.value: decide_tool_permission(
                 request,
                 approval=mode,
-                shell_rules=rules,
+                rules=effective,
             )
             for mode in (ApprovalMode.PLAN, ApprovalMode.CONFIRM, ApprovalMode.AUTO)
         }
@@ -573,14 +694,15 @@ def preview_shell_decisions(
     effective_rules = default_tool_strict_shell_rules() if rules is None else rules
     request = ToolPermissionRequest(
         tool_name="shell",
-        capability=ToolCapability.EXEC_SHELL,
+        capability=ToolCapability.SHELL,
         shell_command=shell_command,
     )
+    effective = PermissionRuleSet(rules=effective_rules)
     return {
         mode.value: decide_tool_permission(
             request,
             approval=mode,
-            shell_rules=effective_rules,
+            rules=effective,
         )
         for mode in (ApprovalMode.PLAN, ApprovalMode.CONFIRM, ApprovalMode.AUTO)
     }

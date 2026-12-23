@@ -63,9 +63,10 @@ class ApprovalMode(str, Enum):
 
 
 class ToolCapability(str, Enum):
-    READ_FS = "read_fs"
-    WRITE_FS = "write_fs"
-    EXEC_SHELL = "exec_shell"
+    READ_FILE = "read_file"
+    READ_TREE = "read_tree"
+    WRITE_FILE = "write_file"
+    SHELL = "shell"
     SKILL = "skill"
     DELEGATE = "delegate"
     WEB = "web"

@@ -140,7 +140,7 @@ SHELL_TOOL = Tool(
     },
     func=run_shell,
     needs_view=True,
-    capability=ToolCapability.EXEC_SHELL,
+    capability=ToolCapability.SHELL,
     path_args=("workdir",),
     allow_in_subagent=True,
 )

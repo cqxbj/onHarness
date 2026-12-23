@@ -28,10 +28,11 @@ from ..guards.hooks import (
     SessionStopHookEvent,
 )
 from ..guards.permissions_rules import (
-    ToolPermissionRuleSet,
-    ToolShellRule,
-    default_tool_path_rules,
-    merge_tool_permission_rules,
+    PermissionRule,
+    SessionAllows,
+    ToolSessionAllow,
+    default_policy_path_rules,
+    merge_tool_session_allow,
 )
 from ..guards.permissions_store import PermissionStore
 from ..input.agent import (
@@ -244,8 +245,8 @@ class SessionOrchestrator:
             is_child=parent is not None,
             outputs_root=outputs_root,
         )
-        # Session-fixed permission data, built once and reused per call.
-        self.default_tool_path_ruleset = default_tool_path_rules(
+        # Session-fixed policy path rules, built once and reused per call.
+        self.policy_path_rules = default_policy_path_rules(
             read_only_roots=(self.outputs_dir,)
         )
 
@@ -431,7 +432,7 @@ class SessionOrchestrator:
 
         self.reasoning_effort = EFFORT_DEFAULT
         self.web_search_enabled = WEB_SEARCH_DEFAULT_ENABLED
-        self.session_allows: ToolPermissionRuleSet = state.session_allows
+        self.session_allows: SessionAllows = state.session_allows
 
         initial_window = self._resolved_context_window()
         if restored_messages:
@@ -1112,7 +1113,7 @@ class SessionOrchestrator:
         """Query current skill metadata directly from disk."""
         return _skills.entries(self.workspace, directory=self._user_skills_dir)
 
-    def shell_rules(self) -> tuple[ToolShellRule, ...] | None:
+    def shell_rules(self) -> tuple[PermissionRule, ...] | None:
         """Return active compiled shell permission rules for this session's Engine."""
         if self._permissions is None:
             return None
@@ -1177,7 +1178,7 @@ class SessionOrchestrator:
         return self._agent.approval
 
     @property
-    def on_session_allow(self) -> Callable[[ToolPermissionRuleSet], None] | None:
+    def on_session_allow(self) -> Callable[[ToolSessionAllow], None] | None:
         return self._remember_session_allows if self.parent_id is None else None
 
     # ------------------------------------------------------------------
@@ -1227,8 +1228,8 @@ class SessionOrchestrator:
     # Session-owned state used by global policy hooks
     # ------------------------------------------------------------------
 
-    def _remember_session_allows(self, added: ToolPermissionRuleSet) -> None:
-        self.session_allows = merge_tool_permission_rules(self.session_allows, added)
+    def _remember_session_allows(self, added: ToolSessionAllow) -> None:
+        self.session_allows = merge_tool_session_allow(self.session_allows, added)
 
     # ------------------------------------------------------------------
     # Child session coordination
@@ -1257,6 +1258,21 @@ class SessionOrchestrator:
         """Whether the injected MCP manager marks ``server`` auto-approved."""
         manager = self._mcp_manager
         return bool(manager is not None and manager.is_auto_approved(server))
+
+    def mcp_auto_approved_servers(self) -> tuple[str, ...]:
+        """Configured MCP servers with ``auto_approve=True`` for global rules."""
+        manager = self._mcp_manager
+        if manager is None:
+            return ()
+        getter = getattr(manager, "auto_approved_servers", None)
+        if callable(getter):
+            return tuple(getter())
+        configs = getattr(manager, "_configs", ())
+        return tuple(
+            config.name
+            for config in configs
+            if getattr(config, "auto_approve", False)
+        )
 
     def add_cache_usage(
         self,

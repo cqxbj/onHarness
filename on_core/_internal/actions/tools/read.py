@@ -206,7 +206,7 @@ READ_TOOL = Tool(
         "required": ["path"],
     },
     func=run_read,
-    capability=ToolCapability.READ_FS,
+    capability=ToolCapability.READ_FILE,
     path_args=("path",),
     allow_in_subagent=True,
 )

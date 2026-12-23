@@ -147,6 +147,7 @@ async def test_mcp_meta_tools_dispatch_and_permission_matrix(tmp_path: Path) -> 
         ToolPermissionRequest,
         decide_tool_permission,
     )
+    from on_core._internal.guards.permissions_rules import build_global_rules
     from on_core._internal.state.types import ApprovalMode, ToolCapability, ToolPermission
 
     ws = tmp_path / "ws"
@@ -161,25 +162,27 @@ async def test_mcp_meta_tools_dispatch_and_permission_matrix(tmp_path: Path) -> 
         tool_name="mcp_call", capability=ToolCapability.MCP_CALL, mcp_server="srv"
     )
     assert (
-        decide_tool_permission(list_req, approval=ApprovalMode.PLAN).action
+        decide_tool_permission(list_req, approval=ApprovalMode.PLAN).result
         == ToolPermission.DENY
     )
     assert (
-        decide_tool_permission(call_req, approval=ApprovalMode.PLAN).action
+        decide_tool_permission(call_req, approval=ApprovalMode.PLAN).result
         == ToolPermission.DENY
     )
     assert (
-        decide_tool_permission(list_req, approval=ApprovalMode.CONFIRM).action
+        decide_tool_permission(list_req, approval=ApprovalMode.CONFIRM).result
         == ToolPermission.ALLOW
     )
     assert (
-        decide_tool_permission(call_req, approval=ApprovalMode.CONFIRM).action
+        decide_tool_permission(call_req, approval=ApprovalMode.CONFIRM).result
         == ToolPermission.CONFIRM
     )
     assert (
         decide_tool_permission(
-            call_req, approval=ApprovalMode.CONFIRM, mcp_auto_approved=True
-        ).action
+            call_req,
+            approval=ApprovalMode.CONFIRM,
+            rules=build_global_rules(mcp_auto_approved_servers=("srv",)),
+        ).result
         == ToolPermission.ALLOW
     )
 

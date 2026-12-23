@@ -143,7 +143,7 @@ def test_multi_edit_tool_registration_and_permissions(
 ) -> None:
     tools = {tool.name: tool for tool in PRIMARY_TOOLS}
     assert tools["multi_edit"] is MULTI_EDIT_TOOL
-    assert MULTI_EDIT_TOOL.capability is ToolCapability.WRITE_FS
+    assert MULTI_EDIT_TOOL.capability is ToolCapability.WRITE_FILE
     assert MULTI_EDIT_TOOL.path_args == ("path",)
     assert any(tool.name == "multi_edit" for tool in SUBAGENT_TOOLS)
 
@@ -160,14 +160,14 @@ def test_multi_edit_tool_registration_and_permissions(
         MULTI_EDIT_TOOL, {"path": str(inside), "edits": edits}, ws
     )
     assert (
-        decide_tool_permission(inside_req, approval=ApprovalMode.PLAN).action
+        decide_tool_permission(inside_req, approval=ApprovalMode.PLAN).result
         is ToolPermission.DENY
     )
     outside_req = build_tool_permission_request(
         MULTI_EDIT_TOOL, {"path": str(outside), "edits": edits}, ws
     )
     assert (
-        decide_tool_permission(outside_req, approval=ApprovalMode.CONFIRM).action
+        decide_tool_permission(outside_req, approval=ApprovalMode.CONFIRM).result
         is ToolPermission.CONFIRM
     )
 

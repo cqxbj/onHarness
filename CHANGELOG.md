@@ -6,6 +6,13 @@ Keep entries as concise summaries. Each commit appends its category block under 
 
 ## Unreleased
 
+- `2026-12-23`
+  - **Fixes**
+    - Enforce exact tool-level `allow_session` scoping and stop directory-target widening for file-only tools: `WRITE_FILE`/`READ_FILE` targeting a directory no longer records any session grant, while only `READ_TREE` (`glob`/`grep`) and `SHELL` workdir may store `<dir>/**` rules (fixes issue #9).
+  - **Improvements**
+    - Unify global policy and session allow rules into one `PermissionRule`/`PermissionRuleSet` model with `path` / `shell` / `mcp` conditions and one decision path; global rules stay full and are merged in memory with the current tool's session rules, with `DENY > CONFIRM > ALLOW` precedence.
+    - Keep permission metadata declarative on each Tool (`capability`, `path_args`, host tool flags) and evaluate paths/shell workdir/MCP targets per obligation, including plan/web gates, auto-mode policy precedence, and fail-closed missing targets.
+    - Persist session allows in a tool-grouped unified rule format with structural validation (rejecting write/any directory-tree grants); legacy ungrouped or intermediate records are validated then dropped safely during restore.
 - `2026-12-22`
   - **Features**
     - Add the `multi_edit` tool for ordered, all-or-nothing replacements in one existing file, with nested argument validation, CRLF preservation, desktop transcript/approval adaptation, and plan/path permission coverage.

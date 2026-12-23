@@ -9,6 +9,7 @@ Keep entries as concise summaries. Each commit appends its category block under 
 - `2026-12-23`
   - **Fixes**
     - Enforce exact tool-level `allow_session` scoping and stop directory-target widening for file-only tools: `WRITE_FILE`/`READ_FILE` targeting a directory no longer records any session grant, while only `READ_TREE` (`glob`/`grep`) and `SHELL` workdir may store `<dir>/**` rules (fixes issue #9).
+    - Isolate child subagent sessions from config changes: each child snapshots the parent's live connection/model/window into its own `LLMClient`, never subscribes to config updates, and closes its client on session close, so unrelated settings changes can no longer rebind or clear the parent session's client (fixes issue #4).
   - **Improvements**
     - Unify global policy and session allow rules into one `PermissionRule`/`PermissionRuleSet` model with `path` / `shell` / `mcp` conditions and one decision path; global rules stay full and are merged in memory with the current tool's session rules, with `DENY > CONFIRM > ALLOW` precedence.
     - Keep permission metadata declarative on each Tool (`capability`, `path_args`, host tool flags) and evaluate each path/shell workdir/MCP target as a separate check, including plan/web gates, auto-mode policy precedence, and fail-closed missing targets.

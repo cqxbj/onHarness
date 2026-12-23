@@ -127,6 +127,10 @@ _BRIDGE_NOT_BOUND_MESSAGE = (
 _UNSET_OUTPUTS_ROOT: object = object()
 
 
+def _noop() -> None:
+    """Release hook for sessions that hold no config subscription."""
+
+
 def _resolve_outputs_dir(
     session_id: str,
     *,
@@ -263,16 +267,24 @@ class SessionOrchestrator:
 
         Primary sessions pin their own saved (or initial default) selection so
         changing global defaults in another session never mutates them. Child
-        sessions follow the parent's resolved selection and share its client.
+        sessions snapshot the parent's live connection, model, and context
+        window into an isolated LLMClient; they never subscribe to config
+        changes or rebind the parent's client.
         """
         self._observed_config = self.config_store.config
         self._ephemeral_connection: ConnectionInternal | None = (
             ephemeral_connection if parent is None else None
         )
+        self._snapshot_connection: ConnectionInternal | None = None
         if parent is not None:
-            self._pinned_connection_name = ""
-            self._pinned_model = parent._resolved_model()
-            self._pinned_context_window = parent._resolved_context_window()
+            self._snapshot_connection = parent.llm_client.connection
+            self._pinned_connection_name = (
+                self._snapshot_connection.name
+                if self._snapshot_connection is not None
+                else ""
+            )
+            self._pinned_model = parent.llm_client.model
+            self._pinned_context_window = parent._messages.context_window
         elif self._ephemeral_connection is not None:
             self._pinned_connection_name = ""
             self._pinned_model = (
@@ -319,14 +331,16 @@ class SessionOrchestrator:
         # its exit so a live LLM client is never swapped mid-request.
         self._pending_config_sync = False
         self._pending_connection_switch = False
-        self.llm_client = (
-            parent.llm_client
-            if parent is not None
-            else LLMClient(
+        if parent is not None:
+            self.llm_client = parent._build_child_client(
+                self._snapshot_connection,
+                self._pinned_model,
+            )
+        else:
+            self.llm_client = LLMClient(
                 self._resolved_connection(),
                 model=self._resolved_model(),
             )
-        )
 
     def _build_toolset(
         self,
@@ -496,7 +510,11 @@ class SessionOrchestrator:
             if self.parent_id is None
             else None
         )
-        self._unsubscribe_config = config_store.subscribe(self._on_config_changed)
+        self._unsubscribe_config = (
+            config_store.subscribe(self._on_config_changed)
+            if self.parent_id is None
+            else _noop
+        )
 
     # ------------------------------------------------------------------
     # Runtime: lifecycle
@@ -567,13 +585,11 @@ class SessionOrchestrator:
         finally:
             self._unsubscribe_config()
             try:
-                if self.parent_id is not None:
+                if self.parent_id is not None or self._cleanup_outputs_on_close:
                     store.clear_outputs(self.outputs_dir)
-                else:
-                    if self._cleanup_outputs_on_close:
-                        store.clear_outputs(self.outputs_dir)
-                    # Children share the parent's client; only the root owns it.
-                    await self.llm_client.close()
+                # Every session owns its LLMClient: primary sessions close
+                # their live client, children their snapshot client.
+                await self.llm_client.close()
             finally:
                 self.unbind_bridge()
                 # Closed handles are inert tombstones: release heavy
@@ -986,6 +1002,8 @@ class SessionOrchestrator:
         self._apply_pending_changes()
 
     def _resolved_connection(self) -> ConnectionInternal | None:
+        if self.parent_id is not None:
+            return self._snapshot_connection
         if self._ephemeral_connection is not None:
             return self._ephemeral_connection
         return self._observed_config.resolve_connection(self._pinned_connection_name)
@@ -1004,6 +1022,10 @@ class SessionOrchestrator:
 
     def _apply_selection(self) -> None:
         """Bind the resolved selection to the live client and context limits."""
+        if self.parent_id is not None:
+            # A child keeps its spawn-time client snapshot for its whole run;
+            # it never rebinds from config updates.
+            return
         connection = self._resolved_connection()
         model = self._resolved_model()
         if self.llm_client.connection != connection or self.llm_client.model != model:
@@ -1025,8 +1047,9 @@ class SessionOrchestrator:
 
         Busy sessions keep their active LLM client and context limits until
         the current operation finishes, then converge once at operation exit.
+        Child sessions never subscribe and keep their client snapshot.
         """
-        if core_config == self._observed_config:
+        if self.parent_id is not None or core_config == self._observed_config:
             return
 
         self._observed_config = core_config
@@ -1244,8 +1267,16 @@ class SessionOrchestrator:
         """Run one isolated child session for a delegated subagent call."""
         return await run_subagent_session(self, agent=agent, prompt=prompt)
 
+    def _build_child_client(
+        self,
+        connection: ConnectionInternal | None,
+        model: str,
+    ) -> LLMClient:
+        """Build the isolated client snapshot handed to a child session."""
+        return LLMClient(connection, model=model)
+
     def spawn_child(self, archive: SessionArchive) -> SessionOrchestrator:
-        """Build a child runtime that shares this primary session's resources."""
+        """Build a child runtime that snapshots this session's live resources."""
         return SessionOrchestrator(
             self.config_store,
             archive,

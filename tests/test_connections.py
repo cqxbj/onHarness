@@ -130,15 +130,20 @@ async def test_session_connection_and_model_decoupling_busy_deferral_and_subagen
         assert trial.snapshot().model == "eph-model-1b"
         assert trial.context_usage().context_window == 600_000
 
-        # Child subagents share parent's LLM client and inherit the active model and window.
+        # Child subagents own an isolated snapshot of the active client binding.
         child = trial._session_orchestrator.spawn_child(new_session_archive(ws))
         try:
-            assert child.llm_client is trial._session_orchestrator.llm_client
+            assert child.llm_client is not trial._session_orchestrator.llm_client
+            assert (
+                child.llm_client.connection
+                is trial._session_orchestrator.llm_client.connection
+            )
             assert child.llm_client.name == "ephemeral-1"
             assert child.llm_client.model == "eph-model-1b"
             assert child.context_usage().window == 600_000
         finally:
             await child.close()
+        assert trial._session_orchestrator.llm_client.configured is True
 
         # Persisting session never leaks ephemeral secrets.
         engine.save_session(trial, metadata={"title": "Trial"})
@@ -200,6 +205,109 @@ async def test_session_connection_and_model_decoupling_busy_deferral_and_subagen
         assert trial.snapshot().model == "override-m"
         assert trial.context_usage().context_window == 200_000
         await trial.close()
+
+
+async def test_child_session_isolated_from_config_changes_and_owns_client(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    async with Engine.local() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="a", api_key="k-a", default_model="ma")
+        )
+        engine.save_connection(
+            views.ConnectionInput(name="b", api_key="k-b", default_model="mb")
+        )
+        engine.set_default_connection("b")
+
+        session = engine.create_session(ws)
+        session.set_connection("a")
+        runtime = session._session_orchestrator
+        child = runtime.spawn_child(new_session_archive(ws))
+        try:
+            assert runtime.llm_client.name == "a"
+            assert runtime.llm_client.model == "ma"
+            assert child.llm_client is not runtime.llm_client
+            assert child.llm_client.connection is runtime.llm_client.connection
+            assert child.llm_client.name == "a"
+            assert child.llm_client.model == "ma"
+
+            # An unrelated runtime setting change must not rebind either client.
+            engine.update_runtime_config(compact_at_percent=55)
+            assert runtime.llm_client.name == "a"
+            assert runtime.llm_client.model == "ma"
+            assert runtime.llm_client.configured is True
+            assert session.snapshot().connection_name == "a"
+            assert session.snapshot().model == "ma"
+            assert child.llm_client.name == "a"
+            assert child.llm_client.model == "ma"
+
+            # Connection edits/defaults never leak into the parent or child clients.
+            engine.save_connection(
+                views.ConnectionInput(name="c", api_key="k-c", default_model="mc")
+            )
+            engine.set_default_connection("b")
+            assert runtime.llm_client.name == "a"
+            assert runtime.llm_client.model == "ma"
+            assert child.llm_client.name == "a"
+            assert child.llm_client.model == "ma"
+
+            # Deleting the parent's pinned connection falls back only the parent;
+            # the child keeps its spawn-time snapshot until it closes.
+            engine.delete_connection("a")
+            assert runtime.llm_client.name == "b"
+            assert runtime.llm_client.model == "mb"
+            assert session.snapshot().connection_name == "b"
+            assert child.llm_client.name == "a"
+            assert child.llm_client.model == "ma"
+            assert child.llm_client.configured is True
+        finally:
+            await child.close()
+        # Closing the child closes only its own client.
+        assert runtime.llm_client.configured is True
+        assert runtime.llm_client.name == "b"
+        await session.close()
+
+
+async def test_child_session_does_not_disable_ephemeral_parent_on_config_change(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    async with Engine.local() as engine:
+        session = engine.create_session(
+            ws,
+            connection=views.ConnectionInput(
+                name="ephemeral-1",
+                api_key="eph-secret",
+                default_model="ephemeral-model",
+            ),
+            model="override-model",
+        )
+        runtime = session._session_orchestrator
+        child = runtime.spawn_child(new_session_archive(ws))
+        try:
+            assert runtime.llm_client.name == "ephemeral-1"
+            assert runtime.llm_client.model == "override-model"
+            assert child.llm_client is not runtime.llm_client
+            assert child.llm_client.name == "ephemeral-1"
+            assert child.llm_client.model == "override-model"
+
+            engine.update_runtime_config(compact_at_percent=60)
+            assert runtime.llm_client.name == "ephemeral-1"
+            assert runtime.llm_client.model == "override-model"
+            assert runtime.model_configured is True
+            assert session.snapshot().connection_name == "ephemeral-1"
+            assert session.snapshot().model == "override-model"
+            assert child.llm_client.name == "ephemeral-1"
+            assert child.llm_client.model == "override-model"
+        finally:
+            await child.close()
+        assert runtime.model_configured is True
+        await session.close()
 
 
 async def test_session_persists_own_model_and_context_and_falls_back_on_delete(

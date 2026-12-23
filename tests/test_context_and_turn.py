@@ -400,7 +400,8 @@ async def test_subagent_runs_isolated_child_and_rolls_cache_usage_to_parent(tmp_
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    fake = FakeLLM(
+    fake_parent = FakeLLM()
+    fake_child = FakeLLM(
         [
             (
                 {"role": "assistant", "content": "explored result"},
@@ -419,12 +420,16 @@ async def test_subagent_runs_isolated_child_and_rolls_cache_usage_to_parent(tmp_
     ) as engine:
         parent = engine.create_session(ws)
         runtime = parent._session_orchestrator
-        runtime.llm_client = fake
+        runtime.llm_client = fake_parent
+        runtime._build_child_client = lambda connection, model: fake_child
         await parent.start()
         try:
             result = await run_subagent_session(runtime, agent="explore", prompt="find entry point")
             assert result == "explored result"
             assert runtime.cache_usage_totals()[0] == 60
+            # The child owns its client and closes it; the parent's stays open.
+            assert fake_child.closed is True
+            assert fake_parent.closed is False
 
             with pytest.raises(ValueError, match="unknown subagent"):
                 await run_subagent_session(runtime, agent="missing", prompt="nope")

@@ -15,11 +15,9 @@ import flet as ft
 
 from on_core import Engine
 
-from .browser import (
-    BrowserView,
-    display_browser_host,
-)
+from .browser import BrowserUseView
 from .config import DESKTOP_CONFIG_NAME, DesktopConfig, load_desktop_config
+from .formatting import display_browser_host
 from .host import DesktopHost, configure_window
 from .restore import load_restored
 from .state.transcript import Transcript
@@ -27,10 +25,10 @@ from .ui.composer import _MemoComposerView
 from .ui.settings import SettingsView
 from .ui.sidebar import SidebarView
 from .ui.theme import (
+    SIDEBAR_WIDTH,
     content_width_for,
     input_max_lines_for,
     normalize_accent,
-    normalize_appearance,
     normalize_font_size,
     resolve_palette,
 )
@@ -44,10 +42,11 @@ def App(host: DesktopHost):
     transcript, set_transcript = ft.use_state(Transcript([]))
     desktop, set_desktop = ft.use_state(host.desktop_config)
     core, set_core = ft.use_state(host.core_config)
-    brightness, set_brightness = ft.use_state(host.page.platform_brightness)
     # (nonce, text): a new nonce remounts the composer input, which is how the
     # host clears or fills it without patching live (IME-sensitive) text.
     seed, set_seed = ft.use_state((0, ""))
+    browser_transcript, set_browser_transcript = ft.use_state(Transcript([]))
+    browser_seed, set_browser_seed = ft.use_state((0, ""))
     todo_expanded, set_todo_expanded = ft.use_state(False)
 
     toggle_todo_expanded = ft.use_callback(
@@ -65,12 +64,10 @@ def App(host: DesktopHost):
 
     palette = ft.use_memo(
         lambda: resolve_palette(
-            normalize_appearance(desktop.appearance),
             normalize_accent(desktop.accent),
-            brightness,
             normalize_font_size(desktop.font_size),
         ),
-        [desktop.appearance, desktop.accent, desktop.font_size, brightness],
+        [desktop.accent, desktop.font_size],
     )
     content_width = ft.use_memo(
         lambda: content_width_for(ui.viewport_width, sidebar_open=ui.sidebar_open),
@@ -92,7 +89,8 @@ def App(host: DesktopHost):
             set_desktop=set_desktop,
             set_core=set_core,
             set_seed=set_seed,
-            set_brightness=set_brightness,
+            set_browser_transcript=set_browser_transcript,
+            set_browser_seed=set_browser_seed,
         )
         host.after_bind()
 
@@ -100,6 +98,10 @@ def App(host: DesktopHost):
 
     register_input = ft.use_callback(
         lambda field: setattr(host, "composer_input", field),
+        [host],
+    )
+    register_browser_input = ft.use_callback(
+        lambda field: setattr(host, "browser_input", field),
         [host],
     )
     pick_workspace = ft.use_callback(
@@ -110,8 +112,20 @@ def App(host: DesktopHost):
         lambda workspace=None: host.page.run_task(host.new_chat, workspace),
         [host],
     )
+    open_browser = ft.use_callback(
+        lambda: host.page.run_task(host.open_browser),
+        [host],
+    )
 
     page = ui.page
+    if page == "browser":
+        sidebar_w = SIDEBAR_WIDTH if ui.sidebar_open else 0
+        available = int(ui.viewport_width) - sidebar_w - 40 if ui.viewport_width else 0
+        page_content_width = (
+            max(content_width, min(1600, available)) if available > 0 else content_width
+        )
+    else:
+        page_content_width = content_width
     if page == "settings":
         content = SettingsView(
             palette,
@@ -158,43 +172,58 @@ def App(host: DesktopHost):
         title, subtitle = ("Settings", "")
     elif page == "browser":
         bsnap = ui.browser
-        content = BrowserView(
+        content = BrowserUseView(
             palette,
             snapshot=bsnap,
-            content_width=content_width,
-            browser_use_enabled=ui.browser_use_enabled,
-            on_toggle_browser_use=host.set_browser_use_enabled,
-            on_install=host.browser.install_chromium,
-            on_cancel_install=host.browser.cancel_install,
-            on_launch=host.browser.launch,
-            on_navigate=host.browser.navigate,
-            on_back=host.browser.go_back,
-            on_forward=host.browser.go_forward,
-            on_reload=host.browser.reload,
-            on_home=lambda: host.browser.navigate(""),
-            on_new_tab=host.browser.new_tab,
-            on_activate_tab=host.browser.activate_tab,
-            on_close_tab=host.browser.close_tab,
-            on_focus=host.browser.focus_window,
+            transcript=browser_transcript,
+            content_width=page_content_width,
+            max_input_lines=input_lines,
+            available=ui.browser_use_available,
+            busy=ui.browser_use_busy,
+            configured=ui.browser_use_configured,
+            activity=ui.browser_use_activity,
+            usage=ui.browser_use_usage,
+            seed_nonce=browser_seed[0],
+            seed_text=browser_seed[1],
+            connection_name=ui.browser_use_connection_name,
+            model_name=ui.browser_use_model_name,
+            context_window=ui.browser_use_context_window,
+            connections=ui.connections,
+            effort=ui.browser_use_effort,
+            effort_choices=host.engine.reasoning_effort_choices,
+            on_open_model_picker=host.open_browser_model_picker,
+            on_effort=host.set_browser_effort,
+            on_send=host.submit_browser_use,
+            on_stop=host.stop_browser_turn,
+            on_new_session=host.new_browser_session,
+            on_install=host.browser_install,
+            on_cancel_install=host.browser_cancel_install,
+            on_launch=host.browser_launch,
+            on_navigate=host.browser_navigate,
+            on_back=host.browser_back,
+            on_forward=host.browser_forward,
+            on_reload=host.browser_reload,
+            on_home=host.browser_home,
+            on_new_tab=host.browser_new_tab,
+            on_activate_tab=host.browser_activate_tab,
+            on_close_tab=host.browser_close_tab,
+            on_focus_browser=host.browser_focus_window,
             on_close_browser=host.request_close_browser,
             on_clear_data=host.request_clear_browser_data,
-            on_dismiss_message=host.browser.clear_messages,
+            on_dismiss_message=host.browser_dismiss_message,
             on_open_profile_folder=host.open_browser_profile_folder,
             on_open_browsers_folder=host.open_browser_binaries_folder,
-            agent_label=ui.browser_agent_label,
-            agent_active=ui.browser_agent_active,
-            on_stop_agent=host.stop_browser_owner,
+            register_input=register_browser_input,
         )
-        if bsnap.running:
-            title = bsnap.current_title or "Chromium"
+        title = "Browser Use"
+        if not ui.browser_use_available:
+            subtitle = "Unavailable"
+        elif ui.browser_use_busy:
+            subtitle = "Working"
+        elif bsnap.running and bsnap.current_url:
             subtitle = display_browser_host(bsnap.current_url)
         else:
-            title = "Browser"
-            subtitle = (
-                f"Chromium {bsnap.chromium_version}"
-                if bsnap.installed and bsnap.chromium_version
-                else "Managed Chromium"
-            )
+            subtitle = "Browser workspace"
     else:
         # Remount per conversation: the scroll view's own "user scrolled
         # away" state must not leak into the next session, which always opens
@@ -224,6 +253,12 @@ def App(host: DesktopHost):
 
     is_chat = page == "chat"
     is_browser = page == "browser"
+    if is_chat:
+        back_handler = lambda: new_chat(None)  # noqa: E731
+        back_tooltip = "Back to new session"
+    else:
+        back_handler = host.close_page
+        back_tooltip = "Back to conversation"
     # STRETCH on every column in the chain: without it a Column sizes to
     # its widest child and left-aligns, which pins the shared content column
     # to the sidebar edge instead of centering it in the main area.
@@ -232,17 +267,20 @@ def App(host: DesktopHost):
     main_controls: list[ft.Control] = [
         TopBarView(
             palette,
-            content_width=content_width,
+            content_width=page_content_width,
             title=title,
             subtitle=subtitle,
             show_back=(not is_chat) or (not ui.is_draft),
-            on_back=(lambda: new_chat(None)) if is_chat else host.close_page,
-            back_tooltip=("Back to new session" if is_chat else "Back to conversation"),
+            on_back=back_handler,
+            back_tooltip=back_tooltip,
             is_chat=is_chat,
             sidebar_open=ui.sidebar_open,
             on_toggle_sidebar=host.toggle_sidebar,
             on_open_settings=(None if page == "settings" else host.open_settings),
-            on_open_browser=(None if page == "browser" else host.open_browser),
+            on_open_browser=(None if page == "browser" else open_browser),
+            on_new_session=(
+                None if page == "browser" else lambda: new_chat(None)
+            ),
             macos_inset=macos_inset,
             full_width=is_browser,
         ),
@@ -263,10 +301,6 @@ def App(host: DesktopHost):
                 effort=ui.effort,
                 effort_choices=host.engine.reasoning_effort_choices,
                 web_search_enabled=ui.web_search_enabled,
-                browser_enabled=ui.browser_enabled,
-                browser_use_enabled=ui.browser_use_enabled,
-                browser_snapshot=ui.browser,
-                browser_available=ui.browser_tool_available,
                 suggestions_open=ui.suggestions_open,
                 seed_nonce=seed[0],
                 seed_text=seed[1],
@@ -275,7 +309,6 @@ def App(host: DesktopHost):
                 on_agent=host.set_agent,
                 on_effort=host.set_reasoning_effort,
                 on_web_search=host.set_web_search,
-                on_browser=host.set_browser,
                 on_change=host.on_composer_change,
                 register_input=register_input,
                 connection_name=ui.connection_name,
@@ -313,7 +346,7 @@ def App(host: DesktopHost):
                 on_create_project=host.open_new_project_dialog,
                 on_remove_project=host.request_remove_project,
                 on_reveal_project=host.open_project_folder,
-                on_browser=host.open_browser,
+                on_browser=open_browser,
                 on_settings=host.open_settings,
                 on_select_session=host.switch_session,
                 on_close_session=host.request_close_session,
@@ -326,9 +359,6 @@ def App(host: DesktopHost):
         ft.Container(
             expand=True,
             bgcolor=palette.bg,
-            border=ft.Border.all(1, palette.border),
-            border_radius=12,
-            margin=ft.Margin.all(8),
             clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
             content=ft.Column(
                 main_controls,
@@ -350,7 +380,7 @@ def main() -> None:
     boot_state: dict[int, tuple[Engine, Path, DesktopConfig]] = {}
 
     def _prepare_runtime() -> tuple[Engine, Path, DesktopConfig]:
-        engine = Engine.local()
+        engine = Engine()
         desktop_path = Path(engine.config_dir) / DESKTOP_CONFIG_NAME
         desktop_config = load_desktop_config(desktop_path)
         return engine, desktop_path, desktop_config

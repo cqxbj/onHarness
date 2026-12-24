@@ -8,8 +8,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from .browser.actions import (
+from .browser.formatting import (
     browser_action_label,
     browser_action_summary,
     browser_action_target,
@@ -368,6 +369,16 @@ TITLE_MAX_CHARS = 52
 def title_from_text(text: str) -> str:
     """The one tab-title rule: flattened to a single line, bounded length."""
     return text.replace("\n", " ")[:TITLE_MAX_CHARS]
+
+
+def display_browser_host(url: str) -> str:
+    """Short host label for the browser top bar subtitle."""
+    parsed = urlparse(url or "")
+    if parsed.netloc:
+        return parsed.netloc.removeprefix("www.")
+    if parsed.scheme == "file" and parsed.path:
+        return parsed.path.rsplit("/", 1)[-1] or "local file"
+    return url or "Chromium"
 
 
 def format_workspace(workspace: Path | str) -> str:

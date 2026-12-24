@@ -13,8 +13,6 @@ from dataclasses import dataclass
 
 import flet as ft
 
-APPEARANCE_CHOICES: tuple[str, ...] = ("system", "light", "dark")
-DEFAULT_APPEARANCE = "light"
 DEFAULT_ACCENT = "violet"
 FONT_SIZE_CHOICES: tuple[str, ...] = ("small", "medium", "large")
 DEFAULT_FONT_SIZE = "medium"
@@ -434,16 +432,6 @@ def build_flet_theme(
     )
 
 
-def resolve_brightness(appearance: str, platform_brightness: object = None) -> str:
-    """Resolve the configured appearance to ``light`` or ``dark``."""
-    if appearance in ("light", "dark"):
-        return appearance
-    if platform_brightness is None:
-        return "dark"
-    raw = getattr(platform_brightness, "value", platform_brightness)
-    return "dark" if "dark" in str(raw).lower() else "light"
-
-
 def build_palette(
     brightness: str,
     accent_key: str = DEFAULT_ACCENT,
@@ -467,21 +455,11 @@ def build_palette(
 
 
 def resolve_palette(
-    appearance: str,
     accent_key: str,
-    platform_brightness: object = None,
     font_size: str = DEFAULT_FONT_SIZE,
 ) -> Palette:
-    """Resolve configured appearance, accent, and font size against the OS brightness."""
-    return build_palette(
-        resolve_brightness(appearance, platform_brightness),
-        accent_key,
-        font_size=font_size,
-    )
-
-
-def appearance_label(appearance: str) -> str:
-    return {"system": "System", "light": "Light", "dark": "Dark"}.get(appearance, "System")
+    """Build the light palette for the configured accent and font size."""
+    return build_palette("light", accent_key, font_size=font_size)
 
 
 def accent_label(accent_key: str) -> str:
@@ -494,10 +472,6 @@ def font_size_label(font_size: str) -> str:
 
 def font_size_scale(font_size: str) -> float:
     return FONT_SIZE_SCALES[normalize_font_size(font_size)]
-
-
-def normalize_appearance(appearance: str) -> str:
-    return appearance if appearance in APPEARANCE_CHOICES else DEFAULT_APPEARANCE
 
 
 def normalize_accent(accent_key: str) -> str:

@@ -111,16 +111,21 @@ The repository has three main parts: `on_core/` (the headless agent core),
 
 Focusing on `on_core/`, it draws one hard line between its **public surface**
 and its **internal implementation**: frontends import exclusively from the root
-package, while everything else lives inside `_internal/` across **seven layers
-arranged in a strict six-rank downward-only DAG**:
+package, while the core layers live inside `_internal/` across **seven layers
+arranged in a strict six-rank downward-only DAG**. A self-contained
+`_internal_browser_use/` package beside `_internal/` owns Browser Use (managed
+Chromium runtime, `browser` tool, prompts, and the standalone in-memory
+`BrowserSession` runtime):
 
 ```text
 on_core/
-  __init__.py                 # Only public entry: Engine / Session / events / views / __version__
+  __init__.py                 # Only public entry: Engine / Session / BrowserSession / events / views / __version__
   engine.py · session.py      # App control plane & per-conversation handle
+  browser_session.py          # Public Browser Use session facade
   events.py · views.py        # Public events & strongly typed data contracts
+  _internal_browser_use/      # Standalone Browser Use package (runtime + browser tool + session)
   _internal/                  # Private implementation (frontends must never import; strict downward-only DAG)
-    loop/                     # [Rank 5] Orchestration & loop (session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge)
+    loop/                     # [Rank 5] Orchestration & loop (session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge)
     guards/                   # [Rank 4] Pure guardrails (permissions_decision / permissions_rules / permissions_store / hooks)
     input/                    # [Rank 3] Input parsing & model context assembly (commands / messages / tool_schemas / prompt / agent)
     actions/                  # [Rank 2] Capabilities & actions (tools/ built-ins · mcp external tools; peer to model)
@@ -145,7 +150,7 @@ Four structural invariants:
 
 1. **Strict one-way DAG**: Frontends import only from `on_core`; the seven layers depend strictly downward (`loop(5) → guards(4) → input(3) → actions(2) / model(2) → state(1) → primitives(0)`). `actions/` and `model/` are independent peers, and `input/tool_schemas.py` reads tool specs directly from `actions/tools` with zero split files and zero cycles.
 2. **Domain formats vs. low-level primitives**: Each domain module owns its own schema, validation, and store (`config`, `memory`, `skills`, `mcp`, `permissions_rules` / `permissions_store`, `session_store`), while every physical disk write routes through `primitives/persistence.py`.
-3. **Defaults vs. live state**: `config.json` governs defaults for new sessions; `session.json` pins each chat's own state; ephemeral modes and connections never touch disk.
+3. **Defaults vs. live state**: `config.json` governs defaults for new sessions; `session.json` pins each chat's own state; per-session ephemeral connections never touch disk.
 4. **Pure policy vs. side effects**: Permission evaluation is pure; prompting, tool execution, and disk writes happen in upper layers.
 
 ## 4. Core Agent Concepts & Design by Layer
@@ -164,13 +169,14 @@ desktop apps, TUIs, scripts, and tests should all drive it through the exact
 same contract in Section 2 Stages 1–2.
 
 - **Control plane vs. conversation handle**: App-wide shared assets (config, connections, permission rules, memories, external tools) live on `Engine`; per-conversation controls live on `Session`. Each `Session` follows a strict one-way lifecycle (`created → started → closed`) and cannot be reused once closed, preventing stale state leaks.
-- **Persistent vs. in-memory execution**: Different hosts have different durability needs, separated into three clear modes:
+- **Persistent storage vs. temporary connections**: The Engine is always disk-backed; per-session connection overrides can stay ephemeral:
 
 | Mode | Entry Point | Disk I/O | Use Case |
 | --- | --- | --- | --- |
-| **Local** | `Engine.local(data_dir=None)` (alias `Engine()`) | Yes | Daily desktop use; config, extensions, and sessions persist |
-| **Ephemeral** | `Engine.ephemeral(config=None)` | No | Tests, scripts, or embedded runs; zero local disk writes, disk-only mutations raise `RuntimeError` |
+| **Local** | `Engine(data_dir=None)` | Yes | Daily desktop use; config, extensions, and sessions persist |
 | **Per-session ephemeral connection** | `create_session(ws, connection=...)` / `set_ephemeral_connection(...)` | No | Try a temporary API key for a Saturday Shanghai weather-and-outing chat without ever writing secrets to config or archives |
+
+- **Resource ownership boundary**: `SessionEnvironment` is the single Engine-scoped handoff to a session (`paths`, `config_store`, `hooks`, `mcp_manager`; child sessions drop MCP). Everything session-local — archive state, selection/LLM client, messages, tools, todo, queue/bridge, derived outputs/skills/memory paths — is owned by the session. Regular files (skills, memory records, permission rules, MCP config parsing) are stateless modules called with explicit paths; Engine owns their change listeners/caches.
 
 - **Contract isolation, session bridge & domain subscriptions**: Public read views, input specs, typed events, and host interaction handlers (`on_event` / `on_confirm` / `on_ask_user` passed to `Session.start`) are all exposed cleanly at the root so internals never leak into frontends. When app-global domains change, `Engine.subscribe` sends only the changed domain name so UI panels re-fetch cleanly, with subscriber errors isolated from core writes.
 
@@ -292,6 +298,17 @@ Messages
 - **Single physical write outlet (`persistence.py`)**: Defines the `.on-harness/` directory layout (`DataPaths`) and provides **crash-safe atomic write primitives** for JSON and text — writing a private temporary file (`0600` file / `0700` directory), flushing with `fsync`, and atomically swapping it into place with `os.replace` so crashes or power loss never leave half-written corrupted JSON.
 - **Shared primitives, domain-owned formats**: Every domain module above (`state/config`, `state/memory`, `state/skills`, `actions/mcp`, `guards/permissions_rules` / `guards/permissions_store`, `loop/session_store`) keeps its own schema, validation, and serialization right next to its business rules, and routes every physical write through `primitives/persistence.py` — preserving *one feature per file* while centralizing layout, permissions, and crash safety in one place.
 - **Login-shell environment snapshot (`shell_env.py`)**: Packaged desktop launches often miss terminal `PATH` entries; this module probes and caches the user's login-shell environment once per process so `shell` tools and MCP subprocesses inherit a consistent environment safely.
+
+### 4.9 Browser Use Package (`on_core/_internal_browser_use/`)
+
+Browser Use is a standalone subsystem behind the public `BrowserSession` facade (`on_core/browser_session.py`) and is owned/constructed by `Engine`:
+
+- `browser` is the only model-facing tool, dispatching 17 actions through an `action` argument; normal coding sessions never receive it.
+- `actions/` holds one file per action, each with its `PARAMS_SCHEMA`, `SPEC`, `parse`, and `handle`; `actions/__init__.py` aggregates the schema/description, validation, and handler map.
+- `tool.py` (`BrowserToolRuntime`) owns the tool entry, action dispatch, locking, page settle/new-tab watcher orchestration, result formatting, and `make_browser_tool`; `manager.py` (`BrowserManager`) owns Playwright/Chromium lifecycle, tabs/profile, and context page events (`NewPageWatcher`); `support.py` holds shared snapshot/locator helpers; `settle.py` holds in-page settle JS; `session.py` is the standalone in-memory Browser Use conversation runtime; `prompt.py` owns browser prompts.
+- Tool authorization uses the `ToolCapability.BROWSER` auto-allow path; Browser Use has no workspace, persistence, skills, memories, MCP, todos, subagents, or slash commands.
+- Token controls: `snapshot` defaults to `interactive_only=true` (pass `false` for full text), default snapshot pages are 4,000 chars and action previews 1,500 chars, and prompt/tool guidance encourages serial multiple `browser` calls per reply with `include_snapshot=false` on intermediate calls.
+- Chromium is downloaded on demand by Playwright's installer into the data directory's `browsers/` folder; the repository/app bundle does not redistribute the binary.
 
 ## 5. Getting Started & Code Conventions
 

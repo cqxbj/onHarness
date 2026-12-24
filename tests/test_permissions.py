@@ -37,9 +37,13 @@ from on_core._internal.guards.permissions_rules import (
     merge_permission_rule_sets,
 )
 from on_core._internal.guards.permissions_store import (
-    PermissionStore,
     decode_session_allows,
     encode_session_allows,
+    ensure_and_load_permissions,
+    preview_shell_permissions,
+    reload_permissions_file,
+    reset_permissions_shell,
+    save_permissions_shell,
 )
 from on_core._internal.loop.session_bridge import make_session_bridge
 from on_core._internal.loop.tool_dispatch import authorize_tool_call
@@ -72,7 +76,7 @@ def _rules(*rules: PermissionRule) -> PermissionRuleSet:
 
 def test_shell_rule_validation_and_preview() -> None:
     async def _run() -> None:
-        async with Engine.ephemeral() as engine:
+        async with Engine() as engine:
             ok = engine.validate_shell_permission_rule("deny", "rm -rf *")
             assert ok.valid is True
             assert ok.pattern == "rm -rf *"
@@ -139,14 +143,14 @@ def test_plan_mode_denies_mutations_and_path_rules(
 
 
 def test_permission_store_isolation_and_rule_precedence(tmp_path: Path) -> None:
-    store_a = PermissionStore(tmp_path / "a.json")
-    store_b = PermissionStore(tmp_path / "b.json")
-    store_a.save_shell({"deny": ["only-a *"], "confirm": []})
-    store_b.save_shell({"deny": ["only-b *"], "confirm": []})
+    path_a = tmp_path / "a.json"
+    path_b = tmp_path / "b.json"
+    save_permissions_shell(path_a, {"deny": ["only-a *"], "confirm": []})
+    save_permissions_shell(path_b, {"deny": ["only-b *"], "confirm": []})
 
-    assert store_a.preview_shell("only-a x")["auto"].result is ToolPermission.DENY
-    assert store_b.preview_shell("only-a x")["auto"].result is ToolPermission.ALLOW
-    assert store_b.preview_shell("only-b x")["auto"].result is ToolPermission.DENY
+    assert preview_shell_permissions(path_a, "only-a x")["auto"].result is ToolPermission.DENY
+    assert preview_shell_permissions(path_b, "only-a x")["auto"].result is ToolPermission.ALLOW
+    assert preview_shell_permissions(path_b, "only-b x")["auto"].result is ToolPermission.DENY
 
     shell_rules = compile_tool_shell_rules({"deny": ["rm -rf *"], "confirm": ["rm *"]})
     req = ToolPermissionRequest(
@@ -191,7 +195,7 @@ async def test_parallel_confirm_prompts_are_serialized_and_reevaluate_session_al
         active_prompts -= 1
         return "allow_session"
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         bridge = make_session_bridge(session_id=session.session_id, on_confirm=on_confirm)
@@ -957,30 +961,43 @@ def test_shell_wildcard_and_regex_compilation() -> None:
 
 def test_permission_store_disk_persistence_corrupt_fallback_and_reset(tmp_path: Path) -> None:
     config_path = tmp_path / "permissions.json"
-    store = PermissionStore(config_path)
 
-    assert store.ensure_and_load() == ()
+    assert ensure_and_load_permissions(config_path) == ()
     assert config_path.exists()
-    store.save_shell({"deny": ["custom-ban *"], "confirm": []})
-    assert store.ensure_and_load() == ()
-    assert store.preview_shell("custom-ban now")["auto"].result is ToolPermission.DENY
+    save_permissions_shell(config_path, {"deny": ["custom-ban *"], "confirm": []})
+    assert ensure_and_load_permissions(config_path) == ()
+    assert (
+        preview_shell_permissions(config_path, "custom-ban now")["auto"].result
+        is ToolPermission.DENY
+    )
 
     for bad_payload in ("{not valid json", "{}", '{"shell": "oops"}'):
         config_path.write_text(bad_payload, encoding="utf-8")
-        warnings = store.reload()
+        warnings = reload_permissions_file(config_path)
         assert warnings
-        assert store.preview_shell("rm -rf /")["auto"].result is ToolPermission.DENY
+        assert (
+            preview_shell_permissions(config_path, "rm -rf /")["auto"].result
+            is ToolPermission.DENY
+        )
 
     config_path.write_text('{"shell": {"deny": [], "confirm": []}}', encoding="utf-8")
-    assert store.reload() == ()
-    assert store.preview_shell("rm -rf /")["auto"].result is ToolPermission.ALLOW
+    assert reload_permissions_file(config_path) == ()
+    assert preview_shell_permissions(config_path, "rm -rf /")["auto"].result is ToolPermission.ALLOW
 
     with pytest.raises(ValueError):
-        store.preview_shell("echo hi", shell_rules={"deny": ["re:[unclosed"], "confirm": []})
+        preview_shell_permissions(
+            config_path, "echo hi", shell_rules={"deny": ["re:[unclosed"], "confirm": []}
+        )
 
-    store.reset_shell()
-    assert store.preview_shell("custom-ban now")["auto"].result is ToolPermission.ALLOW
-    assert store.preview_shell("rm -rf /")["auto"].result is ToolPermission.DENY
+    reset_permissions_shell(config_path)
+    assert (
+        preview_shell_permissions(config_path, "custom-ban now")["auto"].result
+        is ToolPermission.ALLOW
+    )
+    assert (
+        preview_shell_permissions(config_path, "rm -rf /")["auto"].result
+        is ToolPermission.DENY
+    )
 
 
 async def test_authorize_tool_call_denial_exception_and_memorization_rules(
@@ -993,7 +1010,7 @@ async def test_authorize_tool_call_denial_exception_and_memorization_rules(
     ws.mkdir()
     outside.write_text("secret", encoding="utf-8")
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         read_tool = runtime.tools["read"]
@@ -1301,7 +1318,7 @@ async def test_allow_session_is_strictly_tool_scoped_and_never_widens_directorie
         confirmations.append(name)
         return choices.pop(0)
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         bridge = make_session_bridge(
@@ -1454,7 +1471,7 @@ async def test_allow_session_binds_shell_and_mcp_rules_to_their_tools(
         confirmations.append(name)
         return choices.pop(0)
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         bridge = make_session_bridge(

@@ -1,13 +1,13 @@
 """Pure URL and byte-formatting helpers shared by the browser subsystem.
 
-No Playwright, Flet, or Engine imports belong here so ``actions.py`` and
+No Playwright, Flet, or Engine imports belong here so the ``actions`` package and
 ``manager.py`` can both depend on this module cleanly.
 """
 
 from __future__ import annotations
 
 import re
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus
 
 DEFAULT_BROWSER_URL = "https://www.bing.com"
 
@@ -33,16 +33,6 @@ def normalize_browser_url(raw: str) -> str:
             if len(tld) >= 2 or tld.isdigit():
                 return f"https://{text}"
     return f"https://www.bing.com/search?q={quote_plus(text)}"
-
-
-def display_browser_host(url: str) -> str:
-    """Short host label for the top bar subtitle."""
-    parsed = urlparse(url or "")
-    if parsed.netloc:
-        return parsed.netloc.removeprefix("www.")
-    if parsed.scheme == "file" and parsed.path:
-        return parsed.path.rsplit("/", 1)[-1] or "local file"
-    return url or "Chromium"
 
 
 def format_bytes(size: int) -> str:

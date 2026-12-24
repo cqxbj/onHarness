@@ -667,31 +667,19 @@ def _server_index(configs: Sequence[McpServerInternal], name: str) -> int:
 class McpManager:
     """Manage MCP server connections and serve ``mcp_list`` / ``mcp_call``."""
 
-    def __init__(
-        self,
-        config_path: Path | None = None,
-        servers: Sequence[McpServerInternal] | None = None,
-    ) -> None:
+    def __init__(self, config_path: Path) -> None:
         self._config_path = config_path
-        self._explicit_servers = tuple(servers) if servers is not None else None
         self._lock = asyncio.Lock()
         self._started = False
         self._configs: tuple[McpServerInternal, ...] = ()
         self._warnings: tuple[str, ...] = ()
         self._connections: dict[str, _ServerConnection] = {}
 
-        self._configs, self._warnings = self._read_config()
-
-    def _read_config(self) -> tuple[tuple[McpServerInternal, ...], tuple[str, ...]]:
-        if self._explicit_servers is not None:
-            return self._explicit_servers, ()
-        if self._config_path is not None:
-            return load_mcp_config(self._config_path)
-        return (), ()
+        self._configs, self._warnings = load_mcp_config(self._config_path)
 
     @property
-    def config_path(self) -> Path | None:
-        """Path to ``mcp.json`` when path-backed, else None."""
+    def config_path(self) -> Path:
+        """Path to ``mcp.json``."""
         return self._config_path
 
     async def save_server_spec(
@@ -709,12 +697,9 @@ class McpManager:
         *,
         existing_name: str | None = None,
     ) -> tuple[str, ...]:
-        """Persist an added/edited server (or update in-memory when pathless) and reload."""
-        if self._config_path is None:
-            current = list(self._configs)
-        else:
-            disk_configs, _ = load_mcp_config(self._config_path)
-            current = list(disk_configs)
+        """Persist an added/edited server and reload."""
+        disk_configs, _ = load_mcp_config(self._config_path)
+        current = list(disk_configs)
         names = {item.name for item in current}
         if existing_name is not None:
             index = _server_index(current, existing_name)
@@ -726,40 +711,25 @@ class McpManager:
                 raise ValueError(f"MCP server '{config.name}' already exists")
             current.append(config)
 
-        if self._config_path is None:
-            self._explicit_servers = tuple(current)
-        else:
-            save_mcp_config(self._config_path, current)
+        save_mcp_config(self._config_path, current)
         return await self.reload()
 
     async def toggle_server(self, name: str, enabled: bool) -> tuple[str, ...]:
-        """Update a server's enabled flag (persisting when path-backed) and reload."""
-        if self._config_path is None:
-            current = list(self._configs)
-        else:
-            disk_configs, _ = load_mcp_config(self._config_path)
-            current = list(disk_configs)
+        """Update a server's enabled flag, persist, and reload."""
+        disk_configs, _ = load_mcp_config(self._config_path)
+        current = list(disk_configs)
         index = _server_index(current, name)
         current[index] = replace(current[index], enabled=enabled)
-        if self._config_path is None:
-            self._explicit_servers = tuple(current)
-        else:
-            save_mcp_config(self._config_path, current)
+        save_mcp_config(self._config_path, current)
         return await self.reload()
 
     async def delete_server(self, name: str) -> tuple[str, ...]:
-        """Remove a server (persisting when path-backed) and reload."""
-        if self._config_path is None:
-            current = list(self._configs)
-        else:
-            disk_configs, _ = load_mcp_config(self._config_path)
-            current = list(disk_configs)
+        """Remove a server, persist, and reload."""
+        disk_configs, _ = load_mcp_config(self._config_path)
+        current = list(disk_configs)
         index = _server_index(current, name)
         del current[index]
-        if self._config_path is None:
-            self._explicit_servers = tuple(current)
-        else:
-            save_mcp_config(self._config_path, current)
+        save_mcp_config(self._config_path, current)
         return await self.reload()
 
     async def start(self) -> tuple[str, ...]:
@@ -771,7 +741,7 @@ class McpManager:
             return await self._connect_current()
 
     async def reload(self) -> tuple[str, ...]:
-        """Re-read ``mcp.json`` (if path-backed), recycle connections, reconnect."""
+        """Re-read ``mcp.json``, recycle connections, and reconnect."""
         async with self._lock:
             await self._close_connections()
             self._started = True
@@ -927,7 +897,7 @@ class McpManager:
         return await conn.call_tool(tool, args)
 
     async def _connect_current(self) -> tuple[str, ...]:
-        configs, load_warnings = self._read_config()
+        configs, load_warnings = load_mcp_config(self._config_path)
         warnings: list[str] = list(load_warnings)
         self._configs = configs
         connections = {cfg.name: _ServerConnection(cfg) for cfg in configs}

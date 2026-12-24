@@ -13,7 +13,7 @@ from on_core._internal.primitives import persistence as _persistence
 
 
 async def test_connection_crud_duplicate_rejection_and_blank_key_preservation() -> None:
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         presets = engine.provider_presets()
         assert {p.provider for p in presets} >= {"openai", "deepseek", "custom"}
 
@@ -83,7 +83,7 @@ async def test_session_connection_and_model_decoupling_busy_deferral_and_subagen
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         engine.save_connection(
             views.ConnectionInput(
                 name="saved",
@@ -213,7 +213,7 @@ async def test_child_session_isolated_from_config_changes_and_owns_client(
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         engine.save_connection(
             views.ConnectionInput(name="a", api_key="k-a", default_model="ma")
         )
@@ -277,7 +277,7 @@ async def test_child_session_does_not_disable_ephemeral_parent_on_config_change(
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         session = engine.create_session(
             ws,
             connection=views.ConnectionInput(
@@ -316,7 +316,7 @@ async def test_session_persists_own_model_and_context_and_falls_back_on_delete(
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         engine.save_connection(
             views.ConnectionInput(name="conn-a", api_key="k-a", default_model="model-a")
         )
@@ -349,7 +349,7 @@ async def test_session_persists_own_model_and_context_and_falls_back_on_delete(
         await sess_b.close()
 
     # After restart, each session restores its own saved connection/model/context.
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         result = engine.restore_sessions()
         sessions = [item.session for item in result.sessions]
         assert len(sessions) == 2
@@ -371,7 +371,7 @@ async def test_session_persists_own_model_and_context_and_falls_back_on_delete(
             await s.close()
 
     # Restoring after conn-a deletion keeps the clean fallback.
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         result = engine.restore_sessions()
         assert all(item.session.snapshot().connection_name == "conn-b" for item in result.sessions)
         for item in result.sessions:
@@ -386,7 +386,7 @@ async def test_switching_connection_or_model_without_window_resets_pin(
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         engine.save_connection(
             views.ConnectionInput(
                 name="conn-a",
@@ -432,7 +432,7 @@ async def test_switching_connection_or_model_without_window_resets_pin(
 
 
 async def test_editing_connection_preserves_omitted_typed_and_dict_fields() -> None:
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         engine.save_connection(
             views.ConnectionInput(
                 name="a",

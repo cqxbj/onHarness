@@ -482,8 +482,8 @@ class Session:
     def has_tool(self, name: str) -> bool:
         """Whether this session's current model toolset includes ``name``.
 
-        Read-only introspection for frontends that gate optional host-tool UI
-        on the session's actual cache-stable schema. Closed sessions expose an
+        Read-only introspection for frontends that gate optional tool UI on
+        the session's actual cache-stable schema. Closed sessions expose an
         empty toolset.
 
         Raises:

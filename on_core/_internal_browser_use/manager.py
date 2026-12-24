@@ -37,10 +37,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from ..state.ui_state import BrowserSnapshot, BrowserTab
+from .settle import SETTLE_INSTALL_JS
+from .state import BrowserStatusState, BrowserTabState
 from .urls import (
     DEFAULT_BROWSER_URL,
-    display_browser_host,
     format_bytes,
     normalize_browser_url,
 )
@@ -49,8 +49,8 @@ __all__ = [
     "BrowserManager",
     "ChromiumDescriptor",
     "DEFAULT_BROWSER_URL",
+    "NewPageWatcher",
     "chromium_descriptor",
-    "display_browser_host",
     "find_installed_chromium",
     "format_bytes",
     "normalize_browser_url",
@@ -188,6 +188,53 @@ def _short_error(exc: Exception, limit: int = 300) -> str:
     return message
 
 
+class NewPageWatcher:
+    """Event-driven tracker for tabs opened after an action starts.
+
+    Woken by ``BrowserManager`` when Playwright reports a context ``"page"``
+    event, so tool dispatch can follow the new tab immediately instead of
+    polling ``context.pages`` on a timer.
+    """
+
+    __slots__ = ("_known_ids", "_pages", "_event", "_closed", "_on_close")
+
+    def __init__(self, known_ids: set[int]) -> None:
+        self._known_ids = known_ids
+        self._pages: list[Any] = []
+        self._event = asyncio.Event()
+        self._closed = False
+        self._on_close: Callable[[], None] | None = None
+
+    def notify(self, page: Any) -> None:
+        if self._closed or id(page) in self._known_ids:
+            return
+        if any(existing is page for existing in self._pages):
+            return
+        self._pages.append(page)
+        self._event.set()
+
+    @property
+    def page(self) -> Any:
+        return self._pages[0] if self._pages else None
+
+    async def wait(self, timeout: float) -> Any:
+        """Wait up to ``timeout`` seconds for a new page; return it or None."""
+        if not self._pages and not self._closed and timeout > 0:
+            try:
+                await asyncio.wait_for(self._event.wait(), timeout)
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+        return self.page
+
+    def close(self) -> None:
+        self._closed = True
+        self._pages.clear()
+        callback = self._on_close
+        self._on_close = None
+        if callback is not None:
+            callback()
+
+
 class BrowserManager:
     """Imperative lifecycle controller for the managed Chromium browser."""
 
@@ -195,7 +242,7 @@ class BrowserManager:
         self,
         config_dir: Path,
         *,
-        on_change: Callable[[BrowserSnapshot], None] | None = None,
+        on_change: Callable[[BrowserStatusState], None] | None = None,
         descriptor_provider: Callable[[], ChromiumDescriptor | None] = (chromium_descriptor),
         playwright_factory: Callable[[], Any] | None = None,
         teardown_timeout: float = _TEARDOWN_TIMEOUT_S,
@@ -227,10 +274,11 @@ class BrowserManager:
         self._storage_refresh: asyncio.Task[Any] | None = None
         self._op_lock = asyncio.Lock()
         self._closing = False
+        self._page_watchers: list[NewPageWatcher] = []
 
         desc = self._descriptor_provider()
         installed = find_installed_chromium(self.browsers_dir, desc) is not None
-        self._snapshot = BrowserSnapshot(
+        self._snapshot = BrowserStatusState(
             installed=installed,
             chromium_version=desc.version if desc else "",
             current_url=DEFAULT_BROWSER_URL,
@@ -242,7 +290,7 @@ class BrowserManager:
     # -- public inspection / AI attachment surface -----------------------
 
     @property
-    def snapshot(self) -> BrowserSnapshot:
+    def snapshot(self) -> BrowserStatusState:
         return self._snapshot
 
     @property
@@ -302,6 +350,32 @@ class BrowserManager:
         elif not any(self._active_page is page for page in live):
             self._active_page = live[-1]
 
+    def watch_new_pages(self) -> NewPageWatcher:
+        """Watch for pages opened by the next browser action.
+
+        The returned watcher is notified from the context ``"page"`` event
+        (including ``window.open`` / ``target=_blank`` popups). Callers should
+        ``close()`` it once the action settles.
+        """
+        watcher = NewPageWatcher({id(page) for page in self.pages})
+        watchers = self._page_watchers
+
+        def _detach() -> None:
+            if watcher in watchers:
+                watchers.remove(watcher)
+
+        watcher._on_close = _detach  # noqa: SLF001 - package-internal wiring
+        watchers.append(watcher)
+        return watcher
+
+    def _notify_page_watchers(self, page: Any) -> None:
+        for watcher in self._page_watchers:
+            if not watcher._closed:  # noqa: SLF001 - package-internal watcher
+                watcher.notify(page)
+        self._page_watchers[:] = [
+            watcher for watcher in self._page_watchers if not watcher._closed  # noqa: SLF001
+        ]
+
     def consume_events(self) -> tuple[str, ...]:
         """Return and clear pending dialog/download notices for tool output."""
         if not self._recent_events:
@@ -322,10 +396,10 @@ class BrowserManager:
         if notify and not self._closing:
             self._emit(notice=cleaned, notice_kind="warning")
 
-    def set_listener(self, on_change: Callable[[BrowserSnapshot], None] | None) -> None:
+    def set_listener(self, on_change: Callable[[BrowserStatusState], None] | None) -> None:
         self._on_change = on_change
 
-    def _emit(self, **changes: Any) -> BrowserSnapshot:
+    def _emit(self, **changes: Any) -> BrowserStatusState:
         updated = replace(self._snapshot, **changes)
         if updated == self._snapshot:
             return self._snapshot
@@ -362,7 +436,7 @@ class BrowserManager:
                     return False
         return True
 
-    def refresh_status(self) -> BrowserSnapshot:
+    def refresh_status(self) -> BrowserStatusState:
         """Fast non-blocking status check; schedules async disk-usage refresh."""
         desc = self._descriptor_provider()
         installed = find_installed_chromium(self.browsers_dir, desc) is not None
@@ -375,6 +449,7 @@ class BrowserManager:
             self._page_titles.clear()
             self._attached_pages.clear()
             self._page_order.clear()
+            self._clear_page_watchers()
             running = False
             tabs = ()
             navigating = False
@@ -402,7 +477,7 @@ class BrowserManager:
             self._storage_refresh = self._spawn_bg(self.refresh_storage_sizes())
         return snap
 
-    async def refresh_storage_sizes(self) -> BrowserSnapshot:
+    async def refresh_storage_sizes(self) -> BrowserStatusState:
         """Compute profile & binary disk usage off the event loop."""
         profile_bytes, browsers_bytes = await asyncio.gather(
             asyncio.to_thread(_dir_size_bytes, self.profile_dir),
@@ -697,6 +772,12 @@ class BrowserManager:
                     self._lifecycle += 1
                     lifecycle = self._lifecycle
                     self._context = context
+                    add_init_script = getattr(context, "add_init_script", None)
+                    if callable(add_init_script):
+                        try:
+                            await add_init_script(SETTLE_INSTALL_JS)
+                        except Exception:  # noqa: BLE001 - probe is best-effort
+                            pass
                     context.on(
                         "page",
                         lambda p, token=lifecycle: self._on_context_page(p, token=token),
@@ -1090,6 +1171,7 @@ class BrowserManager:
         self._attached_pages.clear()
         self._page_order.clear()
         self._recent_events.clear()
+        self._clear_page_watchers()
         if ctx is not None:
             try:
                 await asyncio.wait_for(ctx.close(), timeout=self._teardown_timeout)
@@ -1100,6 +1182,11 @@ class BrowserManager:
                 await asyncio.wait_for(pw.stop(), timeout=self._teardown_timeout)
             except Exception:  # noqa: BLE001 - timeout or already stopped
                 pass
+
+    def _clear_page_watchers(self) -> None:
+        for watcher in self._page_watchers:
+            watcher.close()
+        self._page_watchers.clear()
 
     def _ensure_active_page(self) -> Any:
         live = self.pages
@@ -1244,6 +1331,7 @@ class BrowserManager:
             return
         self._attach_page(page)
         self._active_page = page
+        self._notify_page_watchers(page)
         if not self._closing:
             self._request_sync_tabs()
 
@@ -1267,6 +1355,7 @@ class BrowserManager:
         self._attached_pages.clear()
         self._page_order.clear()
         self._recent_events.clear()
+        self._clear_page_watchers()
         self._emit(launching=False, running=False, navigating=False, tabs=())
         if not self._closing:
             self._spawn_bg(self._handle_external_close(pw, generation))
@@ -1350,7 +1439,7 @@ class BrowserManager:
         if not live:
             return
         active = self._ensure_active_page()
-        tabs: list[BrowserTab] = []
+        tabs: list[BrowserTabState] = []
         active_url = self._snapshot.current_url or DEFAULT_BROWSER_URL
         active_title = self._snapshot.current_title
         for idx, page in enumerate(live):
@@ -1366,10 +1455,10 @@ class BrowserManager:
                 return
             is_active = page is active
             tabs.append(
-                BrowserTab(
+                BrowserTabState(
                     index=idx,
                     url=url,
-                    title=title or display_browser_host(url),
+                    title=title,
                     active=is_active,
                 )
             )

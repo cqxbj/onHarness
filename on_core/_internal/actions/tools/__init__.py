@@ -3,12 +3,15 @@
 Naming rule: a bare filename is one model-facing tool (read.py, glob.py,
 grep.py, shell.py, skill.py, todo.py, ask_user.py, subagent.py,
 web_search.py, web_fetch.py, multi_edit.py); an underscore filename or package
-is machinery behind those tools (_base.py, _host.py, _lines.py, _line_endings.py,
-_toolset.py, _shell/, _web/). Each tool file writes its complete ``Tool``
-declaration (description, schema, path rule, schedule, and implementation
-func) next to that implementation. Every tool function receives model
-arguments plus, when needed, a keyword-only ``view: SessionToolView`` supplied
-by tool dispatch, and returns text or an awaitable text result.
+is machinery behind those tools (_base.py, _lines.py, _line_endings.py,
+_toolset.py, _shell/, _web/). The self-contained browser capability (runtime,
+``browser`` tool, and Browser Use session runtime) lives in its own package
+``on_core/_internal_browser_use/`` instead of this directory. Each tool file
+writes its complete ``Tool`` declaration (description, schema, path rule,
+schedule, and implementation func) next to that implementation. Every tool
+function receives model arguments plus, when needed, a keyword-only
+``view: SessionToolView`` supplied by tool dispatch, and returns text or an
+awaitable text result.
 
 ``_shell/`` owns local shell execution; the login-shell environment
 snapshot lives in ``_internal/primitives/shell_env.py`` and the session warms it at

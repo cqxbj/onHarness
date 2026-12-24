@@ -6,6 +6,18 @@ Keep entries as concise summaries. Each commit appends its category block under 
 
 ## Unreleased
 
+- `2026-12-25`
+  - **Improvements**
+    - Show a one-line explanation for Plan, Confirm, and Auto modes in the composer mode menu and mode chip tooltip so each mode's behavior is clear at selection time.
+    - Add a New session button to the top-right of the top bar so a fresh session can be created without opening the sidebar.
+    - [breaking] Remove the ephemeral Engine mode (`Engine.ephemeral`, `views.EngineInput`, `EngineStatusOutput.mode/persisted`) and all pathless branches; `Engine.local()` is the only (disk-backed) mode. Add `SessionEnvironment`/`SessionOverrides` so `SessionOrchestrator` takes only `env`, `state`, optional `overrides`, and optional `parent`; session-derived paths come from `env.paths`. Replace `MemoryManager` and `PermissionStore` with stateless module functions over explicit paths: memory always reads/writes disk live (with directory-keyed change listeners) while the system-prompt memory snapshot stays frozen per session; child sessions use `SessionOrchestrator.child(parent, archive)`.
+    - Browser actions no longer pay fixed post-action sleeps (150ms new-tab polling + 200ms settle). New tabs are followed through `BrowserManager.watch_new_pages()` events (with target/modifier popup hints), and DOM settle waits on an in-page `MutationObserver` quiet window (60ms quiet, 300ms cap) that also tracks in-flight fetch/XHR and re-arms after navigations.
+    - Tighten browser `wait` usage: previews already wait for DOM settle and in-flight requests, a bare sleep now requires an explicit `timeout_ms`, and previews taken while the document is still loading include a hint pointing to targeted `wait` conditions.
+    - Reduce Browser Use token usage: `snapshot` now defaults to `interactive_only=true` (pass `interactive_only=false` for full page text), action previews drop from 3,000 to 1,500 chars and default snapshot pages from 8,000 to 4,000 chars; browser prompt/tool guidance encourages chaining multiple browser calls in one reply with `include_snapshot=false` on intermediate steps.
+    - [breaking] Merge `Engine.local(data_dir=...)` into `Engine(data_dir=None)`; `Engine()` is the single default entry point for the local persisted engine.
+  - **Features**
+    - [breaking] Move Browser Use into core as the standalone `on_core/_internal_browser_use/` package, exposing a minimal public `BrowserSession` facade through `Engine.create_browser_session`. Remove the host-tool registration API (`Engine.register_host_tool`, `_host.py`, and host-tool capabilities); Browser Use exposes only the `browser` tool, has no workspace or persistence, and auto-runs browser actions.
+    - Add a standalone desktop Browser Use workspace combining a simple browser-only chat and right-hand browser management, with model/reasoning-effort pickers, temporary in-memory New session, live activity/context status, Markdown replies, and install/launch/navigation/tabs/storage controls.
 - `2026-12-24`
   - **Fixes**
     - Match path permission rules with platform filesystem case semantics: macOS/Windows keep case-insensitive matching, while Linux compares path segments verbatim so a rule for `/tmp/foo` no longer auto-allows `/tmp/FOO` (fixes issue #1).

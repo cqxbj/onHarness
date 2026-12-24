@@ -19,7 +19,6 @@ MIN_WINDOW_SIZE = 640
 
 # Defaults mirror on_desktop.ui.theme; duplicated so config (data layer) stays
 # independent of the UI layer.
-DEFAULT_APPEARANCE = "light"
 DEFAULT_ACCENT = "violet"
 DEFAULT_FONT_SIZE = "medium"
 
@@ -45,7 +44,6 @@ _LEGACY_ACCENT = {
 class DesktopConfig:
     """Preferences owned by the desktop shell."""
 
-    appearance: str = DEFAULT_APPEARANCE
     accent: str = DEFAULT_ACCENT
     font_size: str = DEFAULT_FONT_SIZE
     font_family: str = ""
@@ -56,16 +54,11 @@ class DesktopConfig:
     window_height: int = 1000
     workspace: str | None = None
     projects: tuple[str, ...] = ()
-    browser_use_enabled: bool = False
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "DesktopConfig":
         """Build desktop preferences from a raw JSON mapping."""
         values: dict[str, Any] = {}
-
-        appearance = data.get("appearance")
-        if isinstance(appearance, str) and appearance.strip():
-            values["appearance"] = appearance.strip()
 
         accent = data.get("accent")
         if isinstance(accent, str) and accent.strip():
@@ -81,12 +74,10 @@ class DesktopConfig:
 
         legacy_theme = data.get("theme")
         if isinstance(legacy_theme, str) and legacy_theme.strip():
-            if "appearance" not in values:
-                values["appearance"] = "dark"
             if "accent" not in values:
                 values["accent"] = _LEGACY_ACCENT.get(legacy_theme, DEFAULT_ACCENT)
 
-        for key in ("markdown", "show_work", "browser_use_enabled"):
+        for key in ("markdown", "show_work"):
             value = data.get(key)
             if isinstance(value, bool):
                 values[key] = value
@@ -122,7 +113,6 @@ class DesktopConfig:
     def to_mapping(self) -> dict[str, Any]:
         """Serialize desktop preferences for ``desktop.json``."""
         return {
-            "appearance": self.appearance,
             "accent": self.accent,
             "font_size": self.font_size,
             "font_family": self.font_family,
@@ -133,7 +123,6 @@ class DesktopConfig:
             "window_height": self.window_height,
             "workspace": self.workspace,
             "projects": list(self.projects),
-            "browser_use_enabled": self.browser_use_enabled,
         }
 
 

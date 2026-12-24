@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
-EngineMode = Literal["local", "ephemeral"]
 EngineState = Literal["created", "running", "terminated"]
 SessionState = Literal["created", "started", "closed"]
 ApprovalMode = Literal["plan", "confirm", "auto"]
@@ -39,6 +38,7 @@ SettingsDomain = Literal[
     "skills",
     "memories",
     "mcp",
+    "browser",
 ]
 
 
@@ -48,8 +48,6 @@ class EngineStatusOutput:
 
     state: EngineState
     model_configured: bool
-    mode: EngineMode = "local"
-    persisted: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +119,42 @@ class SettingsCapabilitiesOutput:
     skills: bool
     mcp_servers: bool
     memories: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserTabOutput:
+    """One open tab inside the managed Chromium browser."""
+
+    index: int
+    url: str
+    title: str = ""
+    active: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserStatusOutput:
+    """Read-only state of the Engine-owned managed Chromium browser."""
+
+    installed: bool = False
+    installing: bool = False
+    launching: bool = False
+    running: bool = False
+    navigating: bool = False
+    clearing: bool = False
+    chromium_version: str = ""
+    download_progress: float | None = None
+    download_detail: str = ""
+    current_url: str = ""
+    current_title: str = ""
+    tabs: tuple[BrowserTabOutput, ...] = ()
+    browsers_dir: str = ""
+    browsers_bytes: int = 0
+    profile_dir: str = ""
+    profile_bytes: int = 0
+    notice: str = ""
+    notice_kind: str = "success"
+    error: str = ""
+    playwright_available: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +317,15 @@ class SessionSnapshotOutput:
 
 
 @dataclass(frozen=True, slots=True)
+class BrowserSessionSnapshotOutput:
+    """Read-only live settings of a standalone Browser Use session."""
+
+    connection_name: str
+    model: str
+    reasoning_effort: ReasoningEffort
+
+
+@dataclass(frozen=True, slots=True)
 class CompactionOutput:
     """Structured outcome of one ``Session.compact()`` operation."""
 
@@ -387,22 +430,6 @@ class McpServerInput:
     enabled: bool = True
     auto_approve: bool = False
     timeout_s: float = 60.0
-
-
-@dataclass(frozen=True, slots=True)
-class EngineInput:
-    """Initial in-memory configuration passed to ``Engine.ephemeral(config=...)``.
-
-    Defines connections, runtime limits, shell permission rules, and MCP
-    servers strictly in memory without reading or writing any local data
-    directory.
-    """
-
-    connections: tuple[ConnectionInput, ...] = ()
-    default_connection: str | None = None
-    compact_at_percent: int | None = None
-    shell_rules: ShellRules | None = None
-    mcp_servers: tuple[McpServerInput, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

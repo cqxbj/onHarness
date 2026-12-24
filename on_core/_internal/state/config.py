@@ -403,61 +403,12 @@ def save_core_config(path: Path, config: CoreInternal) -> None:
     write_json(path, config.to_mapping(), mode="merge")
 
 
-def build_ephemeral_config(
-    *,
-    connections: Sequence[Mapping[str, object]] = (),
-    default_connection: str | None = None,
-    compact_at_percent: int | None = None,
-) -> CoreInternal:
-    """Validate and construct an in-memory CoreInternal for ephemeral engines."""
-    parsed: list[ConnectionInternal] = []
-    seen_names: set[str] = set()
-    for item in connections:
-        conn = validate_connection_spec(item)
-        if conn.name in seen_names:
-            raise ValueError(f"duplicate connection name '{conn.name}'")
-        seen_names.add(conn.name)
-        parsed.append(conn)
-
-    base = update_core_config(CoreInternal(), compact_at_percent=compact_at_percent)
-
-    resolved_default = ""
-    if default_connection is not None:
-        if not isinstance(default_connection, str):
-            raise ValueError("default_connection must be a string")
-        cleaned = default_connection.strip()
-        if not cleaned:
-            raise ValueError("default_connection must be a non-empty string")
-        if cleaned not in seen_names:
-            raise ValueError(f"unknown default_connection '{cleaned}'")
-        resolved_default = cleaned
-
-    return CoreInternal(
-        connections=tuple(parsed),
-        default_connection=resolved_default,
-        compact_at_percent=base.compact_at_percent,
-    )
-
-
 class ConfigStore:
-    """App-scoped external config source with synchronous change listeners.
+    """App-scoped disk-backed config source with synchronous change listeners."""
 
-    Either disk-backed (``path`` set) or pure in-memory (``path is None``).
-    """
-
-    def __init__(
-        self,
-        path: Path | None = None,
-        *,
-        config: CoreInternal | None = None,
-    ) -> None:
+    def __init__(self, path: Path) -> None:
         self._path = path
-        if config is not None:
-            self._config = config
-        elif path is not None:
-            self._config = load_core_config(path)
-        else:
-            self._config = CoreInternal()
+        self._config = load_core_config(path)
         self._listeners: list[Callable[[CoreInternal, tuple[str, str] | None], None]] = []
 
     @property
@@ -497,8 +448,7 @@ class ConfigStore:
         previous = self._config
         if updated == previous:
             return self._config
-        if self._path is not None:
-            save_core_config(self._path, updated)
+        save_core_config(self._path, updated)
         self._config = updated
         self._notify(previous, renamed_connection=renamed_connection)
         return self._config

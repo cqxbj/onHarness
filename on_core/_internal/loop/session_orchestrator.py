@@ -22,8 +22,8 @@ from ..actions.tools import (
     SessionToolView,
     Tool,
 )
+from ..guards import permissions_store as _permissions_store
 from ..guards.hooks import (
-    HookDispatcher,
     SessionStartHookEvent,
     SessionStopHookEvent,
 )
@@ -34,7 +34,6 @@ from ..guards.permissions_rules import (
     default_policy_path_rules,
     merge_tool_session_allow,
 )
-from ..guards.permissions_store import PermissionStore
 from ..input.agent import (
     DEFAULT_AGENT_PROFILES,
     DEFAULT_SUBAGENT_PROFILES,
@@ -63,15 +62,13 @@ from ..input.tool_schemas import (
     PRIMARY_TOOL_SCHEMAS,
     SUBAGENT_TOOL_SCHEMA_TOKENS,
     SUBAGENT_TOOL_SCHEMAS,
-    build_tool_schemas,
-    estimate_tool_schema_tokens,
 )
 from ..model.llm import LLMClient
 from ..primitives import persistence as _persistence
 from ..primitives.shell_env import shell_environment
+from ..state import memory as _memory
 from ..state import skills as _skills
 from ..state.config import (
-    ConfigStore,
     ConnectionInternal,
     CoreInternal,
     find_connection,
@@ -92,6 +89,7 @@ from ..state.types import ApprovalMode
 from . import session_store as store
 from .queue import QueuedInput, TurnQueue
 from .session_bridge import SessionBridge, silent_bridge
+from .session_environment import SessionEnvironment, SessionOverrides
 from .session_models import SessionArchive, encode_archive
 from .subagent import run_subagent_session
 from .turn import run_turn
@@ -124,9 +122,6 @@ _NO_MODEL_CONNECTION_MESSAGE = "No model connection is configured; add a connect
 _BRIDGE_NOT_BOUND_MESSAGE = (
     "SessionOrchestrator session bridge is not bound; call bind_bridge() first"
 )
-_UNSET_OUTPUTS_ROOT: object = object()
-
-
 def _noop() -> None:
     """Release hook for sessions that hold no config subscription."""
 
@@ -135,21 +130,15 @@ def _resolve_outputs_dir(
     session_id: str,
     *,
     is_child: bool,
-    outputs_root: Path | None | object,
-) -> tuple[Path, bool]:
-    """Return ``(outputs_dir, cleanup_on_close)`` for one session."""
-    if is_child:
-        raw = _persistence.outputs_dir(session_id, subagent=True)
-        return raw.expanduser().resolve(), False
-    if outputs_root is None:
-        raw = _persistence.ephemeral_outputs_dir(session_id)
-        return raw.expanduser().resolve(), True
-    if outputs_root is _UNSET_OUTPUTS_ROOT:
-        raw = _persistence.outputs_dir(session_id, subagent=False)
-    else:
-        assert isinstance(outputs_root, Path)
-        raw = outputs_root / session_id / _persistence.OUTPUTS_DIR_NAME
-    return raw.expanduser().resolve(), False
+    paths: _persistence.DataPaths,
+) -> Path:
+    """Return the per-session scratch directory derived from Engine paths."""
+    raw = (
+        _persistence.outputs_dir(session_id, subagent=True)
+        if is_child
+        else paths.outputs_dir(session_id)
+    )
+    return raw.expanduser().resolve()
 
 
 class SessionOrchestrator:
@@ -173,82 +162,55 @@ class SessionOrchestrator:
     while an operation scope (direct prompt/command/compaction) is active;
     queued inputs live in ``_turn_queue`` and execute inside their own
     operation scope.
+
+    Resources:
+      * Shared (``self._env``): Engine-owned data paths, live config store,
+        global hooks, MCP runtime. Sessions use these but never close them.
+      * Owned (``self.*``): archive-derived identity/work, selection and
+        ``LLMClient``, messages/tools/todos, queue/bridge, input interpreter,
+        derived outputs/skills/memories dirs. ``close()`` releases only these.
+      * Stateless modules: skills, memory reads/writes, permission rules,
+        MCP parsing — called as functions with explicit paths/data.
     """
 
     def __init__(
         self,
-        config_store: ConfigStore,
+        env: SessionEnvironment,
         state: SessionArchive,
         *,
-        mcp_manager=None,
-        memory_manager=None,
-        permissions: PermissionStore | None = None,
-        outputs_root: Path | None | object = _UNSET_OUTPUTS_ROOT,
-        user_skills_dir: Path | None | object = _skills.DEFAULT_USER_SKILLS_DIR,
-        ephemeral_connection: ConnectionInternal | None = None,
-        model: str | None = None,
-        context_window: int | None = None,
-        hooks: HookDispatcher,
-        host_tools: Sequence[Tool] = (),
+        overrides: SessionOverrides | None = None,
         parent: SessionOrchestrator | None = None,
     ) -> None:
-        self._host_tools: tuple[Tool, ...] = tuple(host_tools)
-        self._init_identity(
-            config_store,
-            state,
-            mcp_manager=mcp_manager,
-            memory_manager=memory_manager,
-            permissions=permissions,
-            outputs_root=outputs_root,
-            user_skills_dir=user_skills_dir,
-            hooks=hooks,
-            parent=parent,
-        )
+        self._env = env
+        self._init_identity(state, parent=parent)
         self._init_selection(
             state,
-            ephemeral_connection=ephemeral_connection,
-            model=model,
-            context_window=context_window,
+            overrides=overrides or SessionOverrides(),
             parent=parent,
         )
         self._init_context(state, parent=parent)
         self._init_tool_view()
-        self._init_runtime(config_store)
+        self._init_runtime()
 
     # -- construction phases ---------------------------------------------
 
     def _init_identity(
         self,
-        config_store: ConfigStore,
         state: SessionArchive,
         *,
-        mcp_manager: object,
-        memory_manager: object,
-        permissions: PermissionStore | None,
-        outputs_root: Path | None | object,
-        user_skills_dir: Path | None | object,
-        hooks: HookDispatcher,
         parent: SessionOrchestrator | None,
     ) -> None:
-        """Bind identity, environment, and shared domain services."""
-        self.config_store = config_store
-        self.hooks = hooks
-        self._mcp_manager = mcp_manager
-        self._permissions = permissions if permissions is not None else (
-            parent._permissions if parent is not None else None
-        )
-        self._user_skills_dir: Path | None | object = (
-            parent._user_skills_dir if parent is not None else user_skills_dir
-        )
+        """Bind identity, derived session paths, and shared env references."""
         self.session_id = state.session_id
         self.parent_id = parent.session_id if parent is not None else None
         self.workspace = Path(state.workspace).resolve()
-        self._memory_coordinator = memory_manager if parent is None else None
-        self.outputs_dir, self._cleanup_outputs_on_close = _resolve_outputs_dir(
+        self.outputs_dir = _resolve_outputs_dir(
             self.session_id,
             is_child=parent is not None,
-            outputs_root=outputs_root,
+            paths=self._env.paths,
         )
+        self._user_skills_dir = self._env.paths.skills_dir
+        self._memory_dir = self._env.paths.memories_dir if parent is None else None
         # Session-fixed policy path rules, built once and reused per call.
         self.policy_path_rules = default_policy_path_rules(
             read_only_roots=(self.outputs_dir,)
@@ -258,9 +220,7 @@ class SessionOrchestrator:
         self,
         state: SessionArchive,
         *,
-        ephemeral_connection: ConnectionInternal | None,
-        model: str | None,
-        context_window: int | None,
+        overrides: SessionOverrides,
         parent: SessionOrchestrator | None,
     ) -> None:
         """Establish this session's connection/model/window selection.
@@ -271,10 +231,12 @@ class SessionOrchestrator:
         window into an isolated LLMClient; they never subscribe to config
         changes or rebind the parent's client.
         """
-        self._observed_config = self.config_store.config
+        self._observed_config = self._env.config_store.config
         self._ephemeral_connection: ConnectionInternal | None = (
-            ephemeral_connection if parent is None else None
+            overrides.ephemeral_connection if parent is None else None
         )
+        model = overrides.model
+        context_window = overrides.context_window
         self._snapshot_connection: ConnectionInternal | None = None
         if parent is not None:
             self._snapshot_connection = parent.llm_client.connection
@@ -344,68 +306,19 @@ class SessionOrchestrator:
 
     def _build_toolset(
         self,
-        host_tools: Sequence[Tool],
     ) -> tuple[dict[str, Tool], tuple[dict[str, object], ...], int]:
-        """Compose base + host tools and their schema token estimate."""
-        available_tools = tuple(
-            tool for tool in host_tools if self._host_tool_available(tool)
-        )
+        """Compose the static primary or subagent tool roster."""
         if self.parent_id is None:
-            base_tools = PRIMARY_TOOLS
-            base_schemas = PRIMARY_TOOL_SCHEMAS
-            base_tokens = PRIMARY_TOOL_SCHEMA_TOKENS
-            extra_tools = available_tools
-        else:
-            base_tools = SUBAGENT_TOOLS
-            base_schemas = SUBAGENT_TOOL_SCHEMAS
-            base_tokens = SUBAGENT_TOOL_SCHEMA_TOKENS
-            extra_tools = tuple(
-                tool for tool in available_tools if tool.allow_in_subagent
-            )
-        if not extra_tools:
             return (
-                {tool.name: tool for tool in base_tools},
-                base_schemas,
-                base_tokens,
+                {tool.name: tool for tool in PRIMARY_TOOLS},
+                PRIMARY_TOOL_SCHEMAS,
+                PRIMARY_TOOL_SCHEMA_TOKENS,
             )
-        combined = (*base_tools, *extra_tools)
-        schemas = tuple(build_tool_schemas(combined))
         return (
-            {tool.name: tool for tool in combined},
-            schemas,
-            estimate_tool_schema_tokens(schemas),
+            {tool.name: tool for tool in SUBAGENT_TOOLS},
+            SUBAGENT_TOOL_SCHEMAS,
+            SUBAGENT_TOOL_SCHEMA_TOKENS,
         )
-
-    @staticmethod
-    def _host_tool_available(tool: Tool) -> bool:
-        check = tool.available
-        if check is None:
-            return True
-        try:
-            return bool(check())
-        except Exception:  # noqa: BLE001 - failing predicate hides the tool safely
-            return False
-
-    def set_host_tools(self, host_tools: Sequence[Tool]) -> None:
-        """Replace the host-tool registry; only created sessions rebuild now.
-
-        Started sessions keep their creation-time schema for the lifetime of
-        the session to protect the prompt-cache prefix.
-        """
-        self._host_tools = tuple(host_tools)
-        if self._lifecycle_state != "created":
-            return
-        self._replace_tools()
-
-    def _replace_tools(self) -> None:
-        """Rebuild and install the current toolset (no-op when unchanged)."""
-        if self._lifecycle_state == "closed":
-            return
-        tools, schemas, schema_tokens = self._build_toolset(self._host_tools)
-        if tuple(self.tools) != tuple(tools) or self._tool_schemas != schemas:
-            self.tools = tools
-            self._tool_schemas = schemas
-        self._messages.tool_schema_tokens = schema_tokens
 
     def _init_context(
         self,
@@ -433,9 +346,7 @@ class SessionOrchestrator:
             self.startup_skill_index = parent.startup_skill_index
             self.project_instructions = parent.project_instructions
 
-        self.tools, self._tool_schemas, tool_schema_tokens = self._build_toolset(
-            self._host_tools
-        )
+        self.tools, self._tool_schemas, tool_schema_tokens = self._build_toolset()
 
         if requested_agent and requested_agent in self._agent_profiles:
             self._agent_name = requested_agent
@@ -467,10 +378,6 @@ class SessionOrchestrator:
 
     def _init_tool_view(self) -> None:
         """Build the narrow session view passed to session-aware tools."""
-        use_default_skills = self._user_skills_dir is _skills.DEFAULT_USER_SKILLS_DIR
-        resolved_user_skills = (
-            self._user_skills_dir if isinstance(self._user_skills_dir, Path) else None
-        )
         self._tool_view = SessionToolView(
             session_id=self.session_id,
             workspace=self.workspace,
@@ -479,13 +386,12 @@ class SessionOrchestrator:
             current_todos=self.current_todos,
             ask_user=self.ask_user,
             run_subagent=self.run_subagent,
-            mcp_manager=self._mcp_manager,
-            memory=self._memory_coordinator,
-            user_skills_dir=resolved_user_skills,
-            use_default_user_skills=use_default_skills,
+            mcp_manager=self._env.mcp_manager if self.parent_id is None else None,
+            memory_dir=self._memory_dir,
+            user_skills_dir=self._user_skills_dir,
         )
 
-    def _init_runtime(self, config_store: ConfigStore) -> None:
+    def _init_runtime(self) -> None:
         """Bind lifecycle state, the bridge, queue, input interpreter, config."""
         self._bridge = silent_bridge(self.session_id)
         self._bridge_bound = False
@@ -511,7 +417,7 @@ class SessionOrchestrator:
             else None
         )
         self._unsubscribe_config = (
-            config_store.subscribe(self._on_config_changed)
+            self._env.config_store.subscribe(self._on_config_changed)
             if self.parent_id is None
             else _noop
         )
@@ -554,7 +460,7 @@ class SessionOrchestrator:
         # ----------------------------------------------------------
         # Hook: session_start
         # ----------------------------------------------------------
-        await self.hooks.emit(
+        await self._env.hooks.emit(
             SessionStartHookEvent(
                 self.session_id,
                 str(self.workspace),
@@ -575,7 +481,7 @@ class SessionOrchestrator:
                 # --------------------------------------------------
                 # Hook: session_stop
                 # --------------------------------------------------
-                await self.hooks.emit(
+                await self._env.hooks.emit(
                     SessionStopHookEvent(
                         self.session_id,
                         "shutdown",
@@ -585,7 +491,7 @@ class SessionOrchestrator:
         finally:
             self._unsubscribe_config()
             try:
-                if self.parent_id is not None or self._cleanup_outputs_on_close:
+                if self.parent_id is not None:
                     store.clear_outputs(self.outputs_dir)
                 # Every session owns its LLMClient: primary sessions close
                 # their live client, children their snapshot client.
@@ -693,7 +599,7 @@ class SessionOrchestrator:
                 llm_client=self.llm_client,
                 tools=self.tools,
                 tool_schemas=self._tool_schemas,
-                hooks=self.hooks,
+                hooks=self._env.hooks,
                 bridge=self._bridge,
                 agent=self._agent,
                 reasoning_effort=self.reasoning_effort,
@@ -1136,11 +1042,9 @@ class SessionOrchestrator:
         """Query current skill metadata directly from disk."""
         return _skills.entries(self.workspace, directory=self._user_skills_dir)
 
-    def shell_rules(self) -> tuple[PermissionRule, ...] | None:
+    def shell_rules(self) -> tuple[PermissionRule, ...]:
         """Return active compiled shell permission rules for this session's Engine."""
-        if self._permissions is None:
-            return None
-        return self._permissions.shell_rules()
+        return _permissions_store.active_shell_rules(self._env.paths.permissions_path)
 
     # ------------------------------------------------------------------
     # Internal: accessors
@@ -1153,8 +1057,8 @@ class SessionOrchestrator:
     def _render_system_prompt(self) -> str:
         """Compose the active profile with project context and memories."""
         memories = (
-            self._memory_coordinator.prompt_block(self.workspace)
-            if self._memory_coordinator is not None
+            _memory.prompt_block(self._env.paths.memories_dir, self.workspace)
+            if self.parent_id is None
             else ""
         )
         return render_system_prompt(
@@ -1166,26 +1070,12 @@ class SessionOrchestrator:
 
     def _render_agent_status(self) -> str:
         """Environment and policy metadata injected before each request."""
-        host_status: list[str] = []
-        for tool in self._host_tools:
-            if tool.name not in self.tools:
-                continue
-            provider = getattr(tool, "status", None)
-            if not callable(provider):
-                continue
-            try:
-                line = provider(self.session_id)
-            except Exception:  # noqa: BLE001 - status is best-effort metadata
-                continue
-            if isinstance(line, str) and line.strip():
-                host_status.append(line.strip())
         return render_agent_status(
             workspace=self.workspace,
             agent=self._agent,
             web_search_enabled=self.web_search_enabled,
             todos=self._todos,
             messages=self._messages,
-            host_status=tuple(host_status),
         )
 
     # ------------------------------------------------------------------
@@ -1275,35 +1165,25 @@ class SessionOrchestrator:
         """Build the isolated client snapshot handed to a child session."""
         return LLMClient(connection, model=model)
 
-    def spawn_child(self, archive: SessionArchive) -> SessionOrchestrator:
+    @classmethod
+    def child(
+        cls,
+        parent: SessionOrchestrator,
+        archive: SessionArchive,
+    ) -> SessionOrchestrator:
         """Build a child runtime that snapshots this session's live resources."""
-        return SessionOrchestrator(
-            self.config_store,
-            archive,
-            hooks=self.hooks,
-            host_tools=self._host_tools,
-            parent=self,
-        )
+        return cls(parent._env.for_child(), archive, parent=parent)
 
-    def is_mcp_server_auto_approved(self, server: str) -> bool:
-        """Whether the injected MCP manager marks ``server`` auto-approved."""
-        manager = self._mcp_manager
-        return bool(manager is not None and manager.is_auto_approved(server))
+    def spawn_child(self, archive: SessionArchive) -> SessionOrchestrator:
+        """Compatibility wrapper around :meth:`child`."""
+        return SessionOrchestrator.child(self, archive)
 
     def mcp_auto_approved_servers(self) -> tuple[str, ...]:
         """Configured MCP servers with ``auto_approve=True`` for global rules."""
-        manager = self._mcp_manager
+        manager = self._env.mcp_manager if self.parent_id is None else None
         if manager is None:
             return ()
-        getter = getattr(manager, "auto_approved_servers", None)
-        if callable(getter):
-            return tuple(getter())
-        configs = getattr(manager, "_configs", ())
-        return tuple(
-            config.name
-            for config in configs
-            if getattr(config, "auto_approve", False)
-        )
+        return tuple(manager.auto_approved_servers())
 
     def add_cache_usage(
         self,

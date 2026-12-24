@@ -42,7 +42,7 @@ def default_agent_profiles(
             description=(
                 "Autonomous implementation: permitted tools, shell commands, "
                 "MCP calls, and outside-workspace targets run automatically "
-                "unless rules block or ask."
+                "unless configured ask/deny shell rules apply."
             ),
         ),
         "confirm": AgentProfile(

@@ -56,7 +56,7 @@ async def test_session_persistence_order_restore_dedup_and_fallback(tmp_path: Pa
     ws_b.mkdir()
     fallback.mkdir()
 
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         s1 = engine.create_session(ws_a)
         s2 = engine.create_session(ws_b)
         engine.save_session(s1, metadata={"title": "First"})
@@ -83,7 +83,7 @@ async def test_session_persistence_order_restore_dedup_and_fallback(tmp_path: Pa
     # Remove ws_b so fallback_workspace is exercised.
     ws_b.rmdir()
 
-    async with Engine.local() as reopened:
+    async with Engine() as reopened:
         result = reopened.restore_sessions(fallback_workspace=fallback)
         assert [item.session.session_id for item in result.sessions] == [id1, id2]
         assert [item.metadata["title"] for item in result.sessions] == ["First", "Second"]
@@ -127,11 +127,10 @@ async def test_closed_session_becomes_inert_tombstone(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(views.ConnectionInput(name="c", api_key="k", default_model="m"),)
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         session = engine.create_session(ws)
         await session.start()
         await session.close()

@@ -282,11 +282,10 @@ async def test_multi_edit_through_session_turn(tmp_path: Path) -> None:
             ),
         ]
     )
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(views.ConnectionInput(name="c", api_key="k", default_model="m"),)
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         session = engine.create_session(ws)
         session._session_orchestrator.llm_client = fake
         await session.start()

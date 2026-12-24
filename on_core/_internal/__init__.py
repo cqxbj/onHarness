@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from . import loop
 from .actions import mcp
-from .actions.tools import _host as host_tools
 from .guards import permissions_decision, permissions_rules, permissions_store
 from .guards.hooks import HookDispatcher, HookEventSpec
 from .input import messages, tool_schemas
@@ -34,7 +33,6 @@ __all__ = [
     "constants",
     "drain_retired_clients",
     "fetch_connection_usage",
-    "host_tools",
     "list_connection_models",
     "llm",
     "loop",

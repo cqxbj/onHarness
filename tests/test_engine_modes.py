@@ -1,4 +1,4 @@
-"""Tests for Engine.local, Engine.ephemeral, lifecycle, and subscribe()."""
+"""Tests for Engine, lifecycle, persistence, and subscribe()."""
 
 from __future__ import annotations
 
@@ -12,40 +12,13 @@ from on_core._internal.primitives import persistence as _persistence
 
 def test_engine_factory_validation() -> None:
     with pytest.raises(TypeError, match="data_dir"):
-        Engine.local(123)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="views.EngineInput"):
-        Engine.ephemeral({"compact_at_percent": 70})  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="duplicate connection name"):
-        Engine.ephemeral(
-            views.EngineInput(
-                connections=(
-                    views.ConnectionInput(name="dup", api_key="k1"),
-                    views.ConnectionInput(name="dup", api_key="k2"),
-                )
-            )
-        )
-    with pytest.raises(ValueError, match="unknown default_connection"):
-        Engine.ephemeral(
-            views.EngineInput(
-                connections=(views.ConnectionInput(name="a", api_key="k1"),),
-                default_connection="missing",
-            )
-        )
-    with pytest.raises(ValueError, match="duplicate MCP server name"):
-        Engine.ephemeral(
-            views.EngineInput(
-                mcp_servers=(
-                    views.McpServerInput(name="s", transport="stdio", command="echo"),
-                    views.McpServerInput(name="s", transport="stdio", command="cat"),
-                )
-            )
-        )
+        Engine(123)  # type: ignore[arg-type]
 
 
 async def test_engine_lifecycle_is_idempotent_and_terminal() -> None:
-    engine = Engine.ephemeral()
+    engine = Engine()
     assert engine.status() == views.EngineStatusOutput(
-        state="created", model_configured=False, mode="ephemeral", persisted=False
+        state="created", model_configured=False
     )
     with pytest.raises(RuntimeError, match="not running"):
         engine.connections()
@@ -64,37 +37,18 @@ async def test_engine_lifecycle_is_idempotent_and_terminal() -> None:
         engine.connections()
 
 
-async def test_ephemeral_mode_zero_disk_footprint_and_temp_cleanup(tmp_path: Path) -> None:
+async def test_local_mode_persists_settings_and_session_data(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
-    user_dir = _persistence.user_dir()
-    assert not user_dir.exists()
+    data_dir = tmp_path / "data"
 
-    cfg = views.EngineInput(
-        connections=(
-            views.ConnectionInput(
-                name="tmp",
-                api_key="k-tmp",
-                default_model="gpt-4o-mini",
-            ),
-        ),
-        compact_at_percent=70,
-        shell_rules=views.ShellRules(deny=("rm -rf *",), confirm=()),
-        mcp_servers=(
-            views.McpServerInput(name="m", transport="stdio", command="echo", enabled=False),
-        ),
-    )
-    async with Engine.ephemeral(config=cfg) as engine:
-        assert engine.status().mode == "ephemeral"
-        assert engine.status().persisted is False
-        assert engine.status().model_configured is True
-        assert engine.config_dir == ""
-        assert engine.skills_dir == ""
-        assert engine.mcp_config_path == ""
-        assert engine.permissions_config_path == ""
-        assert engine.restore_sessions() == views.RestoreSessionsOutput()
+    async with Engine(data_dir) as engine:
+        assert engine.status().model_configured is False
+        assert engine.config_dir == str(data_dir.resolve())
+        assert engine.skills_dir == str((data_dir / "skills").resolve())
+        assert engine.mcp_config_path == str((data_dir / "mcp.json").resolve())
+        assert engine.permissions_config_path == str((data_dir / "permissions.json").resolve())
 
-        # In-memory mutators succeed without touching disk.
         engine.update_runtime_config(compact_at_percent=90)
         assert engine.config.compact_at_percent == 90
         with pytest.raises(ValueError, match="compact_at_percent"):
@@ -108,36 +62,28 @@ async def test_ephemeral_mode_zero_disk_footprint_and_temp_cleanup(tmp_path: Pat
                 default_model="gpt-4.1-mini",
             )
         )
-        assert {c.name for c in engine.connections()} == {"tmp", "tmp2"}
-        assert {c.name: c.default_model for c in engine.connections()} == {
-            "tmp": "gpt-4o-mini",
-            "tmp2": "gpt-4.1-mini",
-        }
+        assert {c.name for c in engine.connections()} == {"tmp2"}
         engine.save_permissions(views.ShellRules(deny=("danger *",), confirm=()))
         assert engine.permissions().shell_rules.deny == ("danger *",)
-        mem = engine.save_memory(views.MemoryInput(content="Only in memory"))
+        mem = engine.save_memory(views.MemoryInput(content="Persisted memory"))
         assert len(engine.memories()) == 1
         engine.delete_memory(mem.id)
+        await engine.save_mcp_server(
+            views.McpServerInput(name="m", transport="stdio", command="echo", enabled=False)
+        )
         await engine.delete_mcp_server("m")
         assert engine.mcp_servers() == ()
 
-        # Persistence-only APIs raise loudly.
         session = engine.create_session(ws)
-        with pytest.raises(RuntimeError, match="ephemeral"):
-            engine.save_session(session)
-        with pytest.raises(RuntimeError, match="ephemeral"):
-            engine.delete_session(session)
-        with pytest.raises(RuntimeError, match="ephemeral"):
-            engine.save_skill(views.SkillInput(name="u", description="d", body="b", scope="user"))
-
-        # Spilled output dir lives outside user_dir and is removed on close().
-        outputs_dir = session._session_orchestrator.outputs_dir
-        outputs_dir.mkdir(parents=True, exist_ok=True)
-        (outputs_dir / "spill.txt").write_text("data", encoding="utf-8")
+        await session.start()
+        engine.save_session(session)
         await session.close()
-        assert not outputs_dir.exists()
 
-    assert not user_dir.exists()
+    async with Engine(data_dir) as reopened:
+        assert reopened.config.compact_at_percent == 60
+        assert [c.name for c in reopened.connections()] == ["tmp2"]
+        restored = reopened.restore_sessions()
+        assert len(restored.sessions) == 1
 
 
 async def test_local_mode_isolates_custom_data_dirs(tmp_path: Path) -> None:
@@ -145,9 +91,7 @@ async def test_local_mode_isolates_custom_data_dirs(tmp_path: Path) -> None:
     dir_b = tmp_path / "profile-b"
     default_user_dir = _persistence.user_dir()
 
-    async with Engine.local(dir_a) as a, Engine.local(data_dir=dir_b) as b:
-        assert a.status().mode == "local"
-        assert a.status().persisted is True
+    async with Engine(dir_a) as a, Engine(data_dir=dir_b) as b:
         assert a.config_dir == str(dir_a.resolve())
         assert b.config_dir == str(dir_b.resolve())
 
@@ -161,7 +105,7 @@ async def test_local_mode_isolates_custom_data_dirs(tmp_path: Path) -> None:
         assert [m.content for m in b.memories()] == ["mem-b"]
 
     assert not default_user_dir.exists()
-    async with Engine.local(dir_a) as reopened:
+    async with Engine(dir_a) as reopened:
         assert [c.name for c in reopened.connections()] == ["ca"]
         assert [m.content for m in reopened.memories()] == ["mem-a"]
 
@@ -172,7 +116,7 @@ async def test_subscribe_emits_typed_domains_and_isolates_errors() -> None:
     def boom(_domain: views.SettingsDomain) -> None:
         raise RuntimeError("broken UI subscriber")
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         with pytest.raises(TypeError):
             engine.subscribe("not-callable")  # type: ignore[arg-type]
         unsub_boom = engine.subscribe(boom)

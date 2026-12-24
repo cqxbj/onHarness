@@ -103,15 +103,17 @@
 
 整个仓库分三块：`on_core/`（无界面 Agent 内核）、`on_desktop/`（基于 Flet 的桌面端，只调 `on_core` 根包）与 `tests/`（含架构边界与行为测试）。
 
-下面聚焦核心 `on_core/`——它用一道硬边界分成**对外**和**内部**两半：前端只能从根包导入，所有实现细节全部收在 `_internal/` 里，按**严格自上而下的 7 层（6 级单向 DAG）**组织：
+下面聚焦核心 `on_core/`——它用一道硬边界分成**对外**和**内部**两半：前端只能从根包导入，核心实现层收在 `_internal/` 里，按**严格自上而下的 7 层（6 级单向 DAG）**组织；旁边独立的 `_internal_browser_use/` 包负责 Browser Use（受管 Chromium 运行时、`browser` 工具、提示词与独立内存会话运行时）：
 
 ```text
 on_core/
-  __init__.py                 # 唯一对外入口：Engine / Session / events / views / __version__
+  __init__.py                 # 唯一对外入口：Engine / Session / BrowserSession / events / views / __version__
   engine.py · session.py      # 应用控制面与单会话句柄
+  browser_session.py          # Browser Use 对外会话门面
   events.py · views.py        # 公共事件与强类型数据契约
+  _internal_browser_use/      # 独立 Browser Use 包（运行时 + browser 工具 + 会话）
   _internal/                  # 内部实现（前端禁止直接导入，只允许高阶向低阶单向依赖）
-    loop/                     # [Rank 5] 流程与编排（session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge）
+    loop/                     # [Rank 5] 流程与编排（session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge）
     guards/                   # [Rank 4] 纯安全护栏（permissions_decision / permissions_rules / permissions_store / hooks）
     input/                    # [Rank 3] 输入解析与模型上下文组装（commands / messages / tool_schemas / prompt / agent）
     actions/                  # [Rank 2] 能力与动作（tools/ 内置工具 · mcp 外部工具，与 model 平级独立）
@@ -136,12 +138,12 @@ on_core/
 
 1. **严格单向依赖**：前端只导入 `on_core` 根包；内部 7 层严格遵循 `loop(5) → guards(4) → input(3) → actions(2) / model(2) → state(1) → primitives(0)`，`actions/` 与 `model/` 互不可见，`input/` 直接向下读取 `actions/tools` 生成静态 `tool_schemas` 而无需拆分工具文件、无需循环依赖。
 2. **业务格式与底层原语分离**：各业务层在各自模块内负责数据结构、校验与序列化（`config` / `memory` / `skills` / `mcp` / `permissions_rules` / `permissions_store` / `session_store`），真正落盘全部统一调用最底层 `primitives/persistence.py` 的原子写出口。
-3. **默认与运行态分离**：`config.json` 只决定新建会话的默认值；`session.json` 保存单会话自身状态；临时模式与临时连接绝不写磁盘。
+3. **默认与运行态分离**：`config.json` 只决定新建会话的默认值；`session.json` 保存单会话自身状态；单会话临时连接绝不写磁盘。
 4. **纯决策与副作用分离**：权限怎么判只做纯计算；弹窗确认、执行工具和落盘写入都在上层流程里统一收口。
 
 ## 4. 按目录分层讲透核心概念与设计
 
-> 紧接第 3 章的目录结构，严格按照自上而下的 7 层顺序，逐层讲透每一块背后的 **Agent 理论概念与工程取舍**。精确 API 签名直接查阅 `on_core/{engine,session,events,views}.py`。
+> 紧接第 3 章的目录结构，严格按照自上而下的 7 层顺序，逐层讲透每一块背后的 **Agent 理论概念与工程取舍**。精确 API 签名直接查阅 `on_core/{engine,session,browser_session,events,views}.py`。
 
 ### 4.1 对外门面（`on_core/` 根包）
 
@@ -150,13 +152,14 @@ on_core/
 好的 Agent 内核不应该和任何 UI 框架绑死——桌面端、命令行、自动化脚本或测试框架，都应该能通过第 2 章第 1～2 步以同样的方式驱动它。
 
 - **控制面与对话句柄分离**：应用全局共享的东西（配置、模型连接、权限规则、记忆、外部工具）归 `Engine`；单个对话的交互入口归 `Session`。`Session` 遵循严格单向生命周期（`created → started → closed`），关闭后不可复用，从根本上避免旧状态串台。
-- **有状态持久化 vs 纯内存运行**：不同场景对落盘有截然不同的诉求，因此明确区分三种边界：
+- **持久化存储 vs 临时连接**：Engine 始终落盘；只有单会话连接覆盖可以保持临时：
 
 | 模式 | 入口 | 读写磁盘 | 适用场景 |
 | --- | --- | --- | --- |
-| **本地模式** | `Engine.local(data_dir=None)`（等价 `Engine()`） | 是 | 桌面端等日常使用，配置、扩展与对话状态全部持久化 |
-| **纯临时模式** | `Engine.ephemeral(config=None)` | 否 | 自动化测试、一次性脚本或嵌入式调用；不读写本地目录，落盘接口显式报错 |
+| **本地模式** | `Engine(data_dir=None)` | 是 | 桌面端等日常使用，配置、扩展与对话状态全部持久化 |
 | **单会话临时连接** | `create_session(ws, connection=...)` / `set_ephemeral_connection(...)` | 否 | 临时换一个 API key 试跑一次上海周末安排对话，绝不把密钥写进配置或存档 |
+
+- **资源归属边界**：`SessionEnvironment` 是 Engine 交给会话的唯一共享入口（`paths`、`config_store`、`hooks`、`mcp_manager`，子会话去掉 MCP）；归档状态、连接选择/LLM 客户端、消息、工具、todo、队列/bridge、推导出的 outputs/skills/memory 路径全部由会话自己持有；技能、记忆文件、权限规则、MCP 配置解析等是显式传路径的无状态模块函数，Engine 负责变更监听/缓存与生命周期。
 
 - **契约隔离、UI 回调与域订阅**：对外的数据视图、输入规格、事件流和 UI 交互回调（`Session.start` 注册的 `on_event` / `on_confirm` / `on_ask_user`）都在根层统一对外暴露，内部结构不泄漏给前端；当全局设置域变化时，`Engine.subscribe` 只轻量通知“哪个域变了”让界面按需重新拉取，且订阅者异常与核心写入隔离。
 
@@ -278,6 +281,19 @@ Messages
 - **唯一磁盘写入出口（`persistence.py`）**：统一定义 `.on-harness/` 目录结构（`DataPaths`）并提供 JSON / 文本的**崩溃安全原子写**原语——先以受限权限（`0600` 文件 / `0700` 目录）写入同目录临时文件、强制 `fsync` 刷盘，再通过 `os.replace` 原子替换目标路径，避免进程崩溃或断电留下半截损坏的 JSON。
 - **统一复用、各管格式**：上层的业务模块（`state/config`、`state/memory`、`state/skills`、`actions/mcp`、`guards/permissions_rules`、`guards/permissions_store`、`loop/session_store`）各自负责本领域的字段校验与序列化，需要写盘时全部统一走 `primitives/persistence.py`——既保留“一个特性一个文件”的高内聚，又让全站的目录规范、文件权限和崩溃安全在一处集中保障。
 - **登录 Shell 环境快照（`shell_env.py`）**：打包启动桌面端时常拿不到终端里的 `PATH`，该模块在进程启动时一次性探测并缓存登录 shell 环境变量，供 `shell` 工具与 MCP 子进程安全复用。
+
+### 4.9 Browser Use 独立包（`on_core/_internal_browser_use/`）
+
+Browser Use 与普通编码会话分离，挂在 `on_core` 公开门面 `BrowserSession`（`on_core/browser_session.py`）后面，由 `Engine` 创建和管理：
+
+- `browser` 是唯一一个模型可见工具，内部通过 `action` 分发 17 个动作；普通编码会话不注入该工具。
+- `actions/` 一个 action 一个文件：每个文件同时包含 `PARAMS_SCHEMA`、`SPEC`、`parse` 和 `handle`；`actions/__init__.py` 在最后汇集生成 `ACTION_SPECS`、工具 schema/描述、参数校验和 handler 映射。
+- `tool.py` 的 `BrowserToolRuntime` 负责工具入口、action 分发、lock、页面 settle、新 tab watcher 和结果格式化；`make_browser_tool` 生成唯一的 `browser` 工具。
+- `manager.py` 的 `BrowserManager` 负责 Playwright/Chromium 生命周期（下载、启动、关闭、profile、tab 管理）和 context `"page"` 事件；`NewPageWatcher` 把新 tab 事件通知给工具运行时，启动时注入 `settle.py` 的 DOM 静默探针。
+- `support.py` 放共享的快照格式化、locator 解析等 helper；`settle.py` 只有页面内探针 JS；`session.py` 是独立的内存 Browser Use 会话运行时；`prompt.py` 是 Browser Use 提示词。
+- `__init__.py` 只导出 Browser Use 包需要的类型；Chromium 由用户触发通过 Playwright installer 下载到数据目录的 `browsers/`，仓库不携带二进制。
+- 工具权限走 `ToolCapability.BROWSER` 的自动允许路径；Browser Use 会话没有 workspace、持久化、skills、memories、MCP、todos、subagent 或 slash commands。
+- 为降低 token 消耗：`snapshot` 默认 `interactive_only=true`（需要全文时显式传 `false`），默认快照分页 4,000 字符、动作预览 1,500 字符；prompt 和工具描述鼓励一条回复里串行发起多个 `browser` 调用，中间调用 `include_snapshot=false`，只在最后取预览。
 
 ## 5. 怎么开始动手 & 代码约定
 

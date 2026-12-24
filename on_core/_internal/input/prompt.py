@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import platform
-from collections.abc import Sequence
 from pathlib import Path
 from string import Template
 from typing import TYPE_CHECKING
@@ -53,8 +52,8 @@ safe reversible defaults; state assumptions instead of stalling.
   change. Never read, expose, copy, or forward secrets or credentials; stop and
   ask if needed.
 - `<agent status>` is harness metadata, not a user request; its latest values
-  are authoritative for `cwd`, `os`, approval mode, web availability, host-tool
-  status, todos, and start-of-turn `context_usage` (approximate, not live).
+  are authoritative for `cwd`, `os`, approval mode, web availability, todos,
+  and start-of-turn `context_usage` (approximate, not live).
   Follow the active approval mode and permission outcomes.
 
 ## Finish
@@ -169,7 +168,6 @@ def render_agent_status(
     web_search_enabled: bool,
     todos: tuple[TodoInternal, ...],
     messages: Messages,
-    host_status: Sequence[str] = (),
 ) -> str:
     """Return one per-turn snapshot of session environment and state."""
     lines = [
@@ -178,10 +176,6 @@ def render_agent_status(
         f"approval_mode: {agent.approval.value}",
         f"web_search: {'on' if web_search_enabled else 'off'}",
     ]
-    for line in host_status:
-        text = str(line).strip()
-        if text:
-            lines.append(text)
     if agent.description:
         lines.append(f"description: {agent.description}")
     if todos:

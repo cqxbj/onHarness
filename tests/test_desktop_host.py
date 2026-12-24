@@ -61,24 +61,22 @@ class FakePage:
         return asyncio.create_task(handler(*args, **kwargs))
 
 
-async def test_desktop_host_with_ephemeral_engine_never_writes_disk(tmp_path: Path) -> None:
+async def test_desktop_host_respects_persist_flag(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     fallback_root = tmp_path / "desktop"
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         host = DesktopHost(
             FakePage(),  # type: ignore[arg-type]
             engine,
             DesktopConfig(),
             fallback_root / "desktop.json",
+            persist=False,
             fallback_workspace=ws,
         )
         try:
             assert host._persist is False
-            assert host.browser.config_dir == fallback_root
-            host.open_config_folder()
-            host.open_skills_folder()
             await host.mount()
             host._save_entry(host.active)
             assert not (fallback_root / "sessions").exists()
@@ -91,7 +89,7 @@ async def test_desktop_host_memory_cache_invalidates_via_subscribe(tmp_path: Pat
     ws.mkdir()
     root = tmp_path / "desktop"
 
-    async with Engine.local(root) as engine:
+    async with Engine(root) as engine:
         host = DesktopHost(
             FakePage(),  # type: ignore[arg-type]
             engine,
@@ -129,7 +127,7 @@ async def test_desktop_host_ask_user_returns_typed_response(
     monkeypatch.setattr("on_desktop.host.build_ask_user_dialog", fake_dialog)
     page = FakePage()
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         host = DesktopHost(
             page,  # type: ignore[arg-type]
             engine,
@@ -183,7 +181,7 @@ async def test_desktop_host_confirm_tool_serializes_with_ask_user(
     monkeypatch.setattr("on_desktop.host.build_ask_user_dialog", fake_ask)
     page = FakePage()
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         host = DesktopHost(
             page,  # type: ignore[arg-type]
             engine,
@@ -274,18 +272,16 @@ async def test_desktop_host_open_model_picker_works_imperatively(
     root = tmp_path / "desktop"
     page = FakePage()
 
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(
-                views.ConnectionInput(
-                    name="OpenCode",
-                    provider="opencode",
-                    api_key="k",
-                    default_model="deepseek-v4.1-flash",
-                ),
-            ),
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(
+                name="OpenCode",
+                provider="opencode",
+                api_key="k",
+                default_model="deepseek-v4.1-flash",
+            )
         )
-    ) as engine:
+
         async def fake_list_models(_name: str, *, force: bool = False):
             return (
                 views.ModelOptionOutput(
@@ -491,7 +487,7 @@ async def test_delete_session_lands_on_blank_draft_and_ignores_draft(tmp_path: P
     ws.mkdir()
     root = tmp_path / "desktop"
 
-    async with Engine.local(root) as engine:
+    async with Engine(root) as engine:
         host = DesktopHost(
             FakePage(),  # type: ignore[arg-type]
             engine,
@@ -549,14 +545,14 @@ async def test_delete_session_lands_on_blank_draft_and_ignores_draft(tmp_path: P
             await host._shutdown()
 
 
-async def test_existing_chat_without_browser_schema_stays_cache_stable(
+async def test_normal_sessions_never_expose_browser_tool(
     tmp_path: Path,
 ) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     root = tmp_path / "desktop"
 
-    async with Engine.ephemeral() as engine:
+    async with Engine(root / "data") as engine:
         host = DesktopHost(
             FakePage(),  # type: ignore[arg-type]
             engine,
@@ -568,64 +564,31 @@ async def test_existing_chat_without_browser_schema_stays_cache_stable(
             await host.mount()
             active = host.active
             active.draft = False
-            active.title = "Old chat"
+            active.title = "Chat"
             runtime = active.session._session_orchestrator
             assert "browser" not in runtime.tools
             before = tuple(
                 schema["function"]["name"] for schema in runtime._tool_schemas
             )
-
-            # Turning Browser Use on globally only affects future sessions.
-            host.browser._emit(
-                installed=True,
-                playwright_available=True,
-                chromium_version="145",
-            )
-            host.set_browser_use_enabled(True)
-            assert host.desktop_config.browser_use_enabled is True
-            assert "browser" not in runtime.tools
-            assert tuple(
-                schema["function"]["name"] for schema in runtime._tool_schemas
-            ) == before
-            assert host._snapshot().browser_tool_available is False  # noqa: SLF001
-
-            # The old chat cannot opt in; it would require changing its cached
-            # tool schema. Its Browser Use authorization stays off.
-            host.set_browser(True)
-            assert active.browser_enabled is False
-            assert "browser" not in runtime.tools
-            assert tuple(
-                schema["function"]["name"] for schema in runtime._tool_schemas
-            ) == before
-            assert any(
-                "started without Browser Use" in getattr(item, "text", "")
-                for item in active.transcript.items
-            )
-
-            # A conversation created after the global toggle contains the tool
-            # and can enable Browser Use without mutating its schema.
             await host.new_chat(ws)
             fresh = host.active
-            assert fresh is not active
-            assert fresh.session.has_tool("browser") is True
-            assert host._snapshot().browser_tool_available is True  # noqa: SLF001
-            fresh_before = tuple(
-                schema["function"]["name"]
-                for schema in fresh.session._session_orchestrator._tool_schemas
-            )
-            host.set_browser(True)
-            assert fresh.browser_enabled is True
-            assert fresh_before == tuple(
-                schema["function"]["name"]
-                for schema in fresh.session._session_orchestrator._tool_schemas
-            )
+            assert "browser" not in fresh.session._session_orchestrator.tools
 
-            host.switch_session(active.session.session_id)
-            assert host._snapshot().browser_tool_available is False  # noqa: SLF001
-            assert active.browser_enabled is False
+            # Opening Browser Use never mutates normal session schemas.
+            await host.open_browser()
+            assert "browser" not in active.session._session_orchestrator.tools
+            assert "browser" not in fresh.session._session_orchestrator.tools
+            assert tuple(
+                schema["function"]["name"] for schema in runtime._tool_schemas
+            ) == before
+            browser_entry = host._browser_use_entry
+            assert browser_entry is not None
+            browser_runtime = engine._browser_sessions[browser_entry.session.session_id]
+            assert set(browser_runtime.tools) == {"browser"}
+            assert browser_entry.session.session_id not in host._entries
+            await browser_entry.session.close()
         finally:
             await host._shutdown()
-
 
 async def test_clicking_active_sidebar_row_returns_to_chat_from_other_pages(
     tmp_path: Path,
@@ -634,7 +597,7 @@ async def test_clicking_active_sidebar_row_returns_to_chat_from_other_pages(
     ws.mkdir()
     root = tmp_path / "desktop"
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         host = DesktopHost(
             FakePage(),  # type: ignore[arg-type]
             engine,
@@ -645,7 +608,7 @@ async def test_clicking_active_sidebar_row_returns_to_chat_from_other_pages(
         try:
             await host.mount()
             active_id = host.active.session.session_id
-            host.open_browser()
+            await host.open_browser()
             assert host._page == "browser"  # noqa: SLF001
             host.switch_session(active_id)
             assert host._page == "chat"  # noqa: SLF001
@@ -658,49 +621,14 @@ async def test_clicking_active_sidebar_row_returns_to_chat_from_other_pages(
             await host._shutdown()
 
 
-async def test_browser_toggle_never_mutates_started_session_schema(
+async def test_browser_use_subpage_uses_standalone_session(
     tmp_path: Path,
 ) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     root = tmp_path / "desktop"
 
-    async with Engine.ephemeral() as engine:
-        host = DesktopHost(
-            FakePage(),  # type: ignore[arg-type]
-            engine,
-            DesktopConfig(browser_use_enabled=True),
-            root / "desktop.json",
-            fallback_workspace=ws,
-        )
-        try:
-            await host.mount()
-            active = host.active
-            runtime = active.session._session_orchestrator
-            assert active.session.has_tool("browser") is True
-            tool_names = tuple(
-                schema["function"]["name"] for schema in runtime._tool_schemas
-            )
-            host.set_browser(True)
-            assert active.browser_enabled is True
-            assert tuple(
-                schema["function"]["name"] for schema in runtime._tool_schemas
-            ) == tool_names
-            host.set_browser(False)
-            assert active.browser_enabled is False
-            assert tuple(
-                schema["function"]["name"] for schema in runtime._tool_schemas
-            ) == tool_names
-        finally:
-            await host._shutdown()
-
-
-async def test_browser_agent_status_fields_follow_lease_owner(tmp_path: Path) -> None:
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    root = tmp_path / "desktop"
-
-    async with Engine.ephemeral() as engine:
+    async with Engine(root / "data") as engine:
         host = DesktopHost(
             FakePage(),  # type: ignore[arg-type]
             engine,
@@ -711,30 +639,76 @@ async def test_browser_agent_status_fields_follow_lease_owner(tmp_path: Path) ->
         try:
             await host.mount()
             active = host.active
-            active.title = "Research"
-            active.busy = True
-            host._browser_backend._owner_session_id = active.session.session_id
-            fields = host._browser_agent_fields()
-            assert fields == {
-                "browser_agent_label": "Research",
-                "browser_agent_active": True,
-            }
-            active.busy = False
-            assert host._browser_agent_fields() == {
-                "browser_agent_label": "",
-                "browser_agent_active": False,
-            }
+            active.draft = False
+            active.title = "Normal chat"
+            normal_tools = tuple(active.session._session_orchestrator.tools)
+
+            await host.open_browser()
+            assert host._page == "browser"  # noqa: SLF001
+            snap = host._snapshot()  # noqa: SLF001
+            assert snap.browser_use_available is True
+            assert snap.browser_use_busy is False
+            assert snap.browser_use_effort == "medium"
+
+            host.set_browser_effort("high")
+            assert host._snapshot().browser_use_effort == "high"  # noqa: SLF001
+
+            browser_entry = host._browser_use_entry
+            assert browser_entry is not None
+            assert browser_entry.session.snapshot().model == ""
+            browser_runtime = engine._browser_sessions[browser_entry.session.session_id]
+            assert set(browser_runtime.tools) == {"browser"}
+            assert tuple(active.session._session_orchestrator.tools) == normal_tools
+
+            # New session discards the old in-memory session without saving.
+            old_id = browser_entry.session.session_id
+            await host.new_browser_session()
+            fresh_entry = host._browser_use_entry  # noqa: SLF001
+            assert fresh_entry is not None
+            assert fresh_entry is not browser_entry
+            assert fresh_entry.session.session_id != old_id
+            assert fresh_entry.transcript.items == []
+            assert fresh_entry.session.snapshot().reasoning_effort == "high"
+            await fresh_entry.session.close()
         finally:
-            host._browser_backend.release_owner()
             await host._shutdown()
 
+
+async def test_browser_use_host_fields_follow_standalone_session(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    root = tmp_path / "desktop"
+
+    async with Engine(root / "data") as engine:
+        host = DesktopHost(
+            FakePage(),  # type: ignore[arg-type]
+            engine,
+            DesktopConfig(),
+            root / "desktop.json",
+            fallback_workspace=ws,
+        )
+        try:
+            await host.mount()
+            await host.open_browser()
+            entry = host._browser_use_entry  # noqa: SLF001
+            assert entry is not None
+            entry.busy = True
+            snap = host._snapshot()  # noqa: SLF001
+            assert snap.browser_use_busy is True
+            entry.busy = False
+            assert host._snapshot().browser_use_busy is False  # noqa: SLF001
+            await entry.session.close()
+        finally:
+            await host._shutdown()
 
 async def test_request_close_browser_confirms_when_agent_active(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     root = tmp_path / "desktop"
 
-    async with Engine.ephemeral() as engine:
+    async with Engine(root / "data") as engine:
         page = FakePage()
         host = DesktopHost(
             page,  # type: ignore[arg-type]
@@ -745,14 +719,16 @@ async def test_request_close_browser_confirms_when_agent_active(tmp_path: Path) 
         )
         try:
             await host.mount()
-            active = host.active
-            active.title = "Research"
-            active.busy = True
-            host._browser_backend._owner_session_id = active.session.session_id
+            await host.open_browser()
+            entry = host._browser_use_entry  # noqa: SLF001
+            assert entry is not None
+            entry.busy = True
             host.request_close_browser()
             assert len(page.dialogs) == 1
             dialog = page.dialogs[0]
             assert "Close Chromium" in str(dialog.title.value)  # type: ignore[attr-defined]
+            assert "Browser Use" in str(dialog.content.content.value)  # type: ignore[attr-defined]
+            entry.busy = False
+            await entry.session.close()
         finally:
-            host._browser_backend.release_owner()
             await host._shutdown()

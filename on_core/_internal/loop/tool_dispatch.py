@@ -33,7 +33,7 @@ from ..guards.permissions_rules import (
 )
 from ..input.messages import Messages, append_tool_result
 from ..state.constants import PARALLEL_TOOL_MAX, SUBAGENT_MAX_PARALLEL
-from ..state.types import ToolCall, ToolPermission
+from ..state.types import ToolCall, ToolCapability, ToolPermission
 from . import session_store as store
 from .session_bridge import SessionBridge
 
@@ -251,7 +251,7 @@ async def process_one_tool_call(
                 tools,
                 name,
                 tool_args,
-                view=session.tool_view(),
+                view=session.tool_view() if tool is not None and tool.needs_view else None,
                 call_id=tool_call_id,
                 outputs_dir=session.outputs_dir,
             )
@@ -285,6 +285,10 @@ async def authorize_tool_call(
     bridge: SessionBridge,
 ) -> str | None:
     """Evaluate permission and ask for confirmation; return denial text or None."""
+    # Browser Use sessions are fixed to auto approval and expose only the
+    # core browser tool; no coding permission rules apply.
+    if getattr(tool, "capability", None) is ToolCapability.BROWSER:
+        return None
     # 1. Normalize this tool call into one permission request.
     request = build_tool_permission_request(
         tool,
@@ -419,7 +423,7 @@ def validate_tool_args(
     tool: Tool | None,
     name: str,
     args: Mapping[str, object],
-    workspace: Path,
+    workspace: Path | None,
 ) -> str | None:
     """Validate call shape against the tool schema and absolute path args."""
     if tool is None:
@@ -454,8 +458,8 @@ def validate_tool_args(
             if error is not None:
                 return error
 
-    # Optional host-tool validator (domain rules beyond the generic subset),
-    # still before hooks and permission confirmation.
+    # Optional extra validator for domain rules beyond the generic subset,
+    # still before hooks and permission authorization.
     validator = getattr(tool, "validate_args", None)
     if callable(validator):
         try:
@@ -480,7 +484,8 @@ def validate_tool_args(
         if not isinstance(raw, str):
             return f"Error: {name}.{arg_name} must be a string"
         if not raw or not Path(raw).is_absolute():
-            return f"Error: {name}.{arg_name} must be an absolute path (cwd: {workspace})"
+            cwd = f"cwd: {workspace}" if workspace is not None else "no workspace"
+            return f"Error: {name}.{arg_name} must be an absolute path ({cwd})"
     return None
 
 

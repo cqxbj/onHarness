@@ -26,7 +26,6 @@ from .skills import SkillsPanel
 from .theme import (
     ACCENT_NAMES,
     ACCENTS,
-    APPEARANCE_CHOICES,
     DEFAULT_CONTENT_WIDTH,
     FONT_SIZE_CHOICES,
     HOVER_ANIM,
@@ -36,11 +35,9 @@ from .theme import (
     UI_FONT_CHOICES,
     Palette,
     accent_label,
-    appearance_label,
     font_size_label,
     mono_style,
     normalize_accent,
-    normalize_appearance,
     normalize_font_size,
     resolve_ui_font,
     segmented_button_style,
@@ -381,14 +378,6 @@ def SettingsView(
         if on_refresh_skills is not None:
             set_skills_status(on_refresh_skills())
 
-    def appearance_changed(event: ft.Event[ft.SegmentedButton]) -> None:
-        selected = list(event.control.selected or [])
-        if not selected:
-            return
-        appearance = normalize_appearance(selected[0])
-        if appearance != desktop.appearance:
-            on_appearance(replace(desktop, appearance=appearance))
-
     def accent_clicked(key: str) -> None:
         accent = normalize_accent(key)
         if accent != desktop.accent:
@@ -665,24 +654,8 @@ def SettingsView(
             palette,
             icon=ft.Icons.PALETTE_OUTLINED,
             title="Appearance",
-            description="Theme, accent, font size, and UI font.",
+            description="Accent color, font size, and UI font.",
             controls=[
-                ft.SegmentedButton(
-                    segments=[
-                        ft.Segment(
-                            value=choice,
-                            label=ft.Text(appearance_label(choice)),
-                            icon=ft.Icons.COMPUTER
-                            if choice == "system"
-                            else (ft.Icons.LIGHT_MODE if choice == "light" else ft.Icons.DARK_MODE),
-                        )
-                        for choice in APPEARANCE_CHOICES
-                    ],
-                    selected=[normalize_appearance(desktop.appearance)],
-                    show_selected_icon=False,
-                    style=seg_style,
-                    on_change=appearance_changed,
-                ),
                 ft.Row(
                     accent_row,
                     spacing=8,
@@ -773,64 +746,98 @@ def SettingsView(
                 ),
             ],
         ),
-        _section(
-            palette,
-            icon=ft.Icons.SETTINGS_OUTLINED,
-            title="Config folder",
-            description="Config and desktop preference files.",
-            controls=[
-                ft.Row(
-                    [
-                        ft.Container(
-                            width=32,
-                            height=32,
-                            border_radius=8,
-                            bgcolor=palette.accent_soft,
-                            alignment=ft.Alignment.CENTER,
-                            content=ft.Icon(
-                                ft.Icons.FOLDER_OPEN_ROUNDED,
-                                size=16,
-                                color=palette.accent,
-                            ),
+        ft.Container(
+            data="settings-data-folder",
+            bgcolor=(palette.surface if palette.is_dark else palette.surface_raised),
+            border=ft.Border.all(1, palette.border),
+            border_radius=RADIUS_CARD,
+            padding=ft.Padding.symmetric(horizontal=14, vertical=9),
+            tooltip="Configuration, preferences, sessions, and local app data.",
+            content=ft.Row(
+                [
+                    ft.Container(
+                        width=28,
+                        height=28,
+                        border_radius=8,
+                        bgcolor=palette.accent_soft,
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Icon(
+                            ft.Icons.FOLDER_OPEN_ROUNDED,
+                            size=15,
+                            color=palette.accent,
                         ),
-                        ft.Text(
-                            config_dir or "~/.on-harness",
-                            size=palette.fs(11.5),
-                            color=palette.text_secondary,
-                            font_family=MONO_FONT,
-                            style=mono_style(
-                                palette,
-                                size=11.5,
-                                color=palette.text_secondary,
-                            ),
-                            selectable=True,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                            expand=True,
+                    ),
+                    ft.Text(
+                        "Data folder",
+                        size=palette.fs(13.5),
+                        weight=ft.FontWeight.W_600,
+                        color=palette.text,
+                        no_wrap=True,
+                    ),
+                    ft.Text(
+                        config_dir or "~/.on-harness",
+                        size=palette.fs(11.5),
+                        color=palette.text_tertiary,
+                        font_family=MONO_FONT,
+                        style=mono_style(
+                            palette,
+                            size=11.5,
+                            color=palette.text_tertiary,
                         ),
-                        ft.OutlinedButton(
-                            "Open folder",
-                            icon=ft.Icons.OPEN_IN_NEW_ROUNDED,
-                            style=ft.ButtonStyle(
-                                color=palette.accent,
-                                bgcolor=(
-                                    palette.surface_raised if palette.is_dark else palette.surface
+                        selectable=True,
+                        max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                        expand=True,
+                        tooltip=config_dir or "~/.on-harness",
+                    ),
+                    *(
+                        [
+                            ft.Text(
+                                config_status[0],
+                                size=palette.fs(11),
+                                weight=ft.FontWeight.W_500,
+                                color=palette.red if config_status[1] else palette.green,
+                                no_wrap=True,
+                            )
+                        ]
+                        if config_status[0]
+                        else []
+                    ),
+                    ft.Container(
+                        data="settings-open-data-folder",
+                        height=28,
+                        padding=ft.Padding.symmetric(horizontal=10),
+                        border_radius=RADIUS_CONTROL,
+                        bgcolor=(
+                            palette.surface if not palette.is_dark else palette.code_bg
+                        ),
+                        border=ft.Border.all(1, palette.border),
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Row(
+                            [
+                                ft.Icon(
+                                    ft.Icons.OPEN_IN_NEW_ROUNDED,
+                                    size=13,
+                                    color=palette.accent,
                                 ),
-                                side=ft.BorderSide(0, ft.Colors.TRANSPARENT),
-                                shape=ft.RoundedRectangleBorder(radius=RADIUS_CONTROL),
-                                padding=ft.Padding.symmetric(horizontal=14, vertical=9),
-                                text_style=ft.TextStyle(
-                                    size=palette.fs(12), weight=ft.FontWeight.W_600
+                                ft.Text(
+                                    "Open",
+                                    size=palette.fs(11.5),
+                                    weight=ft.FontWeight.W_600,
+                                    color=palette.accent,
                                 ),
-                            ),
-                            on_click=lambda _e: open_config_folder(),
+                            ],
+                            spacing=4,
+                            tight=True,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
-                    ],
-                    spacing=10,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-                _status_text(palette, config_status),
-            ],
+                        ink=True,
+                        on_click=lambda _e: open_config_folder(),
+                    ),
+                ],
+                spacing=9,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
         ),
         _section(
             palette,
@@ -897,7 +904,7 @@ def SettingsView(
     )
     service_idle = bool(capabilities.mcp_servers) if capabilities is not None else True
     panel_cards: dict[str, list[ft.Control]] = {
-        "general": [appearance_card, conversation_card, config_card],
+        "general": [config_card, appearance_card, conversation_card],
         "connection": [
             ConnectionsPanel(
                 palette,

@@ -1,7 +1,7 @@
 """Permission rule storage, caching, and session-allow persistence codec.
 
-Owns ``permissions.json`` I/O, the path/stat cache, the Engine-scoped
-``PermissionStore``, and the SessionArchive codec for session-scoped allow
+Owns ``permissions.json`` I/O, the path/stat cache, shell permission
+storage functions, and the SessionArchive codec for session-scoped allow
 rules. Decision logic stays in ``permissions_decision.py``.
 """
 
@@ -561,124 +561,80 @@ def cached_shell_rules(
         return loaded
 
 
-class PermissionStore:
-    """Engine-scoped shell permission store (either disk-backed or pure in-memory)."""
+def ensure_and_load_permissions(path: Path) -> tuple[str, ...]:
+    """Seed default permissions.json if missing and validate it on startup."""
+    warnings: list[str] = []
+    try:
+        ensure_tool_permissions_config(path)
+    except OSError as exc:
+        warnings.append(f"permissions.json: could not initialize {path}: {exc}")
+    load_tool_permissions_config(path, warnings)
+    return tuple(warnings)
 
-    def __init__(
-        self,
-        path: Path | None = None,
-        *,
-        initial_shell_rules: Mapping[str, Sequence[str]] | None = None,
-    ) -> None:
-        self._path = path
-        self._lock = threading.RLock()
-        self._defaults = default_tool_permissions_shell()
-        if path is None and initial_shell_rules is not None:
-            normalized = _normalize_shell_rules_mapping(initial_shell_rules)
-            raw = {key: tuple(values) for key, values in normalized.items()}
-            self._memory_raw = raw
-            self._memory_compiled = compile_tool_shell_rules(raw)
-        else:
-            self._memory_raw = dict(self._defaults)
-            self._memory_compiled = compile_tool_shell_rules(self._memory_raw)
 
-    @property
-    def path(self) -> Path | None:
-        return self._path
+def active_shell_rules(path: Path) -> tuple[PermissionRule, ...]:
+    """Return active compiled shell rules for the permissions file."""
+    loaded = cached_shell_rules(path)
+    return default_tool_strict_shell_rules() if loaded is None else loaded
 
-    def ensure_and_load(self) -> tuple[str, ...]:
-        """Seed default ``permissions.json`` if missing and validate on startup."""
-        if self._path is None:
-            return ()
-        warnings: list[str] = []
-        try:
-            ensure_tool_permissions_config(self._path)
-        except OSError as exc:
-            warnings.append(f"permissions.json: could not initialize {self._path}: {exc}")
-        load_tool_permissions_config(self._path, warnings)
-        return tuple(warnings)
 
-    def shell_rules(self) -> tuple[PermissionRule, ...]:
-        """Return active compiled shell rules without mutating disk."""
-        if self._path is None:
-            with self._lock:
-                return self._memory_compiled
-        loaded = cached_shell_rules(self._path)
-        return default_tool_strict_shell_rules() if loaded is None else loaded
+def read_permissions_shell(
+    path: Path,
+) -> tuple[bool, bool, dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], tuple[str, ...]]:
+    """Return ``(exists, is_default, shell_rules, default_shell_rules, warnings)``."""
+    defaults = default_tool_permissions_shell()
+    raw_rules, warnings = read_tool_permissions_shell(path)
+    exists = path.exists()
+    is_default = (not exists) or (not warnings and raw_rules == defaults)
+    return exists, is_default, raw_rules, dict(defaults), warnings
 
-    def read_shell(
-        self,
-    ) -> tuple[bool, bool, dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], tuple[str, ...]]:
-        """Return ``(exists, is_default, shell_rules, default_shell_rules, warnings)``."""
-        defaults = self._defaults
-        if self._path is None:
-            with self._lock:
-                return (
-                    False,
-                    self._memory_raw == defaults,
-                    dict(self._memory_raw),
-                    dict(defaults),
-                    (),
-                )
-        raw_rules, warnings = read_tool_permissions_shell(self._path)
-        exists = self._path.exists()
-        is_default = (not exists) or (not warnings and raw_rules == defaults)
-        return exists, is_default, raw_rules, dict(defaults), warnings
 
-    def save_shell(self, shell_rules: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, ...]]:
-        """Validate and save shell rules (persisted in local mode, in-memory in ephemeral mode)."""
-        if self._path is None:
-            with self._lock:
-                normalized = _normalize_shell_rules_mapping(shell_rules)
-                raw = {key: tuple(values) for key, values in normalized.items()}
-                self._memory_raw = raw
-                self._memory_compiled = compile_tool_shell_rules(raw)
-                return dict(raw)
-        return save_tool_permissions_shell(shell_rules, path=self._path)
+def save_permissions_shell(
+    path: Path,
+    shell_rules: Mapping[str, Sequence[str]],
+) -> dict[str, tuple[str, ...]]:
+    """Validate and atomically persist shell rules."""
+    return save_tool_permissions_shell(shell_rules, path=path)
 
-    def reset_shell(self) -> dict[str, tuple[str, ...]]:
-        """Reset shell rules to built-in defaults."""
-        if self._path is None:
-            with self._lock:
-                self._memory_raw = dict(self._defaults)
-                self._memory_compiled = compile_tool_shell_rules(self._memory_raw)
-                return dict(self._memory_raw)
-        return reset_tool_permissions_shell(self._path)
 
-    def reload(self) -> tuple[str, ...]:
-        """Reload ``permissions.json`` from disk (no-op in ephemeral mode)."""
-        if self._path is None:
-            return ()
-        warnings: list[str] = []
-        load_tool_permissions_config(self._path, warnings)
-        return tuple(warnings)
+def reset_permissions_shell(path: Path) -> dict[str, tuple[str, ...]]:
+    """Reset shell rules in ``permissions.json`` to built-in defaults."""
+    return reset_tool_permissions_shell(path)
 
-    def preview_shell(
-        self,
-        shell_command: str,
-        *,
-        shell_rules: Mapping[str, Sequence[str]] | None = None,
-    ) -> dict[str, ToolPermissionDecision]:
-        """Preview one shell command against draft rules or this store's active rules."""
-        if shell_rules is not None:
-            normalized = _normalize_shell_rules_mapping(shell_rules)
-            rules = compile_tool_shell_rules(normalized)
-        else:
-            rules = self.shell_rules()
-        request = ToolPermissionRequest(
-            tool_name="shell",
-            capability=ToolCapability.SHELL,
-            shell_command=shell_command,
+
+def reload_permissions_file(path: Path) -> tuple[str, ...]:
+    """Re-read ``permissions.json`` and return parse warnings."""
+    warnings: list[str] = []
+    load_tool_permissions_config(path, warnings)
+    return tuple(warnings)
+
+
+def preview_shell_permissions(
+    path: Path,
+    shell_command: str,
+    *,
+    shell_rules: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, ToolPermissionDecision]:
+    """Preview one shell command against draft rules or active rules from ``path``."""
+    if shell_rules is not None:
+        normalized = _normalize_shell_rules_mapping(shell_rules)
+        rules = compile_tool_shell_rules(normalized)
+    else:
+        rules = active_shell_rules(path)
+    request = ToolPermissionRequest(
+        tool_name="shell",
+        capability=ToolCapability.SHELL,
+        shell_command=shell_command,
+    )
+    effective = PermissionRuleSet(rules=rules)
+    return {
+        mode.value: decide_tool_permission(
+            request,
+            approval=mode,
+            rules=effective,
         )
-        effective = PermissionRuleSet(rules=rules)
-        return {
-            mode.value: decide_tool_permission(
-                request,
-                approval=mode,
-                rules=effective,
-            )
-            for mode in (ApprovalMode.PLAN, ApprovalMode.CONFIRM, ApprovalMode.AUTO)
-        }
+        for mode in (ApprovalMode.PLAN, ApprovalMode.CONFIRM, ApprovalMode.AUTO)
+    }
 
 
 def preview_shell_decisions(

@@ -58,6 +58,7 @@ async def run_turn(
     agent: AgentProfile,
     reasoning_effort: str,
     agent_status: str | Callable[[], str],
+    compaction_prompt: str = COMPACTION_PROMPT,
 ) -> str:
     """Run one user turn: user message(s) -> model reply/tool loop -> final answer.
 
@@ -119,7 +120,7 @@ async def run_turn(
         if reason:
             _notice(f"Context compaction skipped: {reason}")
             return False
-        result = await summarize_messages(messages, llm_client, COMPACTION_PROMPT)
+        result = await summarize_messages(messages, llm_client, compaction_prompt)
         compaction_note = format_compaction_result(result)
         if compaction_note:
             _notice(compaction_note)

@@ -1,18 +1,29 @@
+# Python bytecode and caches
 __pycache__/
-.ruff_cache/
-.pytest_cache/
 *.py[cod]
-.DS_Store
-demo/
+.pytest_cache/
+.ruff_cache/
+
+# Virtual environments
 .venv/
+
+# Local tooling / IDE
 .vscode/
+*.spec
+
+# OS metadata
+.DS_Store
+
+# Local runtime data (config, sessions, Chromium, memories, skills, etc.)
 /.on-harness/
-on_tui/
+
+# Build and packaging outputs
 /dist/
 /build/
-*.spec
+
+# Local-only development areas
+demo/
+on_tui/
 docs/
 bugs/
 plan/
-
-

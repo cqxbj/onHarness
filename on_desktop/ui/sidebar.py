@@ -186,18 +186,6 @@ def SessionRow(
                 overflow=ft.TextOverflow.ELLIPSIS,
                 expand=True,
             ),
-            *(
-                [
-                    ft.Icon(
-                        ft.Icons.WEB_ASSET_ROUNDED,
-                        size=12,
-                        color=palette.text_tertiary,
-                        tooltip="Browser Use enabled in this chat",
-                    )
-                ]
-                if getattr(tab, "browser_enabled", False)
-                else []
-            ),
             ft.Container(
                 width=_TRAILING_WIDTH,
                 height=20,
@@ -648,7 +636,7 @@ def _BrowserFooter(
     on_click: Callable[[], None],
     browser_snapshot: Any | None = None,
 ):
-    """Independent Browser entry in the sidebar utility dock."""
+    """Independent Browser Use entry in the sidebar utility dock."""
     hovered, hover = _use_hover()
     active_bg = palette.surface_raised if palette.is_dark else palette.surface
     installing = bool(getattr(browser_snapshot, "installing", False))
@@ -659,19 +647,19 @@ def _BrowserFooter(
 
     row_items: list[ft.Control] = [
         ft.Icon(
-            ft.Icons.WEB_ASSET_ROUNDED,
+            ft.Icons.AUTO_AWESOME_ROUNDED,
             size=15.5,
             color=palette.accent if selected else palette.text_secondary,
         ),
         ft.Text(
-            "Browser",
+            "Browser Use",
             size=palette.fs(12.5),
             weight=ft.FontWeight.W_600 if selected else ft.FontWeight.W_500,
             color=palette.text if selected else palette.text_secondary,
             expand=True,
         ),
     ]
-    tooltip = "Open in-app browser"
+    tooltip = "Open Browser Use"
     if browser_snapshot is not None:
         if installing:
             pct = (
@@ -737,20 +725,20 @@ def _BrowserFooter(
             )
             count = len(tabs)
             tooltip = (
-                f"In-app browser · {count} open {'tab' if count == 1 else 'tabs'}"
+                f"Browser Use · {count} open {'tab' if count == 1 else 'tabs'}"
                 if count
-                else "In-app browser · running"
+                else "Browser Use · running"
             )
         elif not installed:
             playwright_ok = bool(getattr(browser_snapshot, "playwright_available", True))
             tooltip = (
-                "Open in-app browser (Playwright not installed)"
+                "Open Browser Use (Playwright not installed)"
                 if not playwright_ok
-                else "Open in-app browser (download Chromium)"
+                else "Open Browser Use (download Chromium)"
             )
 
     return ft.Container(
-        data="open-browser",
+        data="open-browser-use",
         content=ft.Row(
             row_items,
             spacing=9,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ...state import memory as _memory
 from ...state.constants import (
     MEMORY_CONTENT_MAX_CHARS,
     MEMORY_TAG_MAX_CHARS,
@@ -31,8 +32,8 @@ async def memory_write(
     view: SessionToolView,
 ) -> str:
     """Create, update, or delete one long-term memory visible here."""
-    memory = view.memory
-    if memory is None:
+    memory_dir = view.memory_dir
+    if memory_dir is None:
         return "Error: memory is not available in this session."
     if not isinstance(action, str):
         raise ValueError("action must be a string")
@@ -50,7 +51,9 @@ async def memory_write(
             spec["kind"] = kind
         if tags is not None:
             spec["tags"] = tags
-        entry, created = memory.create_agent(view.session_id, view.workspace, spec)
+        entry, created = _memory.create_agent(
+            memory_dir, view.session_id, view.workspace, spec
+        )
         if created:
             return f"Created memory {format_memory_entry(entry)}"
         return f"Memory already exists {format_memory_entry(entry)}. No changes were made."
@@ -68,14 +71,14 @@ async def memory_write(
             spec["tags"] = tags
         if not spec:
             raise ValueError("provide at least one of content, kind, tags to update")
-        entry = memory.update_agent(memory_id, spec, view.workspace)
+        entry = _memory.update_agent(memory_dir, memory_id, spec, view.workspace)
         return f"Updated memory {format_memory_entry(entry)}"
 
     if normalized_action == "delete":
         if scope is not None or content is not None or kind is not None or tags is not None:
             raise ValueError("scope, content, kind, and tags are not valid for delete")
         memory_id = _require_id(id, "delete")
-        entry = memory.delete_agent(memory_id, view.workspace)
+        entry = _memory.delete_agent(memory_dir, memory_id, view.workspace)
         return f"Deleted memory {format_memory_entry(entry)}"
 
     raise ValueError("action must be one of: create, update, delete")

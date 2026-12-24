@@ -16,7 +16,7 @@ async def test_hooks_veto_prepend_error_isolation_and_removal(tmp_path: Path) ->
     ws.mkdir()
     order: list[str] = []
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         def first(event: events.HookEvent) -> str | None:
             order.append("first")
             if isinstance(event, events.PreToolUseHookEvent):
@@ -37,7 +37,7 @@ async def test_hooks_veto_prepend_error_isolation_and_removal(tmp_path: Path) ->
         await session.start()
         assert any("hook boom" in err for err in engine.hook_errors())
 
-        reason = await session._session_orchestrator.hooks.emit(
+        reason = await session._session_orchestrator._env.hooks.emit(
             events.PreToolUseHookEvent(session.session_id, "read", {"path": ".env"}, "c1")
         )
         assert reason == "blocked by policy"
@@ -45,7 +45,7 @@ async def test_hooks_veto_prepend_error_isolation_and_removal(tmp_path: Path) ->
 
         engine.remove_hook("pre_tool_use", first)
         engine.remove_hook("pre_tool_use")
-        reason_after = await session._session_orchestrator.hooks.emit(
+        reason_after = await session._session_orchestrator._env.hooks.emit(
             events.PreToolUseHookEvent(session.session_id, "read", {"path": ".env"}, "c2")
         )
         assert reason_after is None
@@ -57,7 +57,7 @@ async def test_memory_crud_dedup_project_isolation_and_subscribe(tmp_path: Path)
     ws.mkdir()
     events_seen: list[views.SettingsDomain] = []
 
-    async with Engine.local() as engine:
+    async with Engine() as engine:
         unsub = engine.subscribe(events_seen.append)
         created = engine.save_memory(
             views.MemoryInput(content="Use pytest fixtures", scope="user", kind="preference")
@@ -81,11 +81,11 @@ async def test_memory_crud_dedup_project_isolation_and_subscribe(tmp_path: Path)
         unsub()
 
 
-async def test_skills_project_override_and_ephemeral_restrictions(tmp_path: Path) -> None:
+async def test_skills_project_override_and_custom_data_dir(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    async with Engine.local() as local:
+    async with Engine() as local:
         local.save_skill(
             views.SkillInput(name="demo", description="User demo", body="User body", scope="user")
         )
@@ -114,11 +114,15 @@ async def test_skills_project_override_and_ephemeral_restrictions(tmp_path: Path
         assert "Project body" in loaded
         await session.close()
 
-    async with Engine.ephemeral() as eph:
-        # Project skills still work, user skills from disk are ignored/blocked.
-        assert [(e.name, e.scope) for e in eph.skills(workspace=ws)] == [("demo", "project")]
-        with pytest.raises(RuntimeError, match="ephemeral"):
-            eph.save_skill(views.SkillInput(name="x", description="d", body="b", scope="user"))
+    other_data = tmp_path / "other-data"
+    async with Engine(other_data) as other:
+        # Project skills still work; a separate data dir has its own user skills.
+        assert [(e.name, e.scope) for e in other.skills(workspace=ws)] == [("demo", "project")]
+        other.save_skill(views.SkillInput(name="x", description="d", body="b", scope="user"))
+        assert {(e.name, e.scope) for e in other.skills(workspace=ws)} == {
+            ("demo", "project"),
+            ("x", "user"),
+        }
 
 
 def test_mcp_server_spec_validation() -> None:
@@ -193,7 +197,7 @@ async def test_mcp_meta_tools_dispatch_and_permission_matrix(tmp_path: Path) -> 
         async def call_tool(self, server: str, tool: str, arguments: dict[str, object]) -> str:
             return f"{server}.{tool}({arguments})"
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         view = runtime.tool_view()

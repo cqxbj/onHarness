@@ -24,7 +24,7 @@ from on_core._internal.state.constants import MAX_OUTPUT_CHARS
 async def test_file_tools_round_trip_and_preserve_crlf(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         view = runtime.tool_view()
@@ -182,7 +182,7 @@ async def test_large_tool_output_spills_to_outputs_dir(tmp_path: Path) -> None:
     line = "x" * 100 + "\n"
     big_file.write_text(line * ((MAX_OUTPUT_CHARS // 80) + 50), encoding="utf-8")
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         out = await call_tool_function(
@@ -203,17 +203,9 @@ def test_all_tool_functions_are_coroutines() -> None:
     import inspect
 
     from on_core._internal.actions.tools import PRIMARY_TOOLS, SUBAGENT_TOOLS
-    from on_core._internal.actions.tools._host import make_host_tool
+    from on_core._internal_browser_use import BrowserToolRuntime, make_browser_tool
 
-    async def handler(_args: dict[str, object]) -> str:
-        return "ok"
-
-    host_tool = make_host_tool(
-        "host_probe",
-        description="probe",
-        parameters={"type": "object", "properties": {}},
-        handler=handler,
-    )
-    for tool in (*PRIMARY_TOOLS, *SUBAGENT_TOOLS, host_tool):
+    browser_tool = make_browser_tool(BrowserToolRuntime(object()))  # type: ignore[arg-type]
+    for tool in (*PRIMARY_TOOLS, *SUBAGENT_TOOLS, browser_tool):
         assert tool.func is not None, tool.name
         assert inspect.iscoroutinefunction(tool.func), tool.name

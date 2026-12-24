@@ -106,9 +106,9 @@ def outputs_dir(session_id: str, *, subagent: bool = False) -> Path:
     return sessions_dir() / session_id / OUTPUTS_DIR_NAME
 
 
-def ephemeral_outputs_dir(session_id: str) -> Path:
-    """Return an OS temp directory for spilled output of an ephemeral session."""
-    return Path(tempfile.gettempdir()) / f"on-harness-ephemeral-{session_id}"
+def temporary_outputs_dir(session_id: str) -> Path:
+    """Return an OS temp directory for spilled output of a standalone session."""
+    return Path(tempfile.gettempdir()) / f"on-harness-session-{session_id}"
 
 
 @dataclass(frozen=True, slots=True)

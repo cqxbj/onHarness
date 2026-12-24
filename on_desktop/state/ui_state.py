@@ -45,7 +45,6 @@ class SessionTab:
     busy: bool = False
     unseen: bool = False  # finished while in the background
     last_active_at: float = 0.0  # wall-clock seconds since epoch
-    browser_enabled: bool = False  # per-chat Browser Use authorization
 
 
 @dataclass(frozen=True)
@@ -138,11 +137,6 @@ class UiState:
     agent_name: str = ""
     effort: str = ""
     web_search_enabled: bool = False
-    browser_use_enabled: bool = False
-    browser_enabled: bool = False
-    browser_tool_available: bool = False
-    browser_agent_label: str = ""
-    browser_agent_active: bool = False
     usage: Any | None = None
     todos: tuple[Any, ...] = ()
     # Raw composer inputs waiting behind the running turn, in FIFO order.
@@ -166,6 +160,16 @@ class UiState:
     mcp_config_path: str = ""
     permissions: Any | None = None
     browser: BrowserSnapshot = BrowserSnapshot()
+    # Standalone Browser Use page state.
+    browser_use_available: bool = True
+    browser_use_busy: bool = False
+    browser_use_configured: bool = False
+    browser_use_connection_name: str = ""
+    browser_use_model_name: str = ""
+    browser_use_context_window: int = 300_000
+    browser_use_effort: str = "medium"
+    browser_use_activity: ActivitySnapshot = ActivitySnapshot()
+    browser_use_usage: Any | None = None
 
 
 @dataclass(frozen=True)

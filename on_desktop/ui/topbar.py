@@ -49,6 +49,60 @@ def _BackButton(
 
 
 @ft.component
+def _NewSessionButton(palette: Palette, on_click: Callable[[], None]):
+    """Compact 28x28 hoverable new-session button."""
+    hovered, hover = _use_hover()
+    return ft.Container(
+        data="topbar-new-session",
+        width=28,
+        height=28,
+        border_radius=RADIUS_CONTROL,
+        alignment=ft.Alignment.CENTER,
+        bgcolor=palette.surface_hover if hovered else "transparent",
+        animate=HOVER_ANIM,
+        content=ft.Icon(
+            ft.Icons.ADD_COMMENT_ROUNDED,
+            size=17,
+            color=palette.text if hovered else palette.text_secondary,
+        ),
+        tooltip="New session · ⌘N",
+        ink=True,
+        on_hover=hover,
+        on_click=lambda _e: on_click(),
+    )
+
+
+@ft.component
+def _TopBarMenu(palette: Palette, items: list[ft.Control]):
+    """Subtle icon-only menu trigger in the top bar."""
+    hovered, hover = _use_hover()
+    return ft.PopupMenuButton(
+        content=ft.Container(
+            data="topbar-more",
+            width=28,
+            height=28,
+            border_radius=RADIUS_CONTROL,
+            alignment=ft.Alignment.CENTER,
+            bgcolor=palette.surface_hover if hovered else "transparent",
+            animate=HOVER_ANIM,
+            on_hover=hover,
+            content=ft.Icon(
+                ft.Icons.MORE_VERT_ROUNDED,
+                size=20,
+                color=palette.text if hovered else palette.text_secondary,
+            ),
+        ),
+        bgcolor=(palette.surface_raised if palette.is_dark else palette.surface),
+        elevation=4,
+        padding=0,
+        menu_position=ft.PopupMenuPosition.UNDER,
+        shape=ft.RoundedRectangleBorder(radius=10),
+        tooltip="Menu · Browser Use & Settings",
+        items=items,
+    )
+
+
+@ft.component
 def TopBarView(
     palette: Palette,
     *,
@@ -63,6 +117,7 @@ def TopBarView(
     on_toggle_sidebar: Callable[[], None] | None = None,
     on_open_settings: Callable[[], None] | None = None,
     on_open_browser: Callable[[], None] | None = None,
+    on_new_session: Callable[[], None] | None = None,
     macos_inset: bool = False,
     full_width: bool = False,
 ):
@@ -79,83 +134,76 @@ def TopBarView(
         if show_expand and on_toggle_sidebar is not None
         else ft.Container(width=0 if full_width else 28)
     )
-    if on_open_settings is not None or on_open_browser is not None:
-        menu_items: list[ft.Control] = []
-        if on_open_browser is not None:
-            menu_items.append(
-                ft.PopupMenuItem(
-                    data="topbar-browser",
-                    height=34,
-                    on_click=lambda _e: on_open_browser(),
-                    content=ft.Row(
-                        [
-                            ft.Icon(
-                                ft.Icons.WEB_ASSET_ROUNDED,
-                                size=15,
-                                color=palette.text_secondary,
-                            ),
-                            ft.Text(
-                                "Browser",
-                                size=palette.fs(12),
-                                weight=ft.FontWeight.W_500,
-                                color=palette.text,
-                            ),
-                        ],
-                        spacing=8,
-                        tight=True,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                )
+    menu_items: list[ft.Control] = []
+    if on_open_browser is not None:
+        menu_items.append(
+            ft.PopupMenuItem(
+                data="topbar-browser",
+                height=34,
+                on_click=lambda _e: on_open_browser(),
+                content=ft.Row(
+                    [
+                        ft.Icon(
+                            ft.Icons.AUTO_AWESOME_ROUNDED,
+                            size=15,
+                            color=palette.text_secondary,
+                        ),
+                        ft.Text(
+                            "Browser Use",
+                            size=palette.fs(12),
+                            weight=ft.FontWeight.W_500,
+                            color=palette.text,
+                        ),
+                    ],
+                    spacing=8,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
             )
-        if on_open_settings is not None:
-            menu_items.append(
-                ft.PopupMenuItem(
-                    height=34,
-                    on_click=lambda _e: on_open_settings(),
-                    content=ft.Row(
-                        [
-                            ft.Icon(
-                                ft.Icons.SETTINGS_OUTLINED,
-                                size=15,
-                                color=palette.text_secondary,
-                            ),
-                            ft.Text(
-                                "Settings",
-                                size=palette.fs(12),
-                                weight=ft.FontWeight.W_500,
-                                color=palette.text,
-                            ),
-                        ],
-                        spacing=8,
-                        tight=True,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                )
+        )
+    if on_open_settings is not None:
+        menu_items.append(
+            ft.PopupMenuItem(
+                height=34,
+                on_click=lambda _e: on_open_settings(),
+                content=ft.Row(
+                    [
+                        ft.Icon(
+                            ft.Icons.SETTINGS_OUTLINED,
+                            size=15,
+                            color=palette.text_secondary,
+                        ),
+                        ft.Text(
+                            "Settings",
+                            size=palette.fs(12),
+                            weight=ft.FontWeight.W_500,
+                            color=palette.text,
+                        ),
+                    ],
+                    spacing=8,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
             )
-        more_trigger = ft.Container(
-            data="topbar-more",
-            width=28,
-            height=28,
-            border_radius=RADIUS_CONTROL,
-            alignment=ft.Alignment.CENTER,
-            content=ft.Icon(
-                ft.Icons.MORE_HORIZ_ROUNDED,
-                size=18,
-                color=palette.text_secondary,
+        )
+    trailing_controls: list[ft.Control] = []
+    if on_new_session is not None:
+        trailing_controls.append(_NewSessionButton(palette, on_new_session))
+    if menu_items:
+        trailing_controls.append(_TopBarMenu(palette, menu_items))
+    trailing_slot: ft.Control = (
+        ft.Container(
+            padding=ft.Padding.only(right=20),
+            content=ft.Row(
+                trailing_controls,
+                spacing=4,
+                tight=True,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
         )
-        trailing_slot: ft.Control = ft.PopupMenuButton(
-            content=more_trigger,
-            bgcolor=(palette.surface_raised if palette.is_dark else palette.surface),
-            elevation=4,
-            padding=0,
-            menu_position=ft.PopupMenuPosition.UNDER,
-            shape=ft.RoundedRectangleBorder(radius=10),
-            tooltip="More",
-            items=menu_items,
-        )
-    else:
-        trailing_slot = ft.Container(width=28)
+        if trailing_controls
+        else ft.Container(width=28)
+    )
 
     row_items: list[ft.Control] = []
     if show_back:
@@ -264,7 +312,6 @@ def TopBarView(
         height=44,
         padding=ft.Padding.symmetric(horizontal=12),
         bgcolor=palette.bg,
-        border=ft.Border.only(bottom=ft.BorderSide(width=1, color=palette.border)),
         content=ft.Row(
             controls=bar_controls,
             spacing=0,

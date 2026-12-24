@@ -75,13 +75,10 @@ async def test_turn_emits_typed_events_and_deep_copies_tool_args(tmp_path: Path)
             event.args["injected"] = True
         seen.append(event)
 
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(
-                views.ConnectionInput(name="c", api_key="k", default_model="m"),
-            )
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         engine.add_hook("pre_tool_use", mutating_hook)
         session = engine.create_session(ws)
         session._session_orchestrator.llm_client = fake
@@ -155,13 +152,10 @@ async def test_multiple_none_id_tool_calls_each_get_matching_result(tmp_path: Pa
     )
 
     tool_results: list[events.ToolResultSessionEvent] = []
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(
-                views.ConnectionInput(name="c", api_key="k", default_model="m"),
-            )
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         session = engine.create_session(ws)
         session._session_orchestrator.llm_client = fake
 
@@ -185,13 +179,10 @@ async def test_completed_todos_clear_at_next_turn_and_emit_typed_event(tmp_path:
     ws.mkdir()
     todo_events: list[tuple[views.TodoItemOutput, ...]] = []
 
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(
-                views.ConnectionInput(name="c", api_key="k", default_model="m"),
-            )
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         session = engine.create_session(ws)
         session._session_orchestrator.llm_client = FakeLLM()
         await session.start(
@@ -233,11 +224,11 @@ async def test_session_view_tools_run_on_event_loop_thread(tmp_path: Path) -> No
             mcp_threads.append(threading.get_ident())
             return "srv / ping"
 
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         view = runtime.tool_view()
-        assert view.memory is not None
+        assert view.memory_dir is not None
         for name in ("todo", "memory_search", "memory_write", "mcp_list"):
             assert inspect.iscoroutinefunction(runtime.tools[name].func), name
 
@@ -324,13 +315,10 @@ async def test_session_compact_returns_structured_compaction_result(tmp_path: Pa
             ({"role": "assistant", "content": "Short recap."}, None, "stop"),
         ]
     )
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(
-                views.ConnectionInput(name="c", api_key="k", default_model="m"),
-            )
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         session = engine.create_session(ws)
         session._session_orchestrator.llm_client = fake
         await session.start()
@@ -415,13 +403,10 @@ async def test_cancellation_mid_turn_leaves_turn_finished_cancelled(tmp_path: Pa
         entered.set()
         await asyncio.sleep(10)
 
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(
-                views.ConnectionInput(name="c", api_key="k", default_model="m"),
-            )
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         session = engine.create_session(ws)
         session._session_orchestrator.llm_client = FakeLLM(on_call=slow_call)
 
@@ -453,13 +438,10 @@ async def test_web_toggle_keeps_tool_schema_invariant_for_prompt_cache(tmp_path:
             schemas_seen.append([t["function"]["name"] for t in (tools or [])])
             return await super().chat(reasoning_effort, messages, tools=tools, **kwargs)
 
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(
-                views.ConnectionInput(name="c", api_key="k", default_model="m"),
-            )
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         session = engine.create_session(ws)
         session._session_orchestrator.llm_client = SchemaCapturingLLM()
         await session.start()
@@ -495,13 +477,10 @@ async def test_subagent_runs_isolated_child_and_rolls_cache_usage_to_parent(tmp_
         ]
     )
 
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(
-                views.ConnectionInput(name="c", api_key="k", default_model="m"),
-            )
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
         parent = engine.create_session(ws)
         runtime = parent._session_orchestrator
         runtime.llm_client = fake_parent
@@ -528,7 +507,7 @@ async def test_system_prompt_stays_frozen_after_start_and_agent_switch(
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    async with Engine.ephemeral() as engine:
+    async with Engine() as engine:
         engine.save_memory(views.MemoryInput(content="remember alpha"))
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
@@ -543,4 +522,68 @@ async def test_system_prompt_stays_frozen_after_start_and_agent_switch(
         assert runtime._messages.messages[0]["content"] == created_prompt
         assert "remember alpha" in created_prompt
         assert "remember beta" not in created_prompt
+        await session.close()
+
+
+async def test_memory_tools_use_live_disk_while_prompt_stays_frozen(tmp_path: Path) -> None:
+    import copy
+
+    from on_core._internal.loop.tool_dispatch import call_tool_function
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    async with Engine() as engine:
+        engine.save_memory(views.MemoryInput(content="remember alpha"))
+        session = engine.create_session(ws)
+        runtime = session._session_orchestrator
+        prompt = copy.deepcopy(runtime._messages.messages[0]["content"])
+        assert "remember alpha" in prompt
+
+        await session.start()
+        view = runtime.tool_view()
+
+        # Engine-side writes after session creation are visible immediately.
+        beta = engine.save_memory(views.MemoryInput(content="remember beta"))
+        found_beta = await call_tool_function(
+            runtime.tools,
+            "memory_search",
+            {"query": "beta"},
+            view=view,
+            call_id="mem-live-1",
+            outputs_dir=runtime.outputs_dir,
+        )
+        assert "remember beta" in found_beta
+
+        # Engine-side deletion is visible immediately too.
+        alpha = next(m for m in engine.memories() if m.content == "remember alpha")
+        engine.delete_memory(alpha.id)
+        found_alpha = await call_tool_function(
+            runtime.tools,
+            "memory_search",
+            {"query": "alpha"},
+            view=view,
+            call_id="mem-live-2",
+            outputs_dir=runtime.outputs_dir,
+        )
+        assert "No memories found" in found_alpha
+
+        # Tool-side writes hit disk and Engine reads them immediately.
+        written = await call_tool_function(
+            runtime.tools,
+            "memory_write",
+            {"action": "create", "scope": "user", "content": "remember gamma"},
+            view=view,
+            call_id="mem-live-3",
+            outputs_dir=runtime.outputs_dir,
+        )
+        assert "Created memory" in written
+        contents = {m.content for m in engine.memories()}
+        assert contents == {"remember beta", "remember gamma"}
+        assert beta.id in {m.id for m in engine.memories()}
+
+        # The system prompt keeps its creation-time snapshot.
+        assert runtime._messages.messages[0]["content"] == prompt
+        assert "remember alpha" in prompt
+        assert "remember beta" not in prompt
+        assert "remember gamma" not in prompt
         await session.close()

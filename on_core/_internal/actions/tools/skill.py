@@ -40,11 +40,7 @@ async def run_skill(
 ) -> str:
     """List skills or load one skill body/bundled file for the workspace."""
     _validate_skill_args(name, file, offset, limit)
-    user_dir: object = (
-        _skills.DEFAULT_USER_SKILLS_DIR
-        if view.use_default_user_skills
-        else view.user_skills_dir
-    )
+    user_dir = view.user_skills_dir
     if name is None:
         rendered = await asyncio.to_thread(
             _skills.render_index,

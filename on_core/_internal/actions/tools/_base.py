@@ -50,38 +50,6 @@ class McpClientView(Protocol):
     ) -> str: ...
 
 
-class MemoryStoreView(Protocol):
-    """Minimal memory manager interface exposed to model tools."""
-
-    def search(
-        self,
-        query: str = "",
-        *,
-        project: str | Path | None = None,
-        scope: str | None = None,
-    ) -> tuple[object, ...]: ...
-
-    def create_agent(
-        self,
-        session_id: str,
-        project: str | Path,
-        spec: Mapping[str, object],
-    ) -> tuple[object, bool]: ...
-
-    def update_agent(
-        self,
-        memory_id: str,
-        spec: Mapping[str, object],
-        project: str | Path,
-    ) -> object: ...
-
-    def delete_agent(
-        self,
-        memory_id: str,
-        project: str | Path,
-    ) -> object: ...
-
-
 @dataclass(frozen=True)
 class SessionToolView:
     """Narrow, immutable session values available to tool functions."""
@@ -94,11 +62,10 @@ class SessionToolView:
     run_subagent: Callable[..., Awaitable[str]]
     session_id: str = ""
     mcp_manager: McpClientView | None = None
-    memory: MemoryStoreView | None = None
-    # User-level skills dir: Path for persisted/custom dir, None to disable
-    # user skills (project skills only), or unset sentinel for default dir.
+    memory_dir: Path | None = None
+    # User-level skills dir: Path to include, or None to disable user skills
+    # (project skills only).
     user_skills_dir: Path | None = None
-    use_default_user_skills: bool = True
 
 
 @dataclass(frozen=True)
@@ -121,18 +88,9 @@ class Tool:
     schedule: ToolSchedule = ToolSchedule.SERIAL
     # Whether child subagent sessions receive this tool automatically.
     allow_in_subagent: bool = False
-    # Extra permission flags used by host-provided tools.
-    requires_web: bool = False
-    require_confirmation: bool = True
-    capability_for_args: Callable[[Mapping[str, object]], ToolCapability] | None = None
-    # Optional host-tool validator called after generic schema checks and
-    # before hooks/authorization; returns an error message or None.
+    # Optional extra validator called after generic schema checks and before
+    # hooks/authorization; returns an error message or None.
     validate_args: Callable[[Mapping[str, object]], str | None] | None = None
-    # Optional host-owned availability predicate checked when building a new
-    # session's toolset (started sessions keep their existing snapshot).
-    available: Callable[[], bool] | None = None
-    # Optional host-owned per-turn model status line for <agent status>.
-    status: Callable[[str], str | None] | None = None
 
 
 def spill_file_path(outputs_dir: Path, token: str | None = None) -> Path:

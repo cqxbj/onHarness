@@ -697,7 +697,7 @@ def _skill_root_for(
     resolved_dir = _resolve_directory(directory)
     if scope == SKILL_SCOPE_USER:
         if resolved_dir is None:
-            raise RuntimeError("User skills persistence is disabled in ephemeral mode")
+            raise RuntimeError("User skills directory is not configured")
         return resolved_dir.expanduser()
     workspace_path = _normalize_workspace(workspace)
     if workspace_path is None:

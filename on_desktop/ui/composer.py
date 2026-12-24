@@ -30,12 +30,18 @@ from .theme import (
 from .todo_panel import TodoTrigger
 from .widgets import kbd_badge, provider_logo
 
-# Agent menu icons; mode behavior stays model-facing in <agent status> rather
-# than being explained in the UI. Unknown names fall back cleanly.
+# Agent menu icons and one-line selection hints. Full mode semantics stay
+# model-facing in <agent status>; unknown names fall back cleanly.
 _AGENT_ICONS: dict[str, ft.IconData] = {
     "auto": ft.Icons.AUTO_AWESOME_ROUNDED,
     "confirm": ft.Icons.HOW_TO_REG_ROUNDED,
     "plan": ft.Icons.LOCK_OUTLINE_ROUNDED,
+}
+
+_AGENT_DESCRIPTIONS: dict[str, str] = {
+    "plan": "Read-only · no edits/shell/MCP",
+    "confirm": "Edits run · shell/MCP/outside ask",
+    "auto": "Auto-run unless an ask/deny shell rule",
 }
 
 
@@ -568,10 +574,6 @@ def ComposerView(
         "max",
     ),
     web_search_enabled: bool,
-    browser_enabled: bool,
-    browser_use_enabled: bool = False,
-    browser_snapshot: Any | None = None,
-    browser_available: bool = True,
     suggestions_open: bool = False,
     seed_nonce: int,
     seed_text: str,
@@ -580,7 +582,6 @@ def ComposerView(
     on_agent: Callable[[str], None],
     on_effort: Callable[[str], None],
     on_web_search: Callable[[bool], None],
-    on_browser: Callable[[bool], None],
     on_change: Callable[[str], None],
     register_input: Callable[[ft.TextField], None],
     connection_name: str = "",
@@ -644,7 +645,8 @@ def ComposerView(
     input_disabled = not configured
     compact = content_width < 760
     popup_bg = palette.surface_raised if palette.is_dark else palette.surface
-    agent_menu_width = 224
+    agent_menu_width = 356
+    agent_item_height = 58
 
     def chip(
         icon: ft.IconData | ft.Control,
@@ -744,20 +746,49 @@ def ComposerView(
                     color=palette.accent,
                 )
             )
+        item_controls: list[ft.Control] = [
+            ft.Row(
+                row_controls,
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+        ]
+        description = _AGENT_DESCRIPTIONS.get(name, "")
+        if description:
+            item_controls.append(
+                ft.Container(
+                    padding=ft.Padding.only(left=27),
+                    content=ft.Text(
+                        description,
+                        size=palette.fs(10.5),
+                        color=(
+                            palette.text_secondary
+                            if active or row_hovered
+                            else palette.text_tertiary
+                        ),
+                        weight=ft.FontWeight.W_400,
+                        max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ),
+                )
+            )
+        item_height = agent_item_height if description else 38
         return ft.PopupMenuItem(
-            height=38,
+            height=item_height,
             padding=0,
             content=ft.Container(
                 width=agent_menu_width,
-                height=38,
+                height=item_height,
                 padding=ft.Padding.symmetric(horizontal=14),
                 bgcolor=row_bg,
                 animate=HOVER_ANIM,
                 on_hover=agent_hover,
-                content=ft.Row(
-                    row_controls,
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                content=ft.Column(
+                    item_controls,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                    spacing=2,
+                    tight=True,
                 ),
             ),
             on_click=lambda _e, n=name: on_agent(n),
@@ -847,55 +878,6 @@ def ComposerView(
         tooltip_off="Web search & page fetch off",
         on_toggle=on_web_search,
         data="composer-web-toggle",
-    )
-    browser_on = browser_enabled
-    b_tooltip_on = "Browser Use on · this chat"
-    b_tooltip_off = "Browser Use off · this chat"
-    b_dot: str | None = None
-    if browser_snapshot is not None:
-        b_pw = bool(getattr(browser_snapshot, "playwright_available", True))
-        b_installed = bool(getattr(browser_snapshot, "installed", False))
-        b_installing = bool(getattr(browser_snapshot, "installing", False))
-        b_running = bool(getattr(browser_snapshot, "running", False))
-        b_tabs = tuple(getattr(browser_snapshot, "tabs", ()) or ())
-        if not b_pw:
-            b_tooltip_on = "Browser Use on · this chat · Playwright not installed"
-            b_tooltip_off = "Browser Use off · this chat · Playwright not installed"
-            if browser_on:
-                b_dot = palette.yellow
-        elif b_installing:
-            b_tooltip_on = "Browser Use on · this chat · Downloading Chromium…"
-            b_tooltip_off = "Browser Use off · this chat · Downloading Chromium…"
-            if browser_on:
-                b_dot = palette.yellow
-        elif not b_installed:
-            b_tooltip_on = (
-                "Browser Use on · this chat · Chromium not downloaded "
-                "(open Browser to download)"
-            )
-            b_tooltip_off = (
-                "Browser Use off · this chat · Chromium not downloaded"
-            )
-            if browser_on:
-                b_dot = palette.yellow
-        elif b_running:
-            count = len(b_tabs)
-            suffix = f"{count} {'tab' if count == 1 else 'tabs'} open" if count else "running"
-            b_tooltip_on = f"Browser Use on · this chat · {suffix}"
-            b_tooltip_off = f"Browser Use off · this chat · {suffix}"
-            b_dot = palette.green
-        else:
-            b_tooltip_on = "Browser Use on · this chat · Chromium ready"
-            b_tooltip_off = "Browser Use off · this chat · Chromium ready"
-    browser_chip = toggle_icon(
-        icon=ft.Icons.WEB_ASSET_ROUNDED,
-        label="Browser Use",
-        on=browser_on,
-        tooltip_on=b_tooltip_on,
-        tooltip_off=b_tooltip_off,
-        on_toggle=on_browser,
-        indicator_color=b_dot,
-        data="composer-browser-toggle",
     )
     effort_labels = {
         "none": "None",
@@ -1046,6 +1028,10 @@ def ComposerView(
         size_constraints=ft.BoxConstraints(min_width=menu_width, max_width=menu_width),
     )
     chips: list[ft.Control] = []
+    agent_desc = _AGENT_DESCRIPTIONS.get(agent_name, "")
+    agent_tooltip = f"Mode: {agent_name.title()}"
+    if agent_desc:
+        agent_tooltip = f"{agent_tooltip} — {agent_desc}"
     chips.append(
         ft.PopupMenuButton(
             content=chip(
@@ -1054,7 +1040,7 @@ def ComposerView(
                 palette.accent,
                 bgcolor=palette.accent_soft,
                 label_color=palette.accent,
-                tooltip=f"Mode: {agent_name.title()}",
+                tooltip=agent_tooltip,
             ),
             items=agent_items,
             disabled=locked,
@@ -1096,8 +1082,6 @@ def ComposerView(
         )
     chips.append(effort_control)
     chips.append(web_chip)
-    if browser_use_enabled and browser_available:
-        chips.append(browser_chip)
     chips.extend(
         [
             ft.Container(expand=True),

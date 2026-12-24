@@ -8,13 +8,16 @@ Frontends never import ``on_core._internal``.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from . import _internal, events, views
+from . import _internal_browser_use as _browser_pkg
 from . import version as _version
+from .browser_session import BrowserSession
 from .session import Session
 
 # Internal modules used by this public facade (see on_core/_internal/__init__.py).
@@ -32,7 +35,6 @@ _skills = _internal.skills
 _config = _internal.config
 _constants = _internal.constants
 _persistence = _internal.persistence
-_host_tool = _internal.host_tools
 
 __all__ = ["Engine"]
 
@@ -177,6 +179,48 @@ def _permission_decision_view(
     )
 
 
+def _browser_tab_view(tab: _browser_pkg.BrowserTabState) -> views.BrowserTabOutput:
+    """Project one internal browser tab to the public view."""
+    return views.BrowserTabOutput(
+        index=tab.index,
+        url=tab.url,
+        title=tab.title,
+        active=tab.active,
+    )
+
+
+def _browser_status_view(
+    status: _browser_pkg.BrowserStatusState | None,
+    *,
+    error: str = "",
+) -> views.BrowserStatusOutput:
+    """Project the internal browser snapshot to the public view."""
+    if status is None:
+        return views.BrowserStatusOutput(error=error, playwright_available=False)
+    return views.BrowserStatusOutput(
+        installed=status.installed,
+        installing=status.installing,
+        launching=status.launching,
+        running=status.running,
+        navigating=status.navigating,
+        clearing=status.clearing,
+        chromium_version=status.chromium_version,
+        download_progress=status.download_progress,
+        download_detail=status.download_detail,
+        current_url=status.current_url,
+        current_title=status.current_title,
+        tabs=tuple(_browser_tab_view(tab) for tab in status.tabs),
+        browsers_dir=status.browsers_dir,
+        browsers_bytes=status.browsers_bytes,
+        profile_dir=status.profile_dir,
+        profile_bytes=status.profile_bytes,
+        notice=status.notice,
+        notice_kind=status.notice_kind,
+        error=status.error,
+        playwright_available=status.playwright_available,
+    )
+
+
 def _shell_preview_view(
     raw: Mapping[str, _permissions_decision.ToolPermissionDecision],
 ) -> views.ShellPermissionPreviewOutput:
@@ -293,26 +337,8 @@ class Engine:
     compact_at_percent_max = _config.COMPACT_PERCENT_MAX
     context_window_max = _constants.WINDOW_MAX
 
-    def __init__(self) -> None:
-        """Initialize a local persisted engine using the default data directory.
-
-        Equivalent to :meth:`Engine.local`. Two explicit modes are available:
-
-        * :meth:`Engine.local` (default): reads and writes the local data
-          directory (``<repo>/.on-harness``, packaged platform user dir, or a
-          custom ``data_dir``). Every ``save_*`` persists to disk.
-        * :meth:`Engine.ephemeral`: pure in-memory mode that never reads or
-          writes any local data directory.
-        """
-        self._init_engine(
-            mode="local",
-            paths=_persistence.DataPaths.default(),
-            config=None,
-        )
-
-    @classmethod
-    def local(cls, data_dir: Path | str | None = None) -> Engine:
-        """Create a local persisted engine backed by disk storage.
+    def __init__(self, data_dir: Path | str | None = None) -> None:
+        """Initialize a local persisted engine backed by disk storage.
 
         Every ``save_*`` mutation persists to ``data_dir`` (or the default
         ``.on-harness`` directory when omitted). For a one-off model or API
@@ -338,101 +364,34 @@ class Engine:
             if data_dir is not None
             else _persistence.DataPaths.default()
         )
-        engine = cls.__new__(cls)
-        engine._init_engine(mode="local", paths=paths, config=None)
-        return engine
+        self._init_engine(paths=paths)
 
-    @classmethod
-    def ephemeral(cls, config: views.EngineInput | None = None) -> Engine:
-        """Create a pure in-memory engine with zero local disk footprint.
-
-        Never reads from or writes to ``.on-harness/``. Settings mutators
-        (connections, runtime config, permissions, memories, MCP) operate in
-        memory only. Path properties return ``""``, :meth:`restore_sessions`
-        returns an empty :class:`views.RestoreSessionsOutput`, :meth:`save_session`,
-        :meth:`delete_session`,
-        and user-scoped skill mutations raise ``RuntimeError`` (project skills
-        in the workspace still work), and spilled tool outputs go to OS temp
-        and are removed when each session closes.
-
-        Args:
-            config: Optional :class:`views.EngineInput` specifying initial
-                in-memory connections, runtime limits, shell rules, and/or MCP
-                servers.
-
-        Raises:
-            TypeError: If ``config`` is neither ``None`` nor
-                :class:`views.EngineInput`.
-            ValueError: If any field inside ``config`` is invalid.
-        """
-        if config is not None and not isinstance(config, views.EngineInput):
-            raise TypeError(
-                f"config must be views.EngineInput or None, got {type(config).__name__}"
-            )
-        engine = cls.__new__(cls)
-        engine._init_engine(mode="ephemeral", paths=None, config=config)
-        return engine
-
-    def _init_engine(
-        self,
-        *,
-        mode: views.EngineMode,
-        paths: _persistence.DataPaths | None,
-        config: views.EngineInput | None,
-    ) -> None:
-        self._mode: views.EngineMode = mode
+    def _init_engine(self, *, paths: _persistence.DataPaths) -> None:
         self._paths = paths
-
-        initial_core_config: _config.CoreInternal | None = None
-        initial_shell_rules: Mapping[str, Sequence[str]] | None = None
-        initial_mcp_servers: tuple[_mcp.McpServerInternal, ...] = ()
-        if config is not None:
-            if isinstance(config.connections, (str, bytes, Mapping)):
-                raise ValueError("config.connections must be a sequence of ConnectionInput")
-            initial_core_config = _config.build_ephemeral_config(
-                connections=[_spec_mapping(item) for item in config.connections],
-                default_connection=config.default_connection,
-                compact_at_percent=config.compact_at_percent,
-            )
-            if config.shell_rules is not None:
-                initial_shell_rules = _spec_mapping(config.shell_rules)  # type: ignore[assignment]
-            if isinstance(config.mcp_servers, (str, bytes, Mapping)):
-                raise ValueError("config.mcp_servers must be a sequence of McpServerInput")
-            parsed_mcp: list[_mcp.McpServerInternal] = []
-            seen_mcp: set[str] = set()
-            for item in config.mcp_servers:
-                srv = _mcp.parse_mcp_server_spec(_spec_mapping(item))
-                if srv.name in seen_mcp:
-                    raise ValueError(f"duplicate MCP server name '{srv.name}'")
-                seen_mcp.add(srv.name)
-                parsed_mcp.append(srv)
-            initial_mcp_servers = tuple(parsed_mcp)
-
-        self._config_store = _config.ConfigStore(
-            path=paths.config_path if paths is not None else None,
-            config=initial_core_config,
-        )
-        self._permissions = _permissions_store.PermissionStore(
-            path=paths.permissions_path if paths is not None else None,
-            initial_shell_rules=initial_shell_rules,
-        )
+        self._config_store = _config.ConfigStore(paths.config_path)
         self._last_config = self._config_store.config
-        self._sessions_dir: Path | None = paths.sessions_dir if paths is not None else None
-        self._user_skills_dir: Path | None = paths.skills_dir if paths is not None else None
         self._change_listeners: list[Callable[[views.SettingsDomain], None]] = []
         self._unsubscribe_config_store = self._config_store.subscribe(
             self._on_config_store_changed
         )
-        self._memory = _memory.MemoryManager(
-            paths.memories_dir if paths is not None else None,
-            on_change=lambda: self._emit_change("memories"),
+        self._unsubscribe_memory_changes = _memory.subscribe_changes(
+            paths.memories_dir,
+            lambda: self._emit_change("memories"),
         )
-        self._mcp = _mcp.McpManager(
-            config_path=paths.mcp_path if paths is not None else None,
-            servers=initial_mcp_servers if paths is None else None,
-        )
+        self._mcp = _mcp.McpManager(config_path=paths.mcp_path)
         self._hooks = _HookDispatcher()
-        self._host_tools: dict[str, object] = {}
+        self._browser = _browser_pkg.BrowserManager(
+            paths.root,
+            on_change=lambda _snapshot: self._emit_change("browser"),
+        )
+        self._browser_tool = _browser_pkg.BrowserToolRuntime(self._browser)
+        self._browser_sessions: dict[str, _browser_pkg.BrowserSession] = {}
+        self._environment = _session.SessionEnvironment(
+            paths=paths,
+            config_store=self._config_store,
+            hooks=self._hooks,
+            mcp_manager=self._mcp,
+        )
         self._sessions: dict[str, Session] = {}
         self._state: Literal["created", "running", "terminated"] = "created"
 
@@ -506,15 +465,12 @@ class Engine:
 
         Returns:
             ``views.EngineStatusOutput`` with ``state`` ("created" | "running" |
-            "terminated"), ``model_configured`` (the default connection can
-            run model turns), ``mode`` ("local" | "ephemeral"), and
-            ``persisted`` (True for local mode, False for ephemeral mode).
+            "terminated") and ``model_configured`` (the default connection can
+            run model turns).
         """
         return views.EngineStatusOutput(
             state=self._state,
             model_configured=self._default_connection_configured(),
-            mode=self._mode,
-            persisted=self._mode == "local",
         )
 
     def _ensure_mutation_allowed(self, scope: str, action: str) -> None:
@@ -568,8 +524,10 @@ class Engine:
             raise RuntimeError("Engine is terminated")
         if self._state == "running":
             return ()
-        perm_warnings = self._permissions.ensure_and_load()
-        memory_warnings = self._memory.load()
+        perm_warnings = _permissions_store.ensure_and_load_permissions(
+            self._paths.permissions_path
+        )
+        memory_warnings = _memory.load_warnings(self._paths.memories_dir)
         try:
             mcp_warnings = await self._mcp.start()
         except BaseException:
@@ -599,11 +557,28 @@ class Engine:
                 await session.close()
             except Exception:  # noqa: BLE001 - best-effort cleanup across sessions
                 pass
+        for browser_session in list(self._browser_sessions.values()):
+            try:
+                await browser_session.close()
+            except Exception:  # noqa: BLE001 - best-effort cleanup across sessions
+                pass
         self._sessions.clear()
+        self._browser_sessions.clear()
         self._unsubscribe_config_store()
+        self._unsubscribe_memory_changes()
         self._change_listeners.clear()
-        await self._mcp.close()
-        await _internal.drain_retired_clients()
+        try:
+            await self._mcp.close()
+        finally:
+            browser = self._browser
+            self._browser = None
+            self._browser_tool = None
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:  # noqa: BLE001 - best-effort cleanup
+                    pass
+            await _internal.drain_retired_clients()
 
     async def __aenter__(self) -> Engine:
         await self.start()
@@ -633,25 +608,25 @@ class Engine:
         """Directory holding ``config.json`` and sibling frontend configs.
 
         ``<repo>/.on-harness`` during development, the platform user directory
-        in packaged builds, the configured ``data_dir``, or ``""`` in
-        ephemeral mode. Returned as a string at the public boundary.
+        in packaged builds, or the configured ``data_dir``. Returned as a string
+        at the public boundary.
         """
-        return str(self._paths.root) if self._paths is not None else ""
+        return str(self._paths.root)
 
     @property
     def skills_dir(self) -> str:
-        """User-level skills directory as a string (``""`` in ephemeral mode)."""
-        return str(self._paths.skills_dir) if self._paths is not None else ""
+        """User-level skills directory as a string."""
+        return str(self._paths.skills_dir)
 
     @property
     def mcp_config_path(self) -> str:
-        """Path to ``mcp.json`` as a string (``""`` in ephemeral mode)."""
-        return str(self._paths.mcp_path) if self._paths is not None else ""
+        """Path to ``mcp.json`` as a string."""
+        return str(self._paths.mcp_path)
 
     @property
     def permissions_config_path(self) -> str:
-        """Path to ``permissions.json`` as a string (``""`` in ephemeral mode)."""
-        return str(self._paths.permissions_path) if self._paths is not None else ""
+        """Path to ``permissions.json`` as a string."""
+        return str(self._paths.permissions_path)
 
     def update_runtime_config(
         self,
@@ -851,18 +826,13 @@ class Engine:
         context_window: int | None = None,
     ) -> _session.SessionOrchestrator:
         return _session.SessionOrchestrator(
-            self._config_store,
+            self._environment,
             state,
-            mcp_manager=self._mcp,
-            memory_manager=self._memory,
-            permissions=self._permissions,
-            outputs_root=self._sessions_dir,
-            user_skills_dir=self._user_skills_dir,
-            ephemeral_connection=ephemeral_connection,
-            model=model,
-            context_window=context_window,
-            hooks=self._hooks,
-            host_tools=tuple(self._host_tools.values()),
+            overrides=_session.SessionOverrides(
+                ephemeral_connection=ephemeral_connection,
+                model=model,
+                context_window=context_window,
+            ),
         )
 
     def create_session(
@@ -900,8 +870,6 @@ class Engine:
     ) -> views.RestoreSessionsOutput:
         """Load and restore all persisted sessions from disk in creation order.
 
-        In ephemeral mode, returns an empty :class:`views.RestoreSessionsOutput`
-        without touching disk.
         Corrupt or unsupported records are skipped with a warning and left
         untouched on disk. If a non-closed :class:`Session` with the same
         ``session_id`` is already tracked by this ``Engine``, that live
@@ -921,15 +889,14 @@ class Engine:
             - ``warnings``: ``tuple[str, ...]`` of non-fatal restore notices.
         """
         self._require_running()
-        if self._sessions_dir is None:
-            return _restore_result_view()
         fallback = Path(fallback_workspace).expanduser() if fallback_workspace is not None else None
         warnings: list[str] = []
-        order = _session_store.read_index(self._sessions_dir, warnings)
+        sessions_dir = self._paths.sessions_dir
+        order = _session_store.read_index(sessions_dir, warnings)
         sessions: list[views.RestoredSessionOutput] = []
 
         for session_id in order:
-            loaded = _session_store.read_record(self._sessions_dir, session_id, warnings)
+            loaded = _session_store.read_record(sessions_dir, session_id, warnings)
             if loaded is None:
                 continue
             workspace, archive, metadata = loaded
@@ -982,17 +949,15 @@ class Engine:
         Raises:
             ValueError: If ``session`` does not belong to an active session
                 owned by this ``Engine`` (including closed sessions).
-            RuntimeError: If the engine is terminated, in ephemeral mode, the
-                session is busy, or ``metadata`` cannot be serialized.
+            RuntimeError: If the engine is terminated, the session is busy, or
+                ``metadata`` cannot be serialized.
         """
         self._require_running()
-        if self._sessions_dir is None:
-            raise RuntimeError("Session persistence is disabled in ephemeral mode")
         live = self._require_live_session(session)
         if live.busy:
             raise RuntimeError("Cannot save a session while a turn is running")
         _session_store.save(
-            self._sessions_dir,
+            self._paths.sessions_dir,
             live.session_id,
             live._session_orchestrator.snapshot().workspace,
             live._session_orchestrator.export_archive(),
@@ -1016,19 +981,17 @@ class Engine:
         Raises:
             ValueError: If a :class:`Session` object is not tracked by this
                 ``Engine`` (including closed sessions).
-            RuntimeError: If the engine is terminated, in ephemeral mode, or
-                the live session is busy.
+            RuntimeError: If the engine is terminated or the live session is
+                busy.
         """
         self._require_running()
-        if self._sessions_dir is None:
-            raise RuntimeError("Session persistence is disabled in ephemeral mode")
         session_id = session.session_id if isinstance(session, Session) else session
         live = self._sessions.get(session_id)
         if isinstance(session, Session) and live is not session:
             raise ValueError(f"Unknown session: {session_id!r}")
         if live is not None and live.busy:
             raise RuntimeError("Cannot delete a session while a turn is running")
-        _session_store.remove(self._sessions_dir, session_id)
+        _session_store.remove(self._paths.sessions_dir, session_id)
 
     def _require_live_session(self, session: Session | str) -> Session:
         """Resolve a Session handle or id to this Engine's tracked live handle."""
@@ -1042,6 +1005,125 @@ class Engine:
             raise ValueError(f"Unknown session: {session!r}")
         return live
 
+    # -- browser ---------------------------------------------------------
+
+    def _require_browser(self) -> _browser_pkg.BrowserManager:
+        self._require_running()
+        return self._browser
+
+    def browser_status(self) -> views.BrowserStatusOutput:
+        """Return the managed Chromium browser's current state snapshot.
+
+        Requires a running Engine.
+        """
+        self._require_running()
+        return _browser_status_view(self._browser.snapshot)
+
+    def browser_refresh_status(self) -> views.BrowserStatusOutput:
+        """Refresh the runtime's installed/running status and return it."""
+        self._require_running()
+        return _browser_status_view(self._browser.refresh_status())
+
+    async def browser_sync_tabs(self) -> None:
+        """Reconcile the runtime snapshot with Chromium's live tabs."""
+        await self._require_browser().sync_tabs()
+
+    async def browser_install(self) -> bool:
+        """Download the managed Chromium binary into the data directory."""
+        return await self._require_browser().install_chromium()
+
+    async def browser_cancel_install(self) -> None:
+        """Cancel an in-progress managed Chromium download."""
+        await self._require_browser().cancel_install()
+
+    async def browser_launch(self, url: str | None = None) -> None:
+        """Launch the managed Chromium window (or focus the running one)."""
+        await self._require_browser().launch(url)
+
+    async def browser_navigate(self, url: str) -> None:
+        """Open a URL or search query in the active managed Chromium tab."""
+        await self._require_browser().navigate(url)
+
+    async def browser_go_back(self) -> None:
+        """Navigate the active managed Chromium tab back in history."""
+        await self._require_browser().go_back()
+
+    async def browser_go_forward(self) -> None:
+        """Navigate the active managed Chromium tab forward in history."""
+        await self._require_browser().go_forward()
+
+    async def browser_reload(self) -> None:
+        """Reload the active managed Chromium tab."""
+        await self._require_browser().reload()
+
+    async def browser_focus_window(self) -> None:
+        """Bring the managed Chromium window to front (launching if needed)."""
+        await self._require_browser().focus_window()
+
+    async def browser_new_tab(self, url: str = "") -> None:
+        """Open a new managed Chromium tab (default browser home page)."""
+        await self._require_browser().new_tab(url or _browser_pkg.DEFAULT_BROWSER_URL)
+
+    async def browser_activate_tab(self, index: int) -> bool:
+        """Focus one open managed Chromium tab by zero-based index."""
+        return await self._require_browser().activate_tab(index)
+
+    async def browser_close_tab(self, index: int) -> bool:
+        """Close one open managed Chromium tab by zero-based index."""
+        return await self._require_browser().close_tab(index)
+
+    async def browser_close_browser(self) -> None:
+        """Close the managed Chromium window/process, keeping its profile."""
+        await self._require_browser().close_browser()
+
+    async def browser_clear_data(self) -> None:
+        """Wipe the isolated Chromium profile (cookies, logins, cache)."""
+        await self._require_browser().clear_data()
+
+    def browser_clear_messages(self) -> None:
+        """Dismiss the browser runtime's transient notice/error banner."""
+        self._browser.clear_messages()
+
+    def create_browser_session(
+        self,
+        *,
+        connection: views.ConnectionInput | Mapping[str, object] | None = None,
+        model: str | None = None,
+        context_window: int | None = None,
+    ) -> BrowserSession:
+        """Create a standalone in-memory Browser Use session owned by this Engine.
+
+        Browser Use sessions are separate from normal conversations: they
+        expose only the ``browser`` tool, have no workspace, and are never
+        persisted or listed in the normal session store. The returned handle is
+        created; call ``await session.start(on_event=...)`` before submitting
+        prompts, and use ``set_connection`` / ``set_reasoning_effort`` to change
+        model settings.
+        """
+        self._require_running()
+        ephemeral = (
+            _config.validate_connection_spec(_spec_mapping(connection))
+            if connection is not None
+            else None
+        )
+
+        def _detach(closed: _browser_pkg.BrowserSession) -> None:
+            if self._browser_sessions.get(closed.session_id) is closed:
+                self._browser_sessions.pop(closed.session_id, None)
+
+        runtime = _browser_pkg.BrowserSession(
+            self._config_store,
+            session_id=uuid4().hex,
+            browser_tool=self._browser_tool,
+            hooks=self._hooks,
+            ephemeral_connection=ephemeral,
+            model=model,
+            context_window=context_window,
+            detach=_detach,
+        )
+        self._browser_sessions[runtime.session_id] = runtime
+        return BrowserSession(runtime)
+
     # -- permissions -----------------------------------------------------
 
     def permissions(self) -> views.PermissionsOutput:
@@ -1053,7 +1135,9 @@ class Engine:
             with ``deny`` and ``confirm`` tuples), and ``warnings``.
         """
         self._require_running()
-        exists, is_default, shell_rules, defaults, warnings = self._permissions.read_shell()
+        exists, is_default, shell_rules, defaults, warnings = (
+            _permissions_store.read_permissions_shell(self._paths.permissions_path)
+        )
         return _permissions_view(
             path=self.permissions_config_path,
             exists=exists,
@@ -1087,7 +1171,10 @@ class Engine:
             ``None``. Read the normalized result from :meth:`permissions`.
         """
         self._ensure_mutation_allowed(_LIVE_RULES_SCOPE, "update permissions")
-        self._permissions.save_shell(_spec_mapping(shell_rules))  # type: ignore[arg-type]
+        _permissions_store.save_permissions_shell(
+            self._paths.permissions_path,
+            _spec_mapping(shell_rules),  # type: ignore[arg-type]
+        )
         self._emit_change("permissions")
 
     def reset_permissions(self) -> None:
@@ -1104,7 +1191,7 @@ class Engine:
             ``None``. Read the reset result from :meth:`permissions`.
         """
         self._ensure_mutation_allowed(_LIVE_RULES_SCOPE, "reset permissions")
-        self._permissions.reset_shell()
+        _permissions_store.reset_permissions_shell(self._paths.permissions_path)
         self._emit_change("permissions")
 
     def reload_permissions(self) -> tuple[str, ...]:
@@ -1121,7 +1208,7 @@ class Engine:
             ``tuple[str, ...]`` of non-fatal parse warnings (empty when clean).
         """
         self._ensure_mutation_allowed(_LIVE_RULES_SCOPE, "reload permissions")
-        warnings = self._permissions.reload()
+        warnings = _permissions_store.reload_permissions_file(self._paths.permissions_path)
         self._emit_change("permissions")
         return warnings
 
@@ -1151,7 +1238,11 @@ class Engine:
         """
         self._require_running()
         draft = _spec_mapping(shell_rules) if shell_rules is not None else None
-        raw = self._permissions.preview_shell(shell_command, shell_rules=draft)  # type: ignore[arg-type]
+        raw = _permissions_store.preview_shell_permissions(
+            self._paths.permissions_path,
+            shell_command,
+            shell_rules=draft,  # type: ignore[arg-type]
+        )
         return _shell_preview_view(raw)
 
     def validate_shell_permission_rule(
@@ -1212,7 +1303,7 @@ class Engine:
         self._require_running()
         return tuple(
             _skill_view(info)
-            for info in _skills.entries(workspace, directory=self._user_skills_dir)
+            for info in _skills.entries(workspace, directory=self._paths.skills_dir)
         )
 
     def reload_skills(
@@ -1239,7 +1330,7 @@ class Engine:
             clean).
         """
         self._ensure_mutation_allowed(_LIVE_SKILLS_SCOPE, "reload skills")
-        warnings = _skills.reload_skills(workspace, directory=self._user_skills_dir)
+        warnings = _skills.reload_skills(workspace, directory=self._paths.skills_dir)
         self._emit_change("skills")
         return warnings
 
@@ -1265,8 +1356,7 @@ class Engine:
         Raises:
             ValueError: For invalid/unsupported fields, invalid scope, a
                 missing project workspace, or unsafe skill paths.
-            RuntimeError: If the engine is not running, is terminated, or
-                ``scope="user"`` is used in ephemeral mode.
+            RuntimeError: If the engine is not running or is terminated.
 
         Returns:
             ``None``. Read the normalized list from :meth:`skills`.
@@ -1275,7 +1365,7 @@ class Engine:
         _skills.save_skill(
             _spec_mapping(spec),
             workspace=workspace,
-            directory=self._user_skills_dir,
+            directory=self._paths.skills_dir,
         )
         self._emit_change("skills")
 
@@ -1300,8 +1390,7 @@ class Engine:
         Raises:
             ValueError: If the skill is unknown or the scope/workspace is
                 invalid.
-            RuntimeError: If the engine is not running, is terminated, or
-                ``scope="user"`` is used in ephemeral mode.
+            RuntimeError: If the engine is not running or is terminated.
 
         Returns:
             ``None``. Read the updated list from :meth:`skills`.
@@ -1311,7 +1400,7 @@ class Engine:
             name,
             scope=scope,
             workspace=workspace,
-            directory=self._user_skills_dir,
+            directory=self._paths.skills_dir,
         )
         self._emit_change("skills")
 
@@ -1334,7 +1423,9 @@ class Engine:
             RuntimeError: If the engine is not running or is terminated.
         """
         self._require_running()
-        return tuple(_memory_view(entry) for entry in self._memory.entries())
+        return tuple(
+            _memory_view(entry) for entry in _memory.entries(self._paths.memories_dir)
+        )
 
     def reload_memories(self) -> tuple[str, ...]:
         """Re-read all memory records from disk, replacing the memory cache.
@@ -1350,7 +1441,9 @@ class Engine:
             ``tuple[str, ...]`` of non-fatal load warnings (empty when clean).
         """
         self._ensure_mutation_allowed(_LIVE_MEMORY_SCOPE, "reload memories")
-        return self._memory.load()
+        warnings = _memory.load_warnings(self._paths.memories_dir)
+        self._emit_change("memories")
+        return warnings
 
     def save_memory(
         self,
@@ -1392,9 +1485,9 @@ class Engine:
         self._ensure_mutation_allowed(_LIVE_MEMORY_SCOPE, "change memories")
         payload = _spec_mapping(spec, omit_none=memory_id is not None)
         if memory_id is None:
-            entry = self._memory.create_manual(payload)
+            entry = _memory.create_manual(self._paths.memories_dir, payload)
         else:
-            entry = self._memory.update_manual(memory_id, payload)
+            entry = _memory.update_manual(self._paths.memories_dir, memory_id, payload)
         return _memory_view(entry)
 
     def delete_memory(self, memory_id: str) -> None:
@@ -1415,7 +1508,7 @@ class Engine:
             ``None``.
         """
         self._ensure_mutation_allowed(_LIVE_MEMORY_SCOPE, "delete memories")
-        self._memory.delete(memory_id)
+        _memory.delete(self._paths.memories_dir, memory_id)
 
     # -- MCP -------------------------------------------------------------
 
@@ -1530,79 +1623,6 @@ class Engine:
         warnings = await self._mcp.reload()
         self._emit_change("mcp")
         return warnings
-
-    # -- host tools ------------------------------------------------------
-
-    def register_host_tool(
-        self,
-        name: str,
-        *,
-        description: str,
-        parameters: Mapping[str, object],
-        handler: Callable[[dict[str, object]], str | Awaitable[str]],
-        read_only: bool | Callable[[Mapping[str, object]], bool] = False,
-        allow_in_subagent: bool = False,
-        requires_web: bool = False,
-        require_confirmation: bool = True,
-        validate: Callable[[Mapping[str, object]], str | None] | None = None,
-        available: Callable[[], bool] | None = None,
-        status: Callable[[str], str | None] | None = None,
-    ) -> None:
-        """Register one host-provided model tool for sessions created afterwards.
-
-        Host tools are an extension point for frontends that own a capability
-        core should not depend on (for example, a frontend-owned capability).
-        The handler receives the model-supplied arguments as one dict and must
-        return a string or an awaitable string. Tool calls use the normal
-        validation, hook, confirmation, dispatch, and output-spill pipeline.
-
-        Registration order is preserved after the built-in tools. Host tools
-        apply to sessions that have not started yet (including restored
-        sessions in the ``created`` state); already-started sessions keep
-        their tool snapshot to protect the prompt-cache prefix. ``read_only``
-        host tools are allowed in plan mode; other host tools require
-        confirmation in confirm mode (unless ``require_confirmation=False``)
-        and pass in auto mode. ``available`` is an optional zero-argument
-        predicate evaluated when a new (or created, not-yet-started) session
-        builds its toolset; started sessions keep their existing schema for
-        their lifetime. There is no API to mutate a started session's tool
-        schema. ``status`` is an optional
-        ``Callable[[session_id], str | None]`` whose non-empty
-        return is appended to the per-turn ``<agent status>`` block for
-        sessions that actually carry the tool.
-
-        Raises:
-            RuntimeError: If the engine is terminated.
-            TypeError: If the schema or handler types are invalid.
-            ValueError: If the name, description, or schema is invalid, or the
-                name collides with a built-in or already-registered host tool.
-        """
-        if self._state == "terminated":
-            raise RuntimeError("Engine is terminated")
-        if name in self._host_tools:
-            raise ValueError(f"host tool '{name}' is already registered")
-        tool = _host_tool.make_host_tool(
-            name,
-            description=description,
-            parameters=parameters,
-            handler=handler,
-            read_only=read_only,
-            allow_in_subagent=allow_in_subagent,
-            requires_web=requires_web,
-            require_confirmation=require_confirmation,
-            validate=validate,
-            available=available,
-            status=status,
-        )
-        self._host_tools[name] = tool
-        self._refresh_session_host_tools()
-
-    def _refresh_session_host_tools(self) -> None:
-        tools = tuple(self._host_tools.values())
-        for session in tuple(self._sessions.values()):
-            update = getattr(session._session_orchestrator, "set_host_tools", None)
-            if callable(update):
-                update(tools)
 
     # -- hooks -----------------------------------------------------------
 

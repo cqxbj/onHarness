@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ...state import memory as _memory
 from ...state.constants import MEMORY_SEARCH_MAX_RESULTS
 from ...state.memory import format_memory_entry
 from ...state.types import ToolCapability
@@ -17,15 +18,15 @@ async def memory_search(
     view: SessionToolView,
 ) -> str:
     """Search or list memories visible to this session."""
-    memory = view.memory
-    if memory is None:
+    memory_dir = view.memory_dir
+    if memory_dir is None:
         return "Error: memory is not available in this session."
     if query is not None and not isinstance(query, str):
         raise ValueError("query must be a string")
     if scope is not None and not isinstance(scope, str):
         raise ValueError("scope must be 'user' or 'project'")
     cleaned = (query or "").strip()
-    entries = memory.search(cleaned, project=view.workspace, scope=scope)
+    entries = _memory.search(memory_dir, cleaned, project=view.workspace, scope=scope)
     if not entries:
         if cleaned:
             return f"No memories found matching {cleaned!r}."

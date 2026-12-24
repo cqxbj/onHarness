@@ -543,341 +543,401 @@ _AGENT_CREATE_FIELDS = frozenset({"content", "scope", "kind", "tags"})
 _AGENT_UPDATE_FIELDS = frozenset({"content", "kind", "tags"})
 
 
-class MemoryManager:
-    """Own the in-memory cache and atomic writes for long-term memories.
+# ===========================================================================
+# Engine-shared file store (functions + module-level coordination)
+# ===========================================================================
 
-    One instance exists per Engine. All mutations are synchronous, serialized
-    by a lock, and persisted before the in-memory cache changes, so a failed
-    write leaves both the disk and the cache at their previous state.
+_MEMORY_MUTATION_LOCK = threading.RLock()
+_MEMORY_LISTENER_LOCK = threading.RLock()
+_MEMORY_LISTENERS: dict[Path, list[Callable[[], None]]] = {}
+
+
+def _directory_key(directory: Path) -> Path:
+    return Path(directory).expanduser().resolve()
+
+
+def subscribe_changes(
+    directory: Path,
+    listener: Callable[[], None],
+) -> Callable[[], None]:
+    """Register a change listener for one memories directory.
+
+    Returns an idempotent unsubscribe callable. Listeners are keyed by the
+    normalized directory path so independent Engines never cross-notify.
     """
+    if not callable(listener):
+        raise TypeError("listener must be callable")
+    key = _directory_key(directory)
+    with _MEMORY_LISTENER_LOCK:
+        _MEMORY_LISTENERS.setdefault(key, []).append(listener)
 
-    def __init__(
-        self,
-        directory: Path | None,
-        *,
-        clock: Callable[[], float] = time.time,
-        on_change: Callable[[], None] | None = None,
-    ) -> None:
-        self._directory = Path(directory) if directory is not None else None
-        self._clock = clock
-        self._on_change = on_change
-        self._entries: dict[str, MemoryEntry] = {}
-        self._lock = threading.RLock()
+    def unsubscribe() -> None:
+        with _MEMORY_LISTENER_LOCK:
+            listeners = _MEMORY_LISTENERS.get(key)
+            if listeners is None or listener not in listeners:
+                return
+            listeners.remove(listener)
+            if not listeners:
+                _MEMORY_LISTENERS.pop(key, None)
 
-    def _notify_change(self) -> None:
-        if self._on_change is not None:
-            self._on_change()
+    return unsubscribe
 
-    def load(self) -> tuple[str, ...]:
-        """Load records from disk, replacing the cache; return warnings."""
-        if self._directory is None:
-            return ()
-        with self._lock:
-            entries, warnings = load_entries(self._directory)
-            self._entries = {entry.id: entry for entry in entries}
-        self._notify_change()
-        return warnings
 
-    def entries(self) -> tuple[MemoryEntry, ...]:
-        """Return all memories (all scopes), most recently updated first."""
-        with self._lock:
-            return entries_newest_first(self._entries.values())
+def _notify_change(directory: Path) -> None:
+    key = _directory_key(directory)
+    with _MEMORY_LISTENER_LOCK:
+        listeners = tuple(_MEMORY_LISTENERS.get(key, ()))
+    for listener in listeners:
+        try:
+            listener()
+        except Exception:  # noqa: BLE001 - isolate subscriber errors
+            pass
 
-    def search(
-        self,
-        query: str = "",
-        *,
-        project: str | Path | None = None,
-        scope: str | None = None,
-    ) -> tuple[MemoryEntry, ...]:
-        """Search memories visible to ``project`` (all when project is None)."""
-        project_key = normalize_project(project) if project is not None else None
-        scope_filter = parse_scope(scope) if scope is not None else None
-        with self._lock:
-            return search_entries(
-                self._entries.values(),
-                query,
-                project=project_key,
-                scope=scope_filter,
-            )
 
-    def prompt_block(self, project: str | Path) -> str:
-        """Render the bounded memory section visible in ``project``."""
-        project_key = normalize_project(project)
-        with self._lock:
-            return render_memory_block(
-                self._entries.values(),
-                project=project_key,
-            )
+def _load_map(directory: Path) -> dict[str, MemoryEntry]:
+    found, _warnings = load_entries(Path(directory))
+    return {entry.id: entry for entry in found}
 
-    # -- manual (Settings / Engine) mutations -----------------------------
 
-    def create_manual(self, spec: Mapping[str, object]) -> MemoryEntry:
-        """Create a user-authored memory; duplicates raise ``ValueError``."""
-        with self._lock:
-            _reject_unsupported_fields(spec, _MANUAL_CREATE_FIELDS)
-            content = _required_content(spec)
-            scope = parse_scope(spec.get("scope", MemoryScope.USER.value))
-            project = normalize_entry_project(scope, spec.get("project", ""))
-            kind = parse_kind(spec.get("kind", MemoryKind.FACT.value))
-            tags = normalize_tags(spec.get("tags", ()))
-            pinned = parse_bool(spec.get("pinned", False), field="pinned")
-            duplicate = self._duplicate_locked(content, scope, project)
-            if duplicate is not None:
-                raise ValueError(f"a memory with the same content already exists: {duplicate.id}")
-            entry = self._commit_new_locked(
-                content=content,
-                scope=scope,
-                project=project,
-                kind=kind,
-                tags=tags,
-                pinned=pinned,
-                source=MemorySource.MANUAL,
-                source_session_id="",
-            )
-        self._notify_change()
-        return entry
+def load_warnings(directory: Path) -> tuple[str, ...]:
+    """Read all records and return only non-fatal load warnings."""
+    _found, warnings = load_entries(Path(directory))
+    return warnings
 
-    def update_manual(
-        self,
-        memory_id: str,
-        spec: Mapping[str, object],
-    ) -> MemoryEntry:
-        """Partially update a manual memory's content, kind, tags, or pin."""
-        with self._lock:
-            existing = self._entries.get(memory_id) if isinstance(memory_id, str) else None
-            updated = self._update_locked(
-                memory_id,
-                spec,
-                _MANUAL_UPDATE_FIELDS,
-                access_project=None,
-            )
-            changed = updated is not existing
-        if changed:
-            self._notify_change()
-        return updated
 
-    def delete(self, memory_id: str) -> MemoryEntry:
-        """Delete one memory (unrestricted; used by Engine) and return it."""
-        with self._lock:
-            deleted = self._delete_locked(memory_id, access_project=None)
-        self._notify_change()
-        return deleted
+def entries(directory: Path) -> tuple[MemoryEntry, ...]:
+    """Return all memories (all scopes), most recently updated first."""
+    found, _warnings = load_entries(Path(directory))
+    return entries_newest_first(found)
 
-    # -- agent (session tool) mutations -----------------------------------
 
-    def create_agent(
-        self,
-        session_id: str,
-        project: str | Path,
-        spec: Mapping[str, object],
-    ) -> tuple[MemoryEntry, bool]:
-        """Create an agent memory; exact duplicates return the existing entry."""
-        if not isinstance(session_id, str) or not session_id:
-            raise ValueError("session_id must be a non-empty string")
-        project_key = normalize_project(project)
-        with self._lock:
-            _reject_unsupported_fields(spec, _AGENT_CREATE_FIELDS)
-            content = _required_content(spec)
-            if "scope" not in spec:
-                raise ValueError("scope is required for create: 'user' or 'project'")
-            scope = parse_scope(spec["scope"])
-            entry_project = project_key if scope is MemoryScope.PROJECT else ""
-            kind = parse_kind(spec.get("kind", MemoryKind.FACT.value))
-            tags = normalize_tags(spec.get("tags", ()))
-            duplicate = self._duplicate_locked(content, scope, entry_project)
-            if duplicate is not None:
-                return duplicate, False
-            entry = self._commit_new_locked(
-                content=content,
-                scope=scope,
-                project=entry_project,
-                kind=kind,
-                tags=tags,
-                pinned=False,
-                source=MemorySource.AGENT,
-                source_session_id=session_id,
-            )
-        self._notify_change()
-        return entry, True
+def search(
+    directory: Path,
+    query: str = "",
+    *,
+    project: str | Path | None = None,
+    scope: str | None = None,
+) -> tuple[MemoryEntry, ...]:
+    """Search memories visible to ``project`` (all when project is None)."""
+    project_key = normalize_project(project) if project is not None else None
+    scope_filter = parse_scope(scope) if scope is not None else None
+    found, _warnings = load_entries(Path(directory))
+    return search_entries(
+        found,
+        query,
+        project=project_key,
+        scope=scope_filter,
+    )
 
-    def update_agent(
-        self,
-        memory_id: str,
-        spec: Mapping[str, object],
-        project: str | Path,
-    ) -> MemoryEntry:
-        project_key = normalize_project(project)
-        with self._lock:
-            existing = self._entries.get(memory_id) if isinstance(memory_id, str) else None
-            updated = self._update_locked(
-                memory_id,
-                spec,
-                _AGENT_UPDATE_FIELDS,
-                access_project=project_key,
-            )
-            changed = updated is not existing
-        if changed:
-            self._notify_change()
-        return updated
 
-    def delete_agent(
-        self,
-        memory_id: str,
-        project: str | Path,
-    ) -> MemoryEntry:
-        project_key = normalize_project(project)
-        with self._lock:
-            deleted = self._delete_locked(
-                memory_id,
-                access_project=project_key,
-            )
-        self._notify_change()
-        return deleted
+def prompt_block(directory: Path, project: str | Path) -> str:
+    """Render the bounded memory section visible in ``project``."""
+    project_key = normalize_project(project)
+    found, _warnings = load_entries(Path(directory))
+    return render_memory_block(found, project=project_key)
 
-    # -- locked internals --------------------------------------------------
 
-    def _update_locked(
-        self,
-        memory_id: str,
-        spec: Mapping[str, object],
-        allowed_fields: frozenset[str],
-        *,
-        access_project: str | None,
-    ) -> MemoryEntry:
-        _reject_unsupported_fields(spec, allowed_fields)
-        if not spec:
-            raise ValueError("no memory changes were provided")
-        existing = self._require_visible_locked(memory_id, access_project)
-        content = existing.content
-        if "content" in spec:
-            candidate = normalize_content(spec["content"])
-            duplicate = self._duplicate_locked(
-                candidate,
-                existing.scope,
-                existing.project,
-                ignore_id=existing.id,
-            )
-            if duplicate is not None:
-                raise ValueError(f"a memory with the same content already exists: {duplicate.id}")
-            content = candidate
-        kind = parse_kind(spec["kind"]) if "kind" in spec else existing.kind
-        tags = normalize_tags(spec["tags"]) if "tags" in spec else existing.tags
-        pinned = parse_bool(spec["pinned"], field="pinned") if "pinned" in spec else existing.pinned
-        if (
-            content == existing.content
-            and kind == existing.kind
-            and tags == existing.tags
-            and pinned == existing.pinned
-        ):
-            return existing
-        updated = replace(
-            existing,
-            content=content,
-            kind=kind,
-            tags=tags,
-            pinned=pinned,
-            updated_at=max(self._now(), existing.updated_at),
+# -- shared mutation helpers -------------------------------------------------
+
+
+def _new_id(entries_map: dict[str, MemoryEntry]) -> str:
+    while True:
+        candidate = uuid4().hex[:12]
+        if candidate not in entries_map:
+            return candidate
+
+
+def _duplicate(
+    entries_map: dict[str, MemoryEntry],
+    content: str,
+    scope: MemoryScope,
+    project: str,
+    *,
+    ignore_id: str | None = None,
+) -> MemoryEntry | None:
+    key = canonical_content(content)
+    for entry in entries_map.values():
+        if entry.id == ignore_id:
+            continue
+        if entry.scope is not scope or entry.project != project:
+            continue
+        if canonical_content(entry.content) == key:
+            return entry
+    return None
+
+
+def _require_entry(entries_map: dict[str, MemoryEntry], memory_id: object) -> MemoryEntry:
+    if not isinstance(memory_id, str) or not memory_id:
+        raise ValueError("memory_id must be a non-empty string")
+    if not is_valid_memory_id(memory_id):
+        raise ValueError(f"unknown memory id: {memory_id!r}")
+    existing = entries_map.get(memory_id)
+    if existing is None:
+        raise ValueError(f"unknown memory id: {memory_id!r}")
+    return existing
+
+
+def _require_visible(
+    entries_map: dict[str, MemoryEntry],
+    memory_id: object,
+    access_project: str | None,
+) -> MemoryEntry:
+    existing = _require_entry(entries_map, memory_id)
+    if access_project is not None and not entry_is_visible(existing, access_project):
+        raise ValueError(f"unknown memory id: {existing.id!r}")
+    return existing
+
+
+def _commit_new(
+    directory: Path,
+    entries_map: dict[str, MemoryEntry],
+    *,
+    content: str,
+    scope: MemoryScope,
+    project: str,
+    kind: MemoryKind,
+    tags: tuple[str, ...],
+    pinned: bool,
+    source: MemorySource,
+    source_session_id: str,
+) -> MemoryEntry:
+    if len(entries_map) >= MEMORY_ENTRIES_MAX:
+        raise ValueError(
+            f"memory limit reached ({MEMORY_ENTRIES_MAX}); "
+            "delete unused memories in Settings first"
         )
-        if self._directory is not None:
-            write_entry(self._directory, updated)
-        self._entries[updated.id] = updated
-        return updated
+    now = time.time()
+    entry = MemoryEntry(
+        id=_new_id(entries_map),
+        content=content,
+        scope=scope,
+        project=project,
+        kind=kind,
+        tags=tags,
+        pinned=pinned,
+        source=source,
+        source_session_id=source_session_id,
+        created_at=now,
+        updated_at=now,
+    )
+    write_entry(directory, entry)
+    entries_map[entry.id] = entry
+    return entry
 
-    def _delete_locked(
-        self,
-        memory_id: object,
-        *,
-        access_project: str | None,
-    ) -> MemoryEntry:
-        existing = self._require_visible_locked(memory_id, access_project)
-        if self._directory is not None:
-            delete_entry(self._directory, existing.id)
-        del self._entries[existing.id]
-        return existing
 
-    def _duplicate_locked(
-        self,
-        content: str,
-        scope: MemoryScope,
-        project: str,
-        *,
-        ignore_id: str | None = None,
-    ) -> MemoryEntry | None:
-        key = canonical_content(content)
-        for entry in self._entries.values():
-            if entry.id == ignore_id:
-                continue
-            if entry.scope is not scope or entry.project != project:
-                continue
-            if canonical_content(entry.content) == key:
-                return entry
-        return None
+def _update(
+    directory: Path,
+    entries_map: dict[str, MemoryEntry],
+    memory_id: object,
+    spec: Mapping[str, object],
+    allowed_fields: frozenset[str],
+    *,
+    access_project: str | None,
+) -> tuple[MemoryEntry, bool]:
+    _reject_unsupported_fields(spec, allowed_fields)
+    if not spec:
+        raise ValueError("no memory changes were provided")
+    existing = _require_visible(entries_map, memory_id, access_project)
+    content = existing.content
+    if "content" in spec:
+        candidate = normalize_content(spec["content"])
+        duplicate = _duplicate(
+            entries_map,
+            candidate,
+            existing.scope,
+            existing.project,
+            ignore_id=existing.id,
+        )
+        if duplicate is not None:
+            raise ValueError(f"a memory with the same content already exists: {duplicate.id}")
+        content = candidate
+    kind = parse_kind(spec["kind"]) if "kind" in spec else existing.kind
+    tags = normalize_tags(spec["tags"]) if "tags" in spec else existing.tags
+    pinned = parse_bool(spec["pinned"], field="pinned") if "pinned" in spec else existing.pinned
+    if (
+        content == existing.content
+        and kind == existing.kind
+        and tags == existing.tags
+        and pinned == existing.pinned
+    ):
+        return existing, False
+    updated = replace(
+        existing,
+        content=content,
+        kind=kind,
+        tags=tags,
+        pinned=pinned,
+        updated_at=max(time.time(), existing.updated_at),
+    )
+    write_entry(directory, updated)
+    entries_map[updated.id] = updated
+    return updated, True
 
-    def _commit_new_locked(
-        self,
-        *,
-        content: str,
-        scope: MemoryScope,
-        project: str,
-        kind: MemoryKind,
-        tags: tuple[str, ...],
-        pinned: bool,
-        source: MemorySource,
-        source_session_id: str,
-    ) -> MemoryEntry:
-        if len(self._entries) >= MEMORY_ENTRIES_MAX:
-            raise ValueError(
-                f"memory limit reached ({MEMORY_ENTRIES_MAX}); "
-                "delete unused memories in Settings first"
-            )
-        now = self._now()
-        entry = MemoryEntry(
-            id=self._new_id_locked(),
+
+def _delete(
+    directory: Path,
+    entries_map: dict[str, MemoryEntry],
+    memory_id: object,
+    *,
+    access_project: str | None,
+) -> MemoryEntry:
+    existing = _require_visible(entries_map, memory_id, access_project)
+    delete_entry(directory, existing.id)
+    del entries_map[existing.id]
+    return existing
+
+
+# -- manual (Settings / Engine) mutations -----------------------------------
+
+
+def create_manual(directory: Path, spec: Mapping[str, object]) -> MemoryEntry:
+    """Create a user-authored memory; duplicates raise ``ValueError``."""
+    directory = Path(directory)
+    with _MEMORY_MUTATION_LOCK:
+        entries_map = _load_map(directory)
+        _reject_unsupported_fields(spec, _MANUAL_CREATE_FIELDS)
+        content = _required_content(spec)
+        scope = parse_scope(spec.get("scope", MemoryScope.USER.value))
+        project = normalize_entry_project(scope, spec.get("project", ""))
+        kind = parse_kind(spec.get("kind", MemoryKind.FACT.value))
+        tags = normalize_tags(spec.get("tags", ()))
+        pinned = parse_bool(spec.get("pinned", False), field="pinned")
+        duplicate = _duplicate(entries_map, content, scope, project)
+        if duplicate is not None:
+            raise ValueError(f"a memory with the same content already exists: {duplicate.id}")
+        entry = _commit_new(
+            directory,
+            entries_map,
             content=content,
             scope=scope,
             project=project,
             kind=kind,
             tags=tags,
             pinned=pinned,
-            source=source,
-            source_session_id=source_session_id,
-            created_at=now,
-            updated_at=now,
+            source=MemorySource.MANUAL,
+            source_session_id="",
         )
-        if self._directory is not None:
-            write_entry(self._directory, entry)
-        self._entries[entry.id] = entry
-        return entry
+    _notify_change(directory)
+    return entry
 
-    def _new_id_locked(self) -> str:
-        while True:
-            candidate = uuid4().hex[:12]
-            if candidate not in self._entries:
-                return candidate
 
-    def _require_visible_locked(
-        self,
-        memory_id: object,
-        access_project: str | None,
-    ) -> MemoryEntry:
-        existing = self._require_entry_locked(memory_id)
-        if access_project is not None and not entry_is_visible(existing, access_project):
-            raise ValueError(f"unknown memory id: {existing.id!r}")
-        return existing
+def update_manual(
+    directory: Path,
+    memory_id: str,
+    spec: Mapping[str, object],
+) -> MemoryEntry:
+    """Partially update a manual memory's content, kind, tags, or pin."""
+    directory = Path(directory)
+    with _MEMORY_MUTATION_LOCK:
+        entries_map = _load_map(directory)
+        updated, changed = _update(
+            directory,
+            entries_map,
+            memory_id,
+            spec,
+            _MANUAL_UPDATE_FIELDS,
+            access_project=None,
+        )
+    if changed:
+        _notify_change(directory)
+    return updated
 
-    def _require_entry_locked(self, memory_id: object) -> MemoryEntry:
-        if not isinstance(memory_id, str) or not memory_id:
-            raise ValueError("memory_id must be a non-empty string")
-        if not is_valid_memory_id(memory_id):
-            raise ValueError(f"unknown memory id: {memory_id!r}")
-        existing = self._entries.get(memory_id)
-        if existing is None:
-            raise ValueError(f"unknown memory id: {memory_id!r}")
-        return existing
 
-    def _now(self) -> float:
-        return float(self._clock())
+def delete(directory: Path, memory_id: str) -> MemoryEntry:
+    """Delete one memory (unrestricted; used by Engine) and return it."""
+    directory = Path(directory)
+    with _MEMORY_MUTATION_LOCK:
+        entries_map = _load_map(directory)
+        deleted = _delete(directory, entries_map, memory_id, access_project=None)
+    _notify_change(directory)
+    return deleted
+
+
+# -- agent (session tool) mutations -----------------------------------------
+
+
+def create_agent(
+    directory: Path,
+    session_id: str,
+    project: str | Path,
+    spec: Mapping[str, object],
+) -> tuple[MemoryEntry, bool]:
+    """Create an agent memory; exact duplicates return the existing entry."""
+    if not isinstance(session_id, str) or not session_id:
+        raise ValueError("session_id must be a non-empty string")
+    directory = Path(directory)
+    project_key = normalize_project(project)
+    with _MEMORY_MUTATION_LOCK:
+        entries_map = _load_map(directory)
+        _reject_unsupported_fields(spec, _AGENT_CREATE_FIELDS)
+        content = _required_content(spec)
+        if "scope" not in spec:
+            raise ValueError("scope is required for create: 'user' or 'project'")
+        scope = parse_scope(spec["scope"])
+        entry_project = project_key if scope is MemoryScope.PROJECT else ""
+        kind = parse_kind(spec.get("kind", MemoryKind.FACT.value))
+        tags = normalize_tags(spec.get("tags", ()))
+        duplicate = _duplicate(entries_map, content, scope, entry_project)
+        if duplicate is not None:
+            return duplicate, False
+        entry = _commit_new(
+            directory,
+            entries_map,
+            content=content,
+            scope=scope,
+            project=entry_project,
+            kind=kind,
+            tags=tags,
+            pinned=False,
+            source=MemorySource.AGENT,
+            source_session_id=session_id,
+        )
+    _notify_change(directory)
+    return entry, True
+
+
+def update_agent(
+    directory: Path,
+    memory_id: str,
+    spec: Mapping[str, object],
+    project: str | Path,
+) -> MemoryEntry:
+    """Update one memory visible to ``project``; hidden entries look unknown."""
+    directory = Path(directory)
+    project_key = normalize_project(project)
+    with _MEMORY_MUTATION_LOCK:
+        entries_map = _load_map(directory)
+        updated, changed = _update(
+            directory,
+            entries_map,
+            memory_id,
+            spec,
+            _AGENT_UPDATE_FIELDS,
+            access_project=project_key,
+        )
+    if changed:
+        _notify_change(directory)
+    return updated
+
+
+def delete_agent(
+    directory: Path,
+    memory_id: str,
+    project: str | Path,
+) -> MemoryEntry:
+    """Delete one memory visible to ``project``."""
+    directory = Path(directory)
+    project_key = normalize_project(project)
+    with _MEMORY_MUTATION_LOCK:
+        entries_map = _load_map(directory)
+        deleted = _delete(
+            directory,
+            entries_map,
+            memory_id,
+            access_project=project_key,
+        )
+    _notify_change(directory)
+    return deleted
 
 
 def _required_content(spec: Mapping[str, object]) -> str:

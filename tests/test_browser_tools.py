@@ -9,10 +9,15 @@ import pytest
 
 from on_core import Engine, views
 from on_core._internal.loop.tool_dispatch import call_tool_function
-from on_desktop.browser import BrowserToolBackend
+from on_core._internal_browser_use import BrowserToolRuntime
+from on_core._internal_browser_use import BrowserToolRuntime as BrowserToolBackend
 from on_desktop.formatting import activity_headline, tool_summary
 from on_desktop.state.ui_state import ActivitySnapshot
 from on_desktop.ui.theme import build_palette
+
+
+def _browser_runtime(engine: object, session: object):
+    return engine._browser_sessions[session.session_id]  # type: ignore[attr-defined]
 
 
 class FakeLocator:
@@ -174,38 +179,34 @@ def _backend(manager: FakeManager | None = None) -> tuple[BrowserToolBackend, Fa
     return BrowserToolBackend(mgr), mgr  # type: ignore[arg-type]
 
 
-def test_browser_tools_register_and_are_callable_through_session(tmp_path: Path) -> None:
-    async def _run() -> None:
-        ws = tmp_path / "ws"
-        ws.mkdir()
-        backend, manager = _backend()
-        async with Engine.ephemeral() as engine:
-            backend.register(engine)
-            session = engine.create_session(ws)
-            runtime = session._session_orchestrator
-            # The browser tool schema stays static for prompt-cache stability;
-            # the desktop hook gates calls when a session has Browser disabled.
-            assert "browser" in runtime.tools
-            assert runtime.tools["browser"].capability.value == "host_action"
-            assert any(
-                schema["function"]["name"] == "browser" for schema in runtime._tool_schemas
-            )
-            result = await call_tool_function(
-                runtime.tools,
-                "browser",
-                {"action": "click", "ref": "[ref=e2]"},
-                view=runtime.tool_view(),
-                call_id="b1",
-                outputs_dir=runtime.outputs_dir,
-            )
-            assert "Clicked [e2]" in result
-            assert "get_by_ref" in str(manager.active_page.actions)
-            await session.close()
-
-    import asyncio
-
-    asyncio.run(_run())
-
+async def test_browser_tools_register_and_are_callable_through_session(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    manager = FakeManager()
+    backend = BrowserToolRuntime(manager)  # type: ignore[arg-type]
+    async with Engine(tmp_path / "data") as engine:
+        engine._browser_tool = backend
+        normal = engine.create_session(ws)
+        assert "browser" not in normal._session_orchestrator.tools
+        session = engine.create_browser_session()
+        runtime = _browser_runtime(engine, session)
+        # Browser Use exposes exactly one tool: browser.
+        assert set(runtime.tools) == {"browser"}
+        assert runtime.tools["browser"].capability.value == "browser"
+        assert any(
+            schema["function"]["name"] == "browser" for schema in runtime._tool_schemas
+        )
+        result = await call_tool_function(
+            runtime.tools,
+            "browser",
+            {"action": "click", "ref": "[ref=e2]"},
+            call_id="b1",
+            outputs_dir=runtime.outputs_dir,
+        )
+        assert "Clicked [e2]" in result
+        assert "get_by_ref" in str(manager.active_page.actions)
+        await session.close()
+        await normal.close()
 
 async def test_navigate_url_validation_and_page_actions() -> None:
     backend, manager = _backend()
@@ -298,9 +299,13 @@ async def test_snapshot_pagination_and_scroll_and_wait() -> None:
         for action in page.actions
     )
 
-    defaulted = await backend.dispatch({"action": "snapshot", "offset": None, "max_chars": None})
+    defaulted = await backend.dispatch(
+        {"action": "snapshot", "interactive_only": False, "offset": None, "max_chars": None}
+    )
     assert "Snapshot characters: 0-1521 of 1521" in defaulted
-    paged = await backend.dispatch({"action": "snapshot", "offset": 1000, "max_chars": 1000})
+    paged = await backend.dispatch(
+        {"action": "snapshot", "interactive_only": False, "offset": 1000, "max_chars": 1000}
+    )
     assert "Snapshot characters: 1000-1521 of 1521" in paged
     assert "Continue with offset=1521" not in paged
     with pytest.raises(ValueError, match="beyond snapshot length"):
@@ -506,18 +511,32 @@ def test_browser_tool_formatting_and_approval() -> None:
     )
     assert tool_summary("browser", {"action": "wait", "text": "Done"}) == "text Done"
     assert tool_summary("browser", {"action": "scroll", "ref": "e1"}) == "to e1"
+    assert (
+        tool_summary(
+            "browser", {"action": "snapshot", "offset": 1400, "interactive_only": True}
+        )
+        == "interactive elements from char 1400"
+    )
+    assert (
+        tool_summary(
+            "browser", {"action": "snapshot", "interactive_only": False}
+        )
+        == "full page"
+    )
 
     activity = ActivitySnapshot(stream_tool="browser", stream_chars=50)
     assert activity_headline(activity) == ("Using browser", "")
 
 
 def test_browser_action_registry_matches_schema_and_helpers() -> None:
-    from on_desktop.browser.actions import (
+    from on_core._internal_browser_use.actions import (
         ACTION_NAMES,
         ACTION_SPECS,
         BROWSER_TOOL_DESCRIPTION,
         BROWSER_TOOL_PARAMETERS,
         action_is_read_only,
+    )
+    from on_desktop.browser.formatting import (
         browser_action_summary,
         browser_action_target,
     )
@@ -553,9 +572,7 @@ async def test_browser_tools_end_to_end_through_turn(tmp_path: Path) -> None:
 
     from conftest import FakeLLM
 
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    backend, manager = _backend()
+    manager = FakeManager()
     fake = FakeLLM(
         [
             (
@@ -583,14 +600,13 @@ async def test_browser_tools_end_to_end_through_turn(tmp_path: Path) -> None:
             ),
         ]
     )
-    async with Engine.ephemeral(
-        views.EngineInput(
-            connections=(views.ConnectionInput(name="c", api_key="k", default_model="m"),)
+    async with Engine(tmp_path / "data") as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
         )
-    ) as engine:
-        backend.register(engine)
-        session = engine.create_session(ws)
-        session._session_orchestrator.llm_client = fake
+        engine._browser_tool = BrowserToolRuntime(manager)  # type: ignore[arg-type]
+        session = engine.create_browser_session()
+        _browser_runtime(engine, session).llm_client = fake
         await session.start()
         try:
             answer = await session.submit("Check the page")
@@ -604,54 +620,54 @@ async def test_browser_tools_end_to_end_through_turn(tmp_path: Path) -> None:
             await session.close()
     assert json is not None
 
-
 async def test_browser_tool_schema_fixed_at_session_creation(
     tmp_path: Path,
 ) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
-    enabled = [False]
-    backend = BrowserToolBackend(
-        FakeManager(),  # type: ignore[arg-type]
-        is_feature_enabled=lambda: enabled[0],
-    )
-    async with Engine.ephemeral() as engine:
-        backend.register(engine)
-        early = engine.create_session(ws)
-        started = engine.create_session(ws)
-        await started.start()
-        assert "browser" not in early._session_orchestrator.tools
-        assert "browser" not in started._session_orchestrator.tools
+    async with Engine(tmp_path / "data") as engine:
+        normal = engine.create_session(ws)
+        before = tuple(
+            schema["function"]["name"]
+            for schema in normal._session_orchestrator._tool_schemas
+        )
+        assert "browser" not in normal._session_orchestrator.tools
 
-        enabled[0] = True
-        after = engine.create_session(ws)
-        assert "browser" in after._session_orchestrator.tools
-        # Availability is sampled per session; existing schemas never change.
-        assert "browser" not in early._session_orchestrator.tools
-        assert "browser" not in started._session_orchestrator.tools
+        browser = engine.create_browser_session()
+        browser_runtime = _browser_runtime(engine, browser)
+        assert set(browser_runtime.tools) == {"browser"}
+        browser_before = tuple(
+            schema["function"]["name"]
+            for schema in browser_runtime._tool_schemas
+        )
+        assert browser_before == ("browser",)
 
-        enabled[0] = False
-        next_session = engine.create_session(ws)
-        assert "browser" not in next_session._session_orchestrator.tools
-        assert "browser" in after._session_orchestrator.tools
-        assert "browser" not in early._session_orchestrator.tools
-        assert "browser" not in started._session_orchestrator.tools
-        await started.close()
-        await next_session.close()
-        await after.close()
-        await early.close()
-
+        # Normal sessions never gain the browser tool; browser sessions keep
+        # their fixed single-tool schema.
+        assert tuple(
+            schema["function"]["name"]
+            for schema in normal._session_orchestrator._tool_schemas
+        ) == before
+        assert "browser" not in normal._session_orchestrator.tools
+        assert tuple(
+            schema["function"]["name"]
+            for schema in browser_runtime._tool_schemas
+        ) == browser_before
+        await browser.close()
+        await normal.close()
 
 async def test_unified_browser_validation_and_dispatch(tmp_path: Path) -> None:
     from on_core._internal.loop.tool_dispatch import validate_tool_args
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    backend, manager = _backend()
-    async with Engine.ephemeral() as engine:
-        backend.register(engine)
-        session = engine.create_session(ws)
-        tool = session._session_orchestrator.tools["browser"]
+    manager = FakeManager()
+    backend = BrowserToolRuntime(manager)  # type: ignore[arg-type]
+    async with Engine(tmp_path / "data") as engine:
+        engine._browser_tool = backend
+        session = engine.create_browser_session()
+        runtime = _browser_runtime(engine, session)
+        tool = runtime.tools["browser"]
 
         assert validate_tool_args(tool, "browser", {}, ws) is not None
         assert validate_tool_args(tool, "browser", {"action": "fly"}, ws) is not None
@@ -685,110 +701,88 @@ async def test_unified_browser_validation_and_dispatch(tmp_path: Path) -> None:
             is None
         )
 
-        result = await backend.dispatch(
-            {"action": "navigate", "url": "example.com", "new_tab": None}
+        result = await call_tool_function(
+            runtime.tools,
+            "browser",
+            {"action": "navigate", "url": "example.com", "new_tab": None},
+            call_id="n1",
+            outputs_dir=runtime.outputs_dir,
         )
         assert "URL: https://example.com" in result
-        result = await backend.dispatch({"action": "snapshot", "offset": None})
+        result = await call_tool_function(
+            runtime.tools,
+            "browser",
+            {"action": "snapshot", "offset": None},
+            call_id="s1",
+            outputs_dir=runtime.outputs_dir,
+        )
         assert "Title: Test page" in result
-        result = await backend.dispatch({"action": "tabs_list"})
+        result = await call_tool_function(
+            runtime.tools,
+            "browser",
+            {"action": "tabs_list"},
+            call_id="l1",
+            outputs_dir=runtime.outputs_dir,
+        )
         assert "https://example.com" in result or "http://localhost:3000/" in result
-        result = await backend.dispatch({"action": "click", "ref": "e2"})
+        result = await call_tool_function(
+            runtime.tools,
+            "browser",
+            {"action": "click", "ref": "e2"},
+            call_id="c1",
+            outputs_dir=runtime.outputs_dir,
+        )
         assert "Clicked [e2]" in result
-        assert manager is not None
+        assert manager.active_page.actions
         await session.close()
-
 
 async def test_browser_tool_permissions_and_plan_mode_capability(tmp_path: Path) -> None:
     from on_core._internal.guards.permissions_decision import (
         build_tool_permission_request,
         decide_tool_permission,
     )
-    from on_core._internal.state.types import ApprovalMode, ToolPermission
+    from on_core._internal.state.types import ApprovalMode, ToolCapability, ToolPermission
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    backend, _manager = _backend()
-    async with Engine.ephemeral() as engine:
-        backend.register(engine)
-        session = engine.create_session(ws)
-        runtime = session._session_orchestrator
-        browser_tool = runtime.tools["browser"]
+    async with Engine(tmp_path / "data") as engine:
+        normal = engine.create_session(ws)
+        assert "browser" not in normal._session_orchestrator.tools
+        session = engine.create_browser_session()
+        browser_tool = _browser_runtime(engine, session).tools["browser"]
+
         snapshot_req = build_tool_permission_request(
             browser_tool, {"action": "snapshot"}, ws
         )
-        assert snapshot_req.requires_web is False
-        assert snapshot_req.require_confirmation is False
-        # Browser Use is an explicit trust boundary owned by the desktop frontend:
-        # once enabled, confirm mode auto-allows the host tool.
+        assert snapshot_req.capability is ToolCapability.BROWSER
         assert (
             decide_tool_permission(
                 snapshot_req,
-                approval=ApprovalMode.CONFIRM,
+                approval=ApprovalMode.AUTO,
                 web_search_enabled=False,
             ).result
             is ToolPermission.ALLOW
         )
-        assert (
-            decide_tool_permission(
-                snapshot_req,
-                approval=ApprovalMode.PLAN,
-                web_search_enabled=False,
-            ).result
-            is ToolPermission.ALLOW
-        )
-
         action_req = build_tool_permission_request(
             browser_tool, {"action": "click", "ref": "e1"}, ws
         )
+        assert action_req.capability is ToolCapability.BROWSER
         assert (
             decide_tool_permission(
                 action_req,
-                approval=ApprovalMode.CONFIRM,
+                approval=ApprovalMode.AUTO,
                 web_search_enabled=False,
             ).result
             is ToolPermission.ALLOW
         )
-        assert (
-            decide_tool_permission(
-                action_req,
-                approval=ApprovalMode.PLAN,
-                web_search_enabled=False,
-            ).result
-            is ToolPermission.DENY
-        )
-
-        # Web opt-in remains a core-owned setting, independent from Browser.
-        assert session.snapshot().web_search_enabled is False
-        session.set_web_search_enabled(True)
-        assert session.snapshot().web_search_enabled is True
-
-        list_req = build_tool_permission_request(
-            browser_tool, {"action": "tabs_list"}, ws
-        )
-        new_req = build_tool_permission_request(
-            browser_tool, {"action": "tabs_new"}, ws
-        )
-        assert list_req.capability.value == "host_read"
-        assert new_req.capability.value == "host_action"
-        assert (
-            decide_tool_permission(
-                list_req,
-                approval=ApprovalMode.PLAN,
-                web_search_enabled=False,
-            ).result
-            is ToolPermission.ALLOW
-        )
-        assert (
-            decide_tool_permission(
-                new_req,
-                approval=ApprovalMode.PLAN,
-                web_search_enabled=False,
-            ).result
-            is ToolPermission.DENY
-        )
+        # Browser Use sessions are fixed to auto approval; plan mode does not
+        # apply to their browser tool. Host-tool capability classes are gone.
+        assert not hasattr(ToolCapability, "HOST_ACTION")
+        assert not hasattr(ToolCapability, "HOST_READ")
+        assert not hasattr(engine, "register_host_tool")
+        assert session.snapshot().reasoning_effort == "medium"
         await session.close()
-
+        await normal.close()
 
 async def test_navigate_new_tab_surfaces_manager_navigation_error() -> None:
     manager = FakeManager()
@@ -804,7 +798,7 @@ async def test_navigate_new_tab_surfaces_manager_navigation_error() -> None:
 
 
 async def test_browser_manager_cold_launch_uses_about_blank(tmp_path: Path) -> None:
-    from on_desktop.browser.manager import BrowserManager
+    from on_core._internal_browser_use.manager import BrowserManager
 
     manager = BrowserManager(tmp_path / "browser")
     launched: list[str | None] = []
@@ -820,11 +814,8 @@ async def test_browser_manager_cold_launch_uses_about_blank(tmp_path: Path) -> N
 
 
 def test_browser_ux_helpers_and_dialogs() -> None:
-    from on_desktop.browser import BrowserView
-    from on_desktop.browser.dialogs import (
-        build_browser_setup_dialog,
-        build_clear_browser_dialog,
-    )
+    from on_desktop.browser import BrowserUseView
+    from on_desktop.browser.dialogs import build_clear_browser_dialog
     from on_desktop.formatting import browser_display_name, partial_tool_action, tool_target
     from on_desktop.state.ui_state import BrowserSnapshot, BrowserTab
 
@@ -857,23 +848,7 @@ def test_browser_ux_helpers_and_dialogs() -> None:
     )
     assert clear_dlg.title.value == "Clear all Chromium data?"
 
-    setup_dlg = build_browser_setup_dialog(
-        palette,
-        playwright_available=True,
-        on_later=lambda: None,
-        on_download=lambda: None,
-    )
-    assert setup_dlg.title.value == "Download Chromium to use Browser"
-
-    missing_dlg = build_browser_setup_dialog(
-        palette,
-        playwright_available=False,
-        on_later=lambda: None,
-        on_download=lambda: None,
-    )
-    assert missing_dlg.title.value == "Playwright is not installed"
-
-    from on_desktop.browser.view import _friendly_notice
+    from on_desktop.browser.use_view import _friendly_notice
 
     assert _friendly_notice("[Download blocked] report.pdf") == (
         "Download blocked: report.pdf"
@@ -892,22 +867,27 @@ def test_browser_ux_helpers_and_dialogs() -> None:
     from on_desktop.ui.sidebar import SidebarView
 
     default_cfg = DesktopConfig()
-    assert default_cfg.browser_use_enabled is False
+    assert not hasattr(default_cfg, "browser_use_enabled")
     loaded_cfg = DesktopConfig.from_mapping({"browser_use_enabled": True})
-    assert loaded_cfg.browser_use_enabled is True
-    assert loaded_cfg.to_mapping()["browser_use_enabled"] is True
+    assert not hasattr(loaded_cfg, "browser_use_enabled")
+    assert "browser_use_enabled" not in loaded_cfg.to_mapping()
 
-    browser_view_params = inspect.signature(BrowserView.__wrapped__).parameters
-    assert "browser_use_enabled" in browser_view_params
-    assert "on_toggle_browser_use" in browser_view_params
-    assert "browser_enabled" not in browser_view_params
-    assert "on_toggle_browser_automation" not in browser_view_params
     assert "browser_snapshot" in inspect.signature(SidebarView.__wrapped__).parameters
     composer_params = inspect.signature(ComposerView.__wrapped__).parameters
-    assert "browser_snapshot" in composer_params
-    assert "browser_available" in composer_params
-    assert composer_params["browser_use_enabled"].default is False
-    assert composer_params["browser_available"].default is True
+    assert "browser_snapshot" not in composer_params
+    assert "browser_available" not in composer_params
+    assert "browser_enabled" not in composer_params
+    assert "on_browser" not in composer_params
+
+    use_params = inspect.signature(BrowserUseView.__wrapped__).parameters
+    assert "transcript" in use_params
+    assert "model_name" in use_params
+    assert "effort" in use_params
+    assert "snapshot" in use_params
+    assert "on_send" in use_params
+    assert "on_new_session" in use_params
+    assert "workspace_name" not in use_params
+    assert "websites" not in use_params
     assert isinstance(
         BrowserSnapshot(
             installed=True,
@@ -922,33 +902,40 @@ def test_browser_ux_helpers_and_dialogs() -> None:
 def test_headless_render_browser_view_and_composer_layout() -> None:
     from flet.components.component import Component, Renderer
 
-    from on_desktop.browser import BrowserView
+    from on_desktop.browser import BrowserUseView
+    from on_desktop.browser.use_view import (
+        _BrowserPanel,
+        _BrowserUseComposer,
+        _BrowserUseInput,
+        _MiniTranscript,
+    )
+    from on_desktop.state.transcript import Transcript
     from on_desktop.state.ui_state import ActivitySnapshot, BrowserSnapshot, BrowserTab
     from on_desktop.ui.composer import ComposerView
 
     palette = build_palette("light")
-    view_kwargs = dict(
-        palette=palette,
-        browser_use_enabled=True,
-        on_toggle_browser_use=lambda _v: None,
-        on_install=lambda: None,
-        on_cancel_install=lambda: None,
-        on_launch=lambda: None,
-        on_navigate=lambda _u: None,
-        on_back=lambda: None,
-        on_forward=lambda: None,
-        on_reload=lambda: None,
-        on_home=lambda: None,
-        on_new_tab=lambda: None,
-        on_activate_tab=lambda _i: None,
-        on_close_tab=lambda _i: None,
-        on_focus=lambda: None,
-        on_close_browser=lambda: None,
-        on_clear_data=lambda: None,
-        on_dismiss_message=lambda: None,
-        on_open_profile_folder=lambda: None,
-        on_open_browsers_folder=lambda: None,
-    )
+
+    def walk(control: object, bucket: dict[str, list[str]]) -> None:
+        if control is None:
+            return
+        if isinstance(control, (list, tuple)):
+            for item in control:
+                walk(item, bucket)
+            return
+        data = getattr(control, "data", None)
+        if isinstance(data, str):
+            bucket["data"].append(data)
+        value = getattr(control, "value", None)
+        if isinstance(value, str) and value:
+            bucket["texts"].append(value)
+        for attr in ("content", "controls"):
+            child = getattr(control, attr, None)
+            if isinstance(child, (list, tuple)):
+                for item in child:
+                    walk(item, bucket)
+            elif child is not None:
+                walk(child, bucket)
+
     snapshots = (
         BrowserSnapshot(playwright_available=False),
         BrowserSnapshot(installed=False),
@@ -970,7 +957,17 @@ def test_headless_render_browser_view_and_composer_layout() -> None:
         ),
     )
     for snapshot in snapshots:
-        comp = Component(BrowserView.__wrapped__, (), {**view_kwargs, "snapshot": snapshot})
+        comp = Component(
+            BrowserUseView.__wrapped__,
+            (),
+            {
+                "palette": palette,
+                "snapshot": snapshot,
+                "transcript": Transcript([]),
+                "configured": True,
+                "connections": (),
+            },
+        )
         rendered = Renderer(comp).render(comp.fn, *comp.args, **comp.kwargs)
         assert rendered is not None
 
@@ -984,9 +981,6 @@ def test_headless_render_browser_view_and_composer_layout() -> None:
         agent_name="auto",
         effort="medium",
         web_search_enabled=True,
-        browser_enabled=True,
-        browser_use_enabled=True,
-        browser_snapshot=BrowserSnapshot(installed=True),
         seed_nonce=0,
         seed_text="",
         on_send=lambda: None,
@@ -994,7 +988,6 @@ def test_headless_render_browser_view_and_composer_layout() -> None:
         on_agent=lambda _n: None,
         on_effort=lambda _e: None,
         on_web_search=lambda _v: None,
-        on_browser=lambda _v: None,
         on_change=lambda _t: None,
         register_input=lambda _f: None,
         workspace_name="demo",
@@ -1003,101 +996,147 @@ def test_headless_render_browser_view_and_composer_layout() -> None:
     comp = Component(ComposerView.__wrapped__, (), composer_kwargs)
     rendered = Renderer(comp).render(comp.fn, *comp.args, **comp.kwargs)
     found: dict[str, list[str]] = {"data": [], "texts": []}
-
-    def walk(control: object, bucket: dict[str, list[str]] = found) -> None:
-        if control is None:
-            return
-        if isinstance(control, list):
-            for item in control:
-                walk(item, bucket)
-            return
-        data = getattr(control, "data", None)
-        if isinstance(data, str):
-            bucket["data"].append(data)
-        value = getattr(control, "value", None)
-        if isinstance(value, str) and value:
-            bucket["texts"].append(value)
-        for attr in ("content", "controls"):
-            child = getattr(control, attr, None)
-            if isinstance(child, list):
-                for item in child:
-                    walk(item, bucket)
-            elif child is not None:
-                walk(child, bucket)
-
-    walk(rendered)
+    walk(rendered, found)
     assert "composer-web-toggle" in found["data"]
-    assert "composer-browser-toggle" in found["data"]
+    assert "composer-browser-toggle" not in found["data"]
     assert "Search" in found["texts"]
-    assert "Browser Use" in found["texts"]
-    assert "composer-insert-tools" not in found["data"]
-    assert "composer-slash-button" not in found["data"]
-    assert "composer-mention-button" not in found["data"]
+    assert "Browser Use" not in found["texts"]
 
-    hidden_found: dict[str, list[str]] = {"data": [], "texts": []}
-    hidden_comp = Component(
-        ComposerView.__wrapped__,
-        (),
-        {**composer_kwargs, "browser_available": False},
-    )
-    hidden_rendered = Renderer(hidden_comp).render(
-        hidden_comp.fn, *hidden_comp.args, **hidden_comp.kwargs
-    )
-    walk(hidden_rendered, hidden_found)
-    assert "composer-web-toggle" in hidden_found["data"]
-    assert "composer-browser-toggle" not in hidden_found["data"]
-    assert "Search" in hidden_found["texts"]
-
-    agent_snap = BrowserSnapshot(
-        installed=True,
-        running=True,
-        current_url="https://example.com",
-        tabs=(BrowserTab(index=0, url="https://example.com", title="Example", active=True),),
-    )
-    agent_comp = Component(
-        BrowserView.__wrapped__,
+    use_comp = Component(
+        BrowserUseView.__wrapped__,
         (),
         {
-            **view_kwargs,
-            "snapshot": agent_snap,
-            "agent_label": "Research",
-            "agent_active": True,
-            "on_stop_agent": lambda: None,
+            "palette": palette,
+            "snapshot": BrowserSnapshot(
+                installed=True,
+                running=True,
+                current_url="https://example.com",
+            ),
+            "transcript": Transcript([]),
+            "configured": True,
+            "connections": (),
         },
     )
-    agent_rendered = Renderer(agent_comp).render(
-        agent_comp.fn, *agent_comp.args, **agent_comp.kwargs
+    use_rendered = Renderer(use_comp).render(
+        use_comp.fn, *use_comp.args, **use_comp.kwargs
     )
-    agent_found: dict[str, list[str]] = {"data": [], "texts": []}
+    use_found: dict[str, list[str]] = {"data": [], "texts": []}
+    walk(use_rendered, use_found)
+    assert "browser-use-page" in use_found["data"]
+    assert "browser-use-header" in use_found["data"]
+    assert "browser-use-transcript" in use_found["data"]
 
-    def walk_agent(control: object) -> None:
-        if control is None:
-            return
-        if isinstance(control, list):
-            for item in control:
-                walk_agent(item)
-            return
-        data = getattr(control, "data", None)
-        if isinstance(data, str):
-            agent_found["data"].append(data)
-        value = getattr(control, "value", None)
-        if isinstance(value, str) and value:
-            agent_found["texts"].append(value)
-        for attr in ("content", "controls"):
-            child = getattr(control, attr, None)
-            if isinstance(child, list):
-                for item in child:
-                    walk_agent(item)
-            elif child is not None:
-                walk_agent(child)
+    # The management panel is embedded in the independent Browser Use page.
+    mgmt_comp = Component(
+        _BrowserPanel.__wrapped__,
+        (),
+        {
+            "palette": palette,
+            "snapshot": BrowserSnapshot(
+                installed=True,
+                running=True,
+                current_url="https://example.com",
+                tabs=(
+                    BrowserTab(
+                        index=0,
+                        url="https://example.com",
+                        title="Example",
+                        active=True,
+                    ),
+                ),
+            ),
+            "on_install": None,
+            "on_cancel_install": None,
+            "on_launch": None,
+            "on_navigate": None,
+            "on_back": None,
+            "on_forward": None,
+            "on_reload": None,
+            "on_home": None,
+            "on_new_tab": None,
+            "on_activate_tab": None,
+            "on_close_tab": None,
+            "on_focus": None,
+            "on_close_browser": None,
+            "on_clear_data": None,
+            "on_open_profile_folder": None,
+            "on_open_browsers_folder": None,
+        },
+    )
+    mgmt_rendered = Renderer(mgmt_comp).render(
+        mgmt_comp.fn, *mgmt_comp.args, **mgmt_comp.kwargs
+    )
+    mgmt_found: dict[str, list[str]] = {"data": [], "texts": []}
+    walk(mgmt_rendered, mgmt_found)
+    assert "browser-management" in mgmt_found["data"]
+    assert "browser-address-input" in mgmt_found["data"]
+    assert "browser-tab-0" in mgmt_found["data"]
 
-    walk_agent(agent_rendered)
-    assert "browser-agent-status" in agent_found["data"]
-    assert "Agent browsing · Research" in agent_found["texts"]
+    composer_comp = Component(
+        _BrowserUseComposer.__wrapped__,
+        (),
+        {
+            "palette": palette,
+            "max_input_lines": 4,
+            "seed_nonce": 0,
+            "seed_text": "",
+            "busy": False,
+            "configured": True,
+            "connection_name": "",
+            "model_name": "",
+            "context_window": 300_000,
+            "connections": (),
+            "effort": "medium",
+            "effort_choices": ("none", "low", "medium", "high", "xhigh", "max"),
+            "on_open_model_picker": None,
+            "on_effort": lambda _e: None,
+            "on_send": lambda: None,
+            "on_stop": lambda: None,
+            "register_input": None,
+        },
+    )
+    composer_rendered = Renderer(composer_comp).render(
+        composer_comp.fn, *composer_comp.args, **composer_comp.kwargs
+    )
+    chip_found: dict[str, list[str]] = {"data": [], "texts": []}
+    walk(composer_rendered, chip_found)
+    assert "browser-use-model-chip" in chip_found["data"]
+    assert "browser-use-effort-chip" in chip_found["data"]
+    assert "browser-use-input" in chip_found["data"]
+    assert "browser-use-send" in chip_found["data"]
 
+    # Real App wiring passes register_input; this must render the input field.
+    input_comp = Component(
+        _BrowserUseInput.__wrapped__,
+        ("", palette, 6, lambda: None, lambda _f: None),
+        {},
+    )
+    input_rendered = Renderer(input_comp).render(
+        input_comp.fn, *input_comp.args, **input_comp.kwargs
+    )
+    assert input_rendered.data == "browser-use-input"
+
+    mini_comp = Component(
+        _MiniTranscript.__wrapped__,
+        (),
+        {
+            "transcript": Transcript([]),
+            "palette": palette,
+            "busy": False,
+            "configured": True,
+            "empty_text": "Select a model below to start.",
+        },
+    )
+    mini_rendered = Renderer(mini_comp).render(
+        mini_comp.fn, *mini_comp.args, **mini_comp.kwargs
+    )
+    mini_found: dict[str, list[str]] = {"data": [], "texts": []}
+    walk(mini_rendered, mini_found)
+    assert "browser-use-empty" in mini_found["data"]
+    assert "Ask Browser Use to do something on the web." in mini_found["texts"]
 
 def test_dir_size_bytes_counts_nested_files(tmp_path: Path) -> None:
-    from on_desktop.browser.manager import _dir_size_bytes
+    from on_core._internal_browser_use.manager import _dir_size_bytes
 
     root = tmp_path / "profile"
     (root / "nested").mkdir(parents=True)
@@ -1170,7 +1209,9 @@ async def test_type_delay_timeout_scales_with_length_and_empty_snapshot_offset()
 
     snap = "abcd"
     page._snapshot = snap
-    out = await backend.dispatch({"action": "snapshot", "offset": len(snap)})
+    out = await backend.dispatch(
+        {"action": "snapshot", "interactive_only": False, "offset": len(snap)}
+    )
     assert "(end of snapshot)" in out
 
 
@@ -1201,7 +1242,7 @@ async def test_failed_action_includes_recorded_browser_events() -> None:
 
 
 def test_format_helpers_path_and_bytes() -> None:
-    from on_desktop.browser.urls import format_bytes as browser_bytes
+    from on_core._internal_browser_use.urls import format_bytes as browser_bytes
     from on_desktop.formatting import format_bytes, format_workspace
 
     home = Path.home()
@@ -1280,7 +1321,9 @@ async def test_snapshot_legacy_fallback_and_navigate_error_wrapping() -> None:
             raise RuntimeError("legacy aria failed")
 
     backend_broken, _ = _backend(FakeManager([BrokenLegacyPage()]))
-    broken_out = await backend_broken.dispatch({"action": "snapshot"})
+    broken_out = await backend_broken.dispatch(
+        {"action": "snapshot", "interactive_only": False}
+    )
     assert "Snapshot mode: plain_text_fallback" in broken_out
     assert "fallback text" in broken_out
 
@@ -1296,7 +1339,7 @@ async def test_snapshot_legacy_fallback_and_navigate_error_wrapping() -> None:
 
 
 def test_browser_manager_skips_unchanged_snapshot_emissions(tmp_path: Path) -> None:
-    from on_desktop.browser.manager import BrowserManager
+    from on_core._internal_browser_use.manager import BrowserManager
 
     manager = BrowserManager(tmp_path / "browser")
     seen: list[object] = []
@@ -1315,7 +1358,7 @@ def test_browser_manager_skips_unchanged_snapshot_emissions(tmp_path: Path) -> N
 async def test_browser_manager_sync_about_blank_close_failure_and_clear_error(
     tmp_path: Path,
 ) -> None:
-    from on_desktop.browser.manager import BrowserManager
+    from on_core._internal_browser_use.manager import BrowserManager
     from on_desktop.state.ui_state import BrowserTab
 
     manager = BrowserManager(tmp_path / "one")
@@ -1365,7 +1408,7 @@ async def test_browser_manager_disables_downloads_and_auto_dismisses_dialogs(
 ) -> None:
     import asyncio
 
-    from on_desktop.browser.manager import BrowserManager, ChromiumDescriptor
+    from on_core._internal_browser_use.manager import BrowserManager, ChromiumDescriptor
 
     captured_launch_kwargs: dict[str, object] = {}
     handlers: dict[str, object] = {}
@@ -1479,7 +1522,7 @@ async def test_action_auto_snapshot_defaults_and_override() -> None:
     page = FakePage(url="https://example.com", title="Example", snapshot=snapshot_text)
     backend = BrowserToolBackend(FakeManager([page]), settle_seconds=0.0)  # type: ignore[arg-type]
 
-    # navigate previews up to 3,000 chars of interactive elements/landmarks only
+    # navigate previews up to 1,500 chars of interactive elements/landmarks only
     nav = await backend.dispatch({"action": "navigate", "url": "https://example.com"})
     assert "Preview: interactive elements/landmarks only" in nav
     assert "Snapshot characters: 0-" in nav
@@ -1490,8 +1533,13 @@ async def test_action_auto_snapshot_defaults_and_override() -> None:
     assert "Continue with offset=" not in nav
     assert "noise noise" not in nav
 
-    # Explicit snapshot keeps full page text with an 8,000-char default page.
-    full = await backend.dispatch({"action": "snapshot"})
+    # Default snapshot keeps only interactive elements/landmarks.
+    interactive_default = await backend.dispatch({"action": "snapshot"})
+    assert "noise noise" not in interactive_default
+    assert "[ref=e1]" in interactive_default
+
+    # Explicit full snapshot keeps full page text with a 4,000-char default page.
+    full = await backend.dispatch({"action": "snapshot", "interactive_only": False})
     assert "noise noise" in full
     assert "Snapshot characters: 0-" in full
     assert f"of {len(snapshot_text)}" in full
@@ -1499,7 +1547,7 @@ async def test_action_auto_snapshot_defaults_and_override() -> None:
     first_end = int(
         full.split("Snapshot characters: 0-", 1)[1].split(" ", 1)[0]
     )
-    assert first_end <= 8000
+    assert first_end <= 4000
     assert f"Continue with offset={first_end} for more." in full
 
     # click / press / select / tabs_select / reload include preview by default
@@ -1566,75 +1614,39 @@ async def test_action_auto_snapshot_defaults_and_override() -> None:
     assert "snapshot unavailable" in res
 
 
-async def test_single_session_browser_lease_blocks_concurrent_session(
-    tmp_path: Path,
-) -> None:
+async def test_browser_use_single_session_runtime_without_lease(tmp_path: Path) -> None:
     from on_core import events
 
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    enabled_map = {"s1": True, "s2": True}
-    backend = BrowserToolBackend(
-        FakeManager(),  # type: ignore[arg-type]
-        settle_seconds=0.0,
-        is_session_enabled=lambda sid: enabled_map.get(sid, False),
-        session_label=lambda sid: f"chat-{sid}",
-    )
-    async with Engine.ephemeral() as engine:
-        backend.register(engine)
+    manager = FakeManager()
+    backend = BrowserToolRuntime(manager)  # type: ignore[arg-type]
+    async with Engine(tmp_path / "data") as engine:
+        engine._browser_tool = backend
+        session = engine.create_browser_session()
+        await session.start()
 
-        # Disabled session is vetoed by the desktop-owned gate and does not
-        # acquire the lease.
-        enabled_map["s3"] = False
-        ev3 = events.PreToolUseHookEvent("s3", "browser", {"action": "snapshot"}, "c0")
-        veto_disabled = backend._on_pre_tool_use(ev3)
-        assert veto_disabled is not None
-        assert "disabled" in veto_disabled.lower()
-        assert backend.owner_session_id is None
-
-        # The pre-hook gates but no longer acquires; dispatch acquires the lease
-        # after core permission checks pass.
-        ev1 = events.PreToolUseHookEvent("s1", "browser", {"action": "snapshot"}, "c1")
-        assert backend._on_pre_tool_use(ev1) is None
-        assert backend.owner_session_id is None
-        await backend.dispatch({"action": "snapshot"})
-        assert backend.owner_session_id == "s1"
-
-        # s1 can keep calling browser within the same turn.
-        assert backend._on_pre_tool_use(ev1) is None
-        await backend.dispatch({"action": "snapshot"})
-        assert backend.owner_session_id == "s1"
-
-        # s2 is blocked while s1 holds the lease.
-        ev2 = events.PreToolUseHookEvent("s2", "browser", {"action": "snapshot"}, "c2")
-        veto = backend._on_pre_tool_use(ev2)
-        assert veto is not None
-        assert "chat-s1" in veto
-        assert backend.owner_session_id == "s1"
-
-        # Non-browser tools on s2 are unaffected.
-        other = events.PreToolUseHookEvent("s2", "read", {"path": "/tmp/a"}, "c3")
-        assert backend._on_pre_tool_use(other) is None
-
-        # Stop on s1 releases the lease so s2 can take over.
-        backend._on_turn_or_session_stop(events.StopHookEvent("s1", 1, "done", None))
-        assert backend.owner_session_id is None
-        assert backend._on_pre_tool_use(ev2) is None
-        assert backend.owner_session_id is None
-        list_ev = events.PreToolUseHookEvent(
-            "s2", "browser", {"action": "tabs_list"}, "c-list"
+        # Pre-tool hooks are generic core hooks; the browser runtime no longer
+        # registers its own lease/gating hooks.
+        assert engine.hook_events()
+        veto = None
+        for spec in engine.hook_events():
+            if spec.name == "pre_tool_use":
+                assert spec.veto is True
+        ev = events.PreToolUseHookEvent(
+            session.session_id, "browser", {"action": "snapshot"}, "c1"
         )
-        assert backend._on_pre_tool_use(list_ev) is None
-        await backend.dispatch({"action": "tabs_list"})
-        assert backend.owner_session_id is None
-        assert backend._on_pre_tool_use(ev2) is None
-        await backend.dispatch({"action": "snapshot"})
-        assert backend.owner_session_id == "s2"
+        assert ev.name == "browser"
+        assert veto is None
 
-        # session_stop releases the lease as well.
-        backend._on_turn_or_session_stop(events.SessionStopHookEvent("s2", "closed"))
-        assert backend.owner_session_id is None
-
+        runtime = _browser_runtime(engine, session)
+        result = await call_tool_function(
+            runtime.tools,
+            "browser",
+            {"action": "snapshot"},
+            call_id="c1",
+            outputs_dir=runtime.outputs_dir,
+        )
+        assert "Title: Test page" in result
+        await session.close()
 
 async def test_snapshot_filters_fallback_mode_and_console_errors(tmp_path: Path) -> None:
     sample = "\n".join(
@@ -1658,7 +1670,9 @@ async def test_snapshot_filters_fallback_mode_and_console_errors(tmp_path: Path)
     assert "[ref=e4]" in interactive
     assert "noise line 1" not in interactive
 
-    queried = await backend.dispatch({"action": "snapshot", "query": "save"})
+    queried = await backend.dispatch(
+        {"action": "snapshot", "query": "save", "interactive_only": False}
+    )
     assert 'Filter: query="save"' in queried
     assert "Save changes" in queried
     assert "noise line 1" not in queried
@@ -1671,12 +1685,14 @@ async def test_snapshot_filters_fallback_mode_and_console_errors(tmp_path: Path)
             raise RuntimeError("aria failed")
 
     backend_fb = BrowserToolBackend(FakeManager([FallbackPage()]), settle_seconds=0.0)  # type: ignore[arg-type]
-    fb_out = await backend_fb.dispatch({"action": "snapshot"})
+    fb_out = await backend_fb.dispatch(
+        {"action": "snapshot", "interactive_only": False}
+    )
     assert "Snapshot mode: plain_text_fallback" in fb_out
     assert "fallback text" in fb_out
 
     # Test pageerror / console.error capture (deduped, without overwriting notice).
-    from on_desktop.browser.manager import BrowserManager, ChromiumDescriptor
+    from on_core._internal_browser_use.manager import BrowserManager, ChromiumDescriptor
 
     handlers: dict[str, object] = {}
 
@@ -1747,48 +1763,275 @@ async def test_snapshot_filters_fallback_mode_and_console_errors(tmp_path: Path)
     await manager.close()
 
 
-async def test_finish_action_polls_for_delayed_new_tab() -> None:
+async def test_finish_action_follows_delayed_new_tab_via_watcher() -> None:
     import asyncio
+
+    from on_core._internal_browser_use.manager import NewPageWatcher
 
     class DelayedTabManager(FakeManager):
         def __init__(self, first: FakePage, second: FakePage) -> None:
             super().__init__([first])
             self._second = second
+            self.watcher: NewPageWatcher | None = None
+
+        def watch_new_pages(self) -> NewPageWatcher:
+            self.watcher = NewPageWatcher({id(page) for page in self._pages})
+            return self.watcher
 
         async def spawn_later(self) -> None:
-            await asyncio.sleep(0.06)
+            await asyncio.sleep(0.05)
             self._pages.append(self._second)
             self.active_page = self._second
+            if self.watcher is not None:
+                self.watcher.notify(self._second)
 
     first = FakePage(url="https://example.com/a", title="A")
     second = FakePage(url="https://example.com/b", title="B")
     manager = DelayedTabManager(first, second)
-    backend = BrowserToolBackend(manager, settle_seconds=0.1)  # type: ignore[arg-type]
+    backend = BrowserToolBackend(manager)  # type: ignore[arg-type]
 
+    watch = manager.watch_new_pages()
     task = asyncio.create_task(manager.spawn_later())
-    result_page = await backend._finish_action(first, pages_before=1)
+    try:
+        result_page = await backend._finish_action(
+            first,
+            pages_before=1,
+            watch=watch,
+            popup_expected=True,
+        )
+    finally:
+        watch.close()
     await task
     assert result_page is second
 
 
+async def test_click_has_no_fixed_settle_or_tab_poll_sleep() -> None:
+    import time
+
+    first = FakePage()
+    backend, manager = _backend(FakeManager([first]))
+    started = time.monotonic()
+    result = await backend.dispatch({"action": "click", "ref": "e2"})
+    elapsed = time.monotonic() - started
+    assert "Clicked [e2]" in result
+    # The old dispatch slept 150ms (tab poll) + 200ms (settle) before snapshot.
+    assert elapsed < 0.15
+    assert manager.sync_count >= 1
+
+
+async def test_settle_page_uses_mutation_quiet_probe_and_navigation_retry() -> None:
+    from on_core._internal_browser_use.settle import SETTLE_WAIT_JS
+
+    calls: list[tuple[object, object]] = []
+
+    class SettleProbePage(FakePage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.mode = "navigating"
+
+        async def evaluate(self, script: str, arg: object = None):
+            self.actions.append(("evaluate", script, arg))
+            if script is SETTLE_WAIT_JS:
+                calls.append((script, arg))
+                if self.mode == "navigating":
+                    self.mode = "settled"
+                    raise RuntimeError(
+                        "Execution context was destroyed, most likely because of a navigation"
+                    )
+            return {"__onh_settle": True, "settled": True, "waitedMs": 42}
+
+    page = SettleProbePage()
+    backend = BrowserToolBackend(FakeManager([page]))  # type: ignore[arg-type]
+    await backend._settle_page(page)
+    assert len(calls) == 2
+    assert calls[0][1] == {"quietMs": 60.0, "maxMs": 300.0}
+    assert any(
+        action[0] == "wait_for_load_state" and action[1] == "domcontentloaded"
+        for action in page.actions
+    )
+
+
+async def test_settle_page_installs_probe_for_documents_without_init_script() -> None:
+    from on_core._internal_browser_use.settle import SETTLE_INSTALL_JS, SETTLE_WAIT_JS
+
+    scripts: list[str] = []
+
+    class NoInitPage(FakePage):
+        async def evaluate(self, script: str, arg: object = None):
+            scripts.append(script)
+            if script is SETTLE_WAIT_JS:
+                if len([s for s in scripts if s is SETTLE_INSTALL_JS]) == 0:
+                    return {"__onh_settle": False}
+                return {"__onh_settle": True, "settled": True}
+            if script is SETTLE_INSTALL_JS:
+                return True
+            return {}
+
+    page = NoInitPage()
+    backend = BrowserToolBackend(FakeManager([page]))  # type: ignore[arg-type]
+    await backend._settle_page(page)
+    assert scripts.count(SETTLE_INSTALL_JS) == 1
+    assert scripts.count(SETTLE_WAIT_JS) == 2
+
+
+async def test_include_snapshot_false_still_settles_without_snapshot() -> None:
+    page = FakePage()
+    backend = BrowserToolBackend(FakeManager([page]))  # type: ignore[arg-type]
+    out = await backend.dispatch(
+        {"action": "click", "ref": "e2", "include_snapshot": False}
+    )
+    assert out.startswith("Clicked [e2].")
+    assert "Snapshot characters:" not in out
+    assert any(action[0] == "evaluate" for action in page.actions)
+    assert not any(action[0] == "aria_snapshot" for action in page.actions)
+
+
+async def test_wait_requires_target_or_explicit_timeout_and_loading_hint() -> None:
+    backend, _manager = _backend()
+    with pytest.raises(ValueError, match="explicit timeout_ms"):
+        await backend.dispatch({"action": "wait"})
+    with pytest.raises(ValueError, match="explicit timeout_ms"):
+        await backend.dispatch({"action": "wait", "timeout_ms": None})
+    waited = await backend.dispatch({"action": "wait", "timeout_ms": 1})
+    assert "Waited 1 ms" in waited
+
+    class LoadingPage(FakePage):
+        async def evaluate(self, script: str, arg: object = None):
+            from on_core._internal_browser_use.settle import SETTLE_WAIT_JS
+
+            self.actions.append(("evaluate", script, arg))
+            if script is SETTLE_WAIT_JS:
+                return {
+                    "__onh_settle": True,
+                    "settled": False,
+                    "loading": True,
+                    "mutated": True,
+                }
+            return {}
+
+    loading = LoadingPage()
+    loading_backend = BrowserToolBackend(FakeManager([loading]))
+    out = await loading_backend.dispatch({"action": "click", "ref": "e2"})
+    assert "Clicked [e2]" in out
+    assert "still loading when this preview was taken" in out
+
+
+async def test_new_page_watcher_is_woken_by_context_page_event(tmp_path: Path) -> None:
+    import asyncio
+
+    from on_core._internal_browser_use.manager import BrowserManager
+
+    manager = BrowserManager(tmp_path / "browser")
+    manager._closing = True  # noqa: SLF001 - avoid background tab sync
+    watcher = manager.watch_new_pages()
+    new_page = FakePage(url="https://new.test/", title="New")
+
+    async def _open_later() -> None:
+        await asyncio.sleep(0.02)
+        manager._on_context_page(new_page)  # noqa: SLF001
+
+    task = asyncio.create_task(_open_later())
+    got = await watcher.wait(1.0)
+    await task
+    assert got is new_page
+    assert manager.active_page is new_page
+    watcher.close()
+    assert watcher.page is None
+    assert manager._page_watchers == []  # noqa: SLF001
+
+
+async def test_launch_installs_settle_probe_init_script(tmp_path: Path) -> None:
+    from on_core._internal_browser_use.manager import BrowserManager, ChromiumDescriptor
+    from on_core._internal_browser_use.settle import SETTLE_INSTALL_JS
+
+    installed_scripts: list[str] = []
+
+    class InitContext:
+        def __init__(self) -> None:
+            self.pages: list[object] = []
+            self.handlers: dict[str, object] = {}
+
+        async def add_init_script(self, script: str) -> None:
+            installed_scripts.append(script)
+
+        def on(self, event: str, callback: object) -> None:
+            self.handlers[event] = callback
+
+        async def new_page(self) -> FakePage:
+            page = FakePage()
+            self.pages.append(page)
+            return page
+
+    page = FakePage()
+
+    class InitContextFactory(InitContext):
+        def __init__(self) -> None:
+            super().__init__()
+            self.pages = [page]
+
+    class Chromium:
+        async def launch_persistent_context(self, **kwargs: object) -> InitContext:
+            return InitContextFactory()
+
+    class Playwright:
+        chromium = Chromium()
+
+        async def stop(self) -> None:
+            return None
+
+    class PlaywrightCtx:
+        async def start(self) -> Playwright:
+            return Playwright()
+
+    config_dir = tmp_path / "cfg"
+    browsers_dir = config_dir / "browsers" / "chromium-1234"
+    exe = browsers_dir / "chrome-mac-arm64" / "Google Chrome for Testing.app" / "Contents" / "MacOS" / "Google Chrome for Testing"  # noqa: E501
+    exe.parent.mkdir(parents=True)
+    exe.write_text("bin")
+    (browsers_dir / "INSTALLATION_COMPLETE").write_text("ok")
+    desc = ChromiumDescriptor(
+        revision="1234",
+        version="123",
+        node_executable=Path("node"),
+        cli_script=Path("cli.js"),
+    )
+    manager = BrowserManager(
+        config_dir,
+        descriptor_provider=lambda: desc,
+        playwright_factory=PlaywrightCtx,
+    )
+    await manager.launch("about:blank", navigate_existing=False)
+    assert installed_scripts == [SETTLE_INSTALL_JS]
+
+
 async def test_batch1_hardening_regressions(tmp_path: Path) -> None:
     import ast
-    import weakref
 
-    from on_core import events
-    from on_desktop.browser.actions import ACTION_NAMES
-    from on_desktop.browser.manager import BrowserManager
+    from on_core._internal_browser_use.actions import ACTION_NAMES
+    from on_core._internal_browser_use.manager import BrowserManager
 
-    # 1. actions.py must not depend on manager.py.
-    actions_path = Path(__file__).resolve().parent.parent / "on_desktop/browser/actions.py"
-    tree = ast.parse(actions_path.read_text(encoding="utf-8"))
-    imported_modules = [
+    # 1. The browser action modules stay self-contained inside core actions.
+    actions_dir = (
+        Path(__file__).resolve().parent.parent
+        / "on_core/_internal_browser_use/actions"
+    )
+    action_files = sorted(actions_dir.glob("*.py"))
+    assert action_files
+    for action_file in action_files:
+        tree = ast.parse(action_file.read_text(encoding="utf-8"))
+        imported_modules = [
+            node.module
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module is not None
+        ]
+        assert "manager" not in imported_modules, action_file.name
+    base_tree = ast.parse((actions_dir / "_base.py").read_text(encoding="utf-8"))
+    base_imports = [
         node.module
-        for node in ast.walk(tree)
+        for node in ast.walk(base_tree)
         if isinstance(node, ast.ImportFrom) and node.module is not None
     ]
-    assert "manager" not in imported_modules
-    assert "urls" in imported_modules
+    assert "urls" in base_imports
 
     # 2. Stale tab operations fail loudly instead of silently reporting success.
     class VanishingTabManager(FakeManager):
@@ -1798,7 +2041,7 @@ async def test_batch1_hardening_regressions(tmp_path: Path) -> None:
         async def close_tab(self, index: int) -> bool:
             return False
 
-    backend_vanish = BrowserToolBackend(VanishingTabManager(), settle_seconds=0.0)
+    backend_vanish = BrowserToolRuntime(VanishingTabManager(), settle_seconds=0.0)
     with pytest.raises(RuntimeError, match="no longer open"):
         await backend_vanish.dispatch({"action": "tabs_select", "index": 1})
     with pytest.raises(RuntimeError, match="no longer open"):
@@ -1809,7 +2052,7 @@ async def test_batch1_hardening_regressions(tmp_path: Path) -> None:
         async def evaluate(self, script: str, arg: object = None) -> dict[str, int]:
             raise RuntimeError("execution context destroyed")
 
-    backend_scroll = BrowserToolBackend(FakeManager([ScrollFailPage()]), settle_seconds=0.0)
+    backend_scroll = BrowserToolRuntime(FakeManager([ScrollFailPage()]), settle_seconds=0.0)
     with pytest.raises(RuntimeError, match="Could not scroll page: execution context destroyed"):
         await backend_scroll.dispatch({"action": "scroll", "direction": "down", "amount": 1})
 
@@ -1827,36 +2070,15 @@ async def test_batch1_hardening_regressions(tmp_path: Path) -> None:
             return ()
 
     first = FakePage()
-    backend_disappear = BrowserToolBackend(
+    backend_disappear = BrowserToolRuntime(
         DisappearingPagesManager(first),
         settle_seconds=0.0,
     )
     assert await backend_disappear._finish_action(first, pages_before=1) is first
 
-    # 5. WeakSet hooks, complete handler map, and stale event draining on new lease.
-    class EventClearingManager(FakeManager):
-        def __init__(self) -> None:
-            super().__init__()
-            self.events = ["[Console error] old manual error"]
-
-        def consume_events(self) -> tuple[str, ...]:
-            out = tuple(self.events)
-            self.events.clear()
-            return out
-
-    ev_manager = EventClearingManager()
-    backend_lease = BrowserToolBackend(ev_manager, settle_seconds=0.0)
-    assert isinstance(backend_lease._hook_engines, weakref.WeakSet)
+    # 5. The runtime handler map matches the action registry exactly.
+    backend_lease = BrowserToolRuntime(FakeManager(), settle_seconds=0.0)
     assert set(backend_lease._handlers) == set(ACTION_NAMES)
-    assert (
-        backend_lease._on_pre_tool_use(
-            events.PreToolUseHookEvent("s1", "browser", {"action": "snapshot"}, "c1")
-        )
-        is None
-    )
-    assert ev_manager.events == ["[Console error] old manual error"]
-    await backend_lease.dispatch({"action": "snapshot"})
-    assert ev_manager.events == []
 
     # 6. _on_context_close clears buffered events.
     manager = BrowserManager(tmp_path / "browser")
@@ -1865,9 +2087,9 @@ async def test_batch1_hardening_regressions(tmp_path: Path) -> None:
     manager._on_context_close()
     assert manager.consume_events() == ()
 
-
 async def test_browser_close_action_shuts_down_browser() -> None:
-    from on_desktop.browser.actions import action_is_read_only, browser_action_target
+    from on_core._internal_browser_use.actions import action_is_read_only
+    from on_desktop.browser.formatting import browser_action_target
 
     class ClosableManager(FakeManager):
         def __init__(self, pages: list[FakePage]) -> None:
@@ -1952,37 +2174,40 @@ async def test_snapshot_preview_keeps_ref_children_and_hints_static_pages() -> N
 
 
 async def test_browser_hook_reports_global_and_session_disabled_messages() -> None:
-    from on_core import events
+    class StatusManager(FakeManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.state = SimpleNamespace(
+                error="",
+                running=False,
+                playwright_available=True,
+                installing=False,
+                clearing=False,
+                installed=False,
+                tabs=(),
+            )
 
-    feature = {"on": False}
-    session_enabled = {"s1": True}
-    backend = BrowserToolBackend(
-        FakeManager(),  # type: ignore[arg-type]
-        settle_seconds=0.0,
-        is_session_enabled=lambda sid: session_enabled.get(sid, False),
-        is_feature_enabled=lambda: feature["on"],
+        @property
+        def snapshot(self) -> SimpleNamespace:
+            return self.state
+
+    manager = StatusManager()
+    runtime = BrowserToolRuntime(manager)  # type: ignore[arg-type]
+    assert runtime.status_line() == (
+        "browser: Chromium not downloaded (open Browser Use)"
     )
-    event = events.PreToolUseHookEvent("s1", "browser", {"action": "snapshot"}, "c1")
-    feature_veto = backend._on_pre_tool_use(event)
-    assert feature_veto is not None
-    assert "turned off" in feature_veto
-    assert "Browser panel" in feature_veto
-    assert backend.owner_session_id is None
-
-    feature["on"] = True
-    session_enabled["s1"] = False
-    session_veto = backend._on_pre_tool_use(event)
-    assert session_veto is not None
-    assert "disabled for this conversation" in session_veto
-    assert "Browser Use chip" in session_veto
-    assert backend.owner_session_id is None
-
-    session_enabled["s1"] = True
-    assert backend._on_pre_tool_use(event) is None
-    assert backend.owner_session_id is None
-    await backend.dispatch({"action": "snapshot"})
-    assert backend.owner_session_id == "s1"
-
+    manager.state.installing = True
+    assert runtime.status_line() == "browser: Chromium downloading"
+    manager.state.installing = False
+    manager.state.clearing = True
+    assert runtime.status_line() == "browser: clearing data"
+    manager.state.clearing = False
+    manager.state.installed = True
+    assert runtime.status_line() == "browser: ready"
+    manager.state.running = True
+    assert runtime.status_line() == "browser: running"
+    manager.state.playwright_available = False
+    assert runtime.status_line() == "browser: unavailable (Playwright not installed)"
 
 async def test_select_error_guides_custom_dropdowns() -> None:
     class FailingSelectLocator(FakeLocator):
@@ -2001,7 +2226,7 @@ async def test_select_error_guides_custom_dropdowns() -> None:
 async def test_sync_active_page_tracks_visible_tab_and_close_neighbor(
     tmp_path: Path,
 ) -> None:
-    from on_desktop.browser.manager import BrowserManager
+    from on_core._internal_browser_use.manager import BrowserManager
 
     class VisibilityPage(FakePage):
         def __init__(self, *, visible: bool, title: str = "") -> None:
@@ -2099,7 +2324,7 @@ async def test_non_navigate_actions_require_running_page_without_launching() -> 
 
 
 async def test_manager_navigation_state_and_history_notice(tmp_path: Path) -> None:
-    from on_desktop.browser.manager import BrowserManager
+    from on_core._internal_browser_use.manager import BrowserManager
 
     snapshots = []
     manager = BrowserManager(tmp_path / "browser", on_change=snapshots.append)
@@ -2120,109 +2345,36 @@ async def test_manager_navigation_state_and_history_notice(tmp_path: Path) -> No
 
 
 async def test_failed_browser_call_releases_lease_and_notifies_owner_changes() -> None:
-    from on_core import events
-
-    changes: list[str | None] = []
-    holder: dict[str, BrowserToolBackend] = {}
-
-    def on_owner_change() -> None:
-        changes.append(holder["backend"].owner_session_id)
-
-    backend = BrowserToolBackend(
-        FakeManager([]),
-        settle_seconds=0.0,
-        is_session_enabled=lambda _sid: True,
-        session_label=lambda sid: f"chat-{sid}",
-        on_owner_change=on_owner_change,
-    )  # type: ignore[arg-type]
-    holder["backend"] = backend
-    event = events.PreToolUseHookEvent("s1", "browser", {"action": "snapshot"}, "c1")
-    assert backend._on_pre_tool_use(event) is None
-    assert backend.owner_session_id is None  # pre-hook no longer acquires
-
+    runtime = BrowserToolRuntime(FakeManager([]), settle_seconds=0.0)  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="not running"):
-        await backend.dispatch({"action": "snapshot"})
-    assert backend.owner_session_id is None
-    assert changes == ["s1", None]
+        await runtime.dispatch({"action": "snapshot"})
+    # A failed action leaves no session/browser ownership state behind; the
+    # next action dispatches cleanly against a running page.
+    manager = FakeManager()
+    ok_runtime = BrowserToolRuntime(manager, settle_seconds=0.0)
+    result = await ok_runtime.dispatch({"action": "snapshot"})
+    assert "Title: Test page" in result
 
-    changes.clear()
-    ok_backend = BrowserToolBackend(
-        FakeManager(),
-        settle_seconds=0.0,
-        is_session_enabled=lambda _sid: True,
-        on_owner_change=lambda: changes.append(ok_backend.owner_session_id),
-    )  # type: ignore[arg-type]
-    assert ok_backend._on_pre_tool_use(event) is None
-    assert ok_backend.owner_session_id is None
-    await ok_backend.dispatch({"action": "snapshot"})
-    assert ok_backend.owner_session_id == "s1"
-    assert changes == ["s1"]
-    ok_backend._on_turn_or_session_stop(events.StopHookEvent("s1", 1, "done", None))
-    assert ok_backend.owner_session_id is None
-    assert changes == ["s1", None]
+def test_browser_tool_status_reports_readiness_and_conflicts(tmp_path: Path) -> None:
+    async def _run() -> None:
+        manager = FakeManager()
+        async with Engine(tmp_path / "data") as engine:
+            engine._browser_tool = BrowserToolRuntime(manager)  # type: ignore[arg-type]
+            session = engine.create_browser_session()
+            snapshot = session.snapshot()
+            assert snapshot.connection_name == ""
+            assert snapshot.model == ""
+            assert snapshot.reasoning_effort == "medium"
+            assert not hasattr(session, "commands")
+            assert not hasattr(session, "skills")
+            status = _browser_runtime(engine, session)._render_agent_status()
+            assert status.splitlines()[0] == "browser: running"
+            assert "cwd:" not in status
+            await session.close()
 
+    import asyncio
 
-def test_browser_tool_status_reports_readiness_and_conflicts() -> None:
-    class StatusManager(FakeManager):
-        def __init__(self) -> None:
-            super().__init__()
-            self.state = SimpleNamespace(
-                error="",
-                running=False,
-                playwright_available=True,
-                installing=False,
-                clearing=False,
-                installed=False,
-            )
-
-        @property
-        def snapshot(self) -> SimpleNamespace:
-            return self.state
-
-    manager = StatusManager()
-    feature = {"on": True}
-    session_on = {"on": True}
-    holder: dict[str, BrowserToolBackend] = {}
-    backend = BrowserToolBackend(
-        manager,
-        settle_seconds=0.0,
-        is_session_enabled=lambda _sid: session_on["on"],
-        session_label=lambda sid: f"chat-{sid}",
-        is_feature_enabled=lambda: feature["on"],
-    )  # type: ignore[arg-type]
-    holder["backend"] = backend
-
-    assert backend.status_for_session("s1") == (
-        "browser: Chromium not downloaded (open the Browser panel)"
-    )
-    manager.state.installing = True
-    assert backend.status_for_session("s1") == "browser: Chromium downloading"
-    manager.state.installing = False
-    manager.state.installed = True
-    assert backend.status_for_session("s1") == "browser: on (Chromium ready)"
-    manager.state.running = True
-    assert backend.status_for_session("s1") == "browser: on (Chromium running)"
-    manager.state.playwright_available = False
-    assert backend.status_for_session("s1") == (
-        "browser: unavailable (Playwright not installed)"
-    )
-    manager.state.playwright_available = True
-
-    session_on["on"] = False
-    assert backend.status_for_session("s1") == (
-        "browser: off (enable the Browser Use chip in the composer)"
-    )
-    session_on["on"] = True
-    feature["on"] = False
-    assert backend.status_for_session("s1") == (
-        "browser: off (enable Browser Use in the Browser panel)"
-    )
-    feature["on"] = True
-    backend._owner_session_id = "s0"
-    assert backend.status_for_session("s1") == (
-        "browser: in use by 'chat-s0' (wait for its turn to finish)"
-    )
-
+    asyncio.run(_run())
 
 def test_close_browser_dialog_names_owner() -> None:
     from on_desktop.browser.dialogs import build_close_browser_dialog

@@ -41,7 +41,6 @@ PLAN_ALLOWED_TOOL_CAPABILITIES: frozenset[ToolCapability] = frozenset(
         ToolCapability.ASK_USER,
         ToolCapability.TODO,
         ToolCapability.MEMORY_READ,
-        ToolCapability.HOST_READ,
     }
 )
 
@@ -79,8 +78,6 @@ class ToolPermissionRequest:
     shell_command: str | None = None
     mcp_server: str | None = None
     mcp_tool: str | None = None
-    requires_web: bool = False
-    require_confirmation: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,12 +153,6 @@ def build_tool_permission_request(
     """Resolve path targets and extract shell/MCP fields without mutating args."""
     workspace_root = workspace if workspace_is_resolved else workspace.resolve()
     capability = tool.capability
-    resolver = tool.capability_for_args
-    if resolver is not None:
-        try:
-            capability = resolver(args)
-        except Exception:  # noqa: BLE001 - resolver failure falls back safely
-            capability = tool.capability
 
     def resolve(arg_name: str, raw: str) -> PermissionPath:
         resolved = Path(raw).expanduser().resolve()
@@ -209,8 +200,6 @@ def build_tool_permission_request(
         shell_command=shell_command,
         mcp_server=mcp_server,
         mcp_tool=mcp_tool,
-        requires_web=bool(tool.requires_web),
-        require_confirmation=bool(tool.require_confirmation),
     )
 
 
@@ -375,24 +364,6 @@ def _default_action_decision(
             stage=_STAGE_UNMATCHED,
             memorizable=False,
         )
-    if capability is ToolCapability.HOST_ACTION:
-        if approval is ApprovalMode.AUTO:
-            return _auto_allow_decision()
-        if not request.require_confirmation:
-            return ToolPermissionDecision(
-                ToolPermission.ALLOW,
-                "host tool does not require confirmation",
-                "default.host_action",
-                stage=_STAGE_DEFAULT_ALLOW,
-                memorizable=False,
-            )
-        return ToolPermissionDecision(
-            ToolPermission.CONFIRM,
-            f"host tool '{request.tool_name}' requires confirmation",
-            "default.host_action",
-            stage=_STAGE_UNMATCHED,
-            memorizable=False,
-        )
     return ToolPermissionDecision(
         ToolPermission.ALLOW,
         "allowed by default",
@@ -411,9 +382,7 @@ def decide_tool_permission(
 ) -> ToolPermissionDecision:
     """Evaluate one normalized request against its effective rule set."""
     capability = request.capability
-    if not web_search_enabled and (
-        capability is ToolCapability.WEB or request.requires_web
-    ):
+    if not web_search_enabled and capability is ToolCapability.WEB:
         return ToolPermissionDecision(
             ToolPermission.DENY,
             f"tool '{request.tool_name}' is disabled for this session",

@@ -11,6 +11,7 @@ import fnmatch
 import glob
 import os
 import re
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -23,6 +24,20 @@ from ..state.types import ToolPermission
 # ===========================================================================
 # Rule model
 # ===========================================================================
+
+# macOS (default APFS/HFS+) and Windows treat paths case-insensitively, while
+# Linux and other POSIX filesystems compare names verbatim. Path rules must
+# follow the host filesystem's case semantics so ``/tmp/foo`` and ``/tmp/FOO``
+# stay distinct where they name different files.
+_CASE_INSENSITIVE_PATHS = os.name == "nt" or sys.platform == "darwin"
+
+
+def _fold_path_part(part: str) -> str:
+    return part.casefold() if _CASE_INSENSITIVE_PATHS else part
+
+
+def _path_key(path: Path) -> tuple[str, ...]:
+    return tuple(_fold_path_part(part) for part in path.parts)
 
 
 class ToolPathOp(str, Enum):
@@ -52,14 +67,14 @@ class PathCondition:
             return
         if os.name == "nt" and not is_tree and pattern.casefold() == os.devnull.casefold():
             base = Path(os.devnull).resolve()
-            parts = tuple(p.casefold() for p in base.parts)
+            parts = _path_key(base)
             object.__setattr__(self, "_match_data", (parts, False))
             return
         raw = Path(prefix).expanduser()
         if not raw.is_absolute():
             return
         base = raw.resolve()
-        parts = tuple(p.casefold() for p in base.parts)
+        parts = _path_key(base)
         object.__setattr__(self, "_match_data", (parts, is_tree))
 
     def matches(self, ops: ToolPathOp, resolved: Path) -> bool:
@@ -70,8 +85,9 @@ class PathCondition:
         if match_data is None:
             return False
         base_parts, is_tree = match_data
-        # Case-insensitive comparison on resolved paths (handles macOS symlinks).
-        t_parts = tuple(p.casefold() for p in resolved.parts)
+        # Follow platform filesystem case semantics (macOS/Windows fold case,
+        # case-sensitive POSIX systems compare segments verbatim).
+        t_parts = _path_key(resolved)
         if is_tree:
             return len(t_parts) >= len(base_parts) and t_parts[: len(base_parts)] == base_parts
         return t_parts == base_parts

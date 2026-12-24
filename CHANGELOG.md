@@ -6,6 +6,9 @@ Keep entries as concise summaries. Each commit appends its category block under 
 
 ## Unreleased
 
+- `2026-12-24`
+  - **Fixes**
+    - Match path permission rules with platform filesystem case semantics: macOS/Windows keep case-insensitive matching, while Linux compares path segments verbatim so a rule for `/tmp/foo` no longer auto-allows `/tmp/FOO` (fixes issue #1).
 - `2026-12-23`
   - **Fixes**
     - Enforce exact tool-level `allow_session` scoping and stop directory-target widening for file-only tools: `WRITE_FILE`/`READ_FILE` targeting a directory no longer records any session grant, while only `READ_TREE` (`glob`/`grep`) and `SHELL` workdir may store `<dir>/**` rules (fixes issue #9).

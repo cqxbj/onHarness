@@ -357,6 +357,39 @@ def test_path_condition_edge_cases(tmp_path: Path) -> None:
     assert any_exact.matches(ToolPathOp.WRITE, sample) is True
 
 
+def test_path_condition_case_sensitivity_follows_platform(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lower = tmp_path / "foo"
+    upper = tmp_path / "FOO"
+    lower_resolved = lower.resolve()
+    upper_resolved = upper.resolve()
+    tree_lower = tmp_path / "tree"
+    tree_upper = tmp_path / "TREE"
+    lower_child = (tree_lower / "file.txt").resolve()
+    upper_child = (tree_upper / "file.txt").resolve()
+
+    # Case-sensitive filesystem (Linux): /tmp/foo and /tmp/FOO name different
+    # files, so a rule for one must not match the other.
+    monkeypatch.setattr(_permission_rules, "_CASE_INSENSITIVE_PATHS", False)
+    exact = PathCondition(ToolPathOp.READ, lower.as_posix())
+    assert exact.matches(ToolPathOp.READ, lower_resolved) is True
+    assert exact.matches(ToolPathOp.READ, upper_resolved) is False
+    tree = PathCondition(ToolPathOp.READ, f"{tree_lower.as_posix()}/**")
+    assert tree.matches(ToolPathOp.READ, lower_child) is True
+    assert tree.matches(ToolPathOp.READ, upper_child) is False
+
+    # Case-insensitive filesystems (macOS/Windows) keep folding case.
+    monkeypatch.setattr(_permission_rules, "_CASE_INSENSITIVE_PATHS", True)
+    folded = PathCondition(ToolPathOp.READ, lower.as_posix())
+    assert folded.matches(ToolPathOp.READ, lower_resolved) is True
+    assert folded.matches(ToolPathOp.READ, upper_resolved) is True
+    folded_tree = PathCondition(ToolPathOp.READ, f"{tree_lower.as_posix()}/**")
+    assert folded_tree.matches(ToolPathOp.READ, lower_child) is True
+    assert folded_tree.matches(ToolPathOp.READ, upper_child) is True
+
+
 def test_derive_session_allow_rules_conservative_and_non_memorizable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

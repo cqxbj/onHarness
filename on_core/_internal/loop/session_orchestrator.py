@@ -27,13 +27,7 @@ from ..guards.hooks import (
     SessionStartHookEvent,
     SessionStopHookEvent,
 )
-from ..guards.permissions_rules import (
-    PermissionRule,
-    SessionAllows,
-    ToolSessionAllow,
-    default_policy_path_rules,
-    merge_tool_session_allow,
-)
+from ..guards.permissions import ShellRule
 from ..input.agent import (
     DEFAULT_AGENT_PROFILES,
     DEFAULT_SUBAGENT_PROFILES,
@@ -211,10 +205,6 @@ class SessionOrchestrator:
         )
         self._user_skills_dir = self._env.paths.skills_dir
         self._memory_dir = self._env.paths.memories_dir if parent is None else None
-        # Session-fixed policy path rules, built once and reused per call.
-        self.policy_path_rules = default_policy_path_rules(
-            read_only_roots=(self.outputs_dir,)
-        )
 
     def _init_selection(
         self,
@@ -350,14 +340,15 @@ class SessionOrchestrator:
 
         if requested_agent and requested_agent in self._agent_profiles:
             self._agent_name = requested_agent
-        elif "confirm" in self._agent_profiles:
-            self._agent_name = "confirm"
+        elif "edit" in self._agent_profiles:
+            self._agent_name = "edit"
         else:
             self._agent_name = next(iter(self._agent_profiles))
 
         self.reasoning_effort = EFFORT_DEFAULT
         self.web_search_enabled = WEB_SEARCH_DEFAULT_ENABLED
-        self.session_allows: SessionAllows = state.session_allows
+        # In-memory exact (tool_name, target) approvals for this session only.
+        self.session_allows: set[tuple[str, str]] = set()
 
         initial_window = self._resolved_context_window()
         if restored_messages:
@@ -526,7 +517,6 @@ class SessionOrchestrator:
                 "total_cache_prompt_tokens": self._messages.total_cache_prompt_tokens,
             },
             todos=self._todos,
-            session_allows=self.session_allows,
             connection_name="" if ephemeral else self._pinned_connection_name,
             model="" if ephemeral else self._pinned_model,
             context_window=None if ephemeral else self._pinned_context_window,
@@ -1042,7 +1032,7 @@ class SessionOrchestrator:
         """Query current skill metadata directly from disk."""
         return _skills.entries(self.workspace, directory=self._user_skills_dir)
 
-    def shell_rules(self) -> tuple[PermissionRule, ...]:
+    def shell_rules(self) -> tuple[ShellRule, ...]:
         """Return active compiled shell permission rules for this session's Engine."""
         return _permissions_store.active_shell_rules(self._env.paths.permissions_path)
 
@@ -1088,11 +1078,15 @@ class SessionOrchestrator:
         return self._tool_view
 
     @property
+    def memory_dir(self) -> Path | None:
+        return self._memory_dir
+
+    @property
     def approval_mode(self) -> ApprovalMode:
         return self._agent.approval
 
     @property
-    def on_session_allow(self) -> Callable[[ToolSessionAllow], None] | None:
+    def on_session_allow(self) -> Callable[[tuple[str, str]], None] | None:
         return self._remember_session_allows if self.parent_id is None else None
 
     # ------------------------------------------------------------------
@@ -1142,8 +1136,8 @@ class SessionOrchestrator:
     # Session-owned state used by global policy hooks
     # ------------------------------------------------------------------
 
-    def _remember_session_allows(self, added: ToolSessionAllow) -> None:
-        self.session_allows = merge_tool_session_allow(self.session_allows, added)
+    def _remember_session_allows(self, key: tuple[str, str]) -> None:
+        self.session_allows.add(key)
 
     # ------------------------------------------------------------------
     # Child session coordination
@@ -1178,13 +1172,6 @@ class SessionOrchestrator:
     def spawn_child(self, archive: SessionArchive) -> SessionOrchestrator:
         """Compatibility wrapper around :meth:`child`."""
         return SessionOrchestrator.child(self, archive)
-
-    def mcp_auto_approved_servers(self) -> tuple[str, ...]:
-        """Configured MCP servers with ``auto_approve=True`` for global rules."""
-        manager = self._env.mcp_manager if self.parent_id is None else None
-        if manager is None:
-            return ()
-        return tuple(manager.auto_approved_servers())
 
     def add_cache_usage(
         self,

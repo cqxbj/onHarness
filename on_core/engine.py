@@ -22,8 +22,7 @@ _session = _internal.loop
 _session_store = _internal.session_store
 _mcp = _internal.mcp
 _llm = _internal.llm
-_permissions_decision = _internal.permissions_decision
-_permissions_rules = _internal.permissions_rules
+_permissions = _internal.permissions
 _permissions_store = _internal.permissions_store
 _HookDispatcher = _internal.HookDispatcher
 _HookEventSpec = _internal.HookEventSpec
@@ -165,7 +164,7 @@ def _permissions_view(
 
 
 def _permission_decision_view(
-    decision: _permissions_decision.ToolPermissionDecision,
+    decision: _permissions.PermissionDecision,
 ) -> views.PermissionDecisionOutput:
     """Project one internal permission decision to the public view."""
     return views.PermissionDecisionOutput(
@@ -177,13 +176,13 @@ def _permission_decision_view(
 
 
 def _shell_preview_view(
-    raw: Mapping[str, _permissions_decision.ToolPermissionDecision],
+    raw: Mapping[str, _permissions.PermissionDecision],
 ) -> views.ShellPermissionPreviewOutput:
-    """Project plan/confirm/auto shell preview decisions to the public view."""
+    """Project plan/edit/build shell preview decisions to the public view."""
     return views.ShellPermissionPreviewOutput(
         plan=_permission_decision_view(raw["plan"]),
-        confirm=_permission_decision_view(raw["confirm"]),
-        auto=_permission_decision_view(raw["auto"]),
+        edit=_permission_decision_view(raw["edit"]),
+        build=_permission_decision_view(raw["build"]),
     )
 
 
@@ -215,7 +214,6 @@ def _mcp_server_view(
         url=config.url,
         headers=config.headers,
         enabled=config.enabled,
-        auto_approve=config.auto_approve,
         timeout_s=config.timeout_s,
         state=state,
         tools=tools,
@@ -1034,7 +1032,7 @@ class Engine:
         *,
         shell_rules: views.ShellRules | Mapping[str, Sequence[str]] | None = None,
     ) -> views.ShellPermissionPreviewOutput:
-        """Evaluate one shell command across ``plan``, ``confirm``, and ``auto``.
+        """Evaluate one shell command across ``plan``, ``edit``, and ``build``.
 
         Args:
             shell_command: Shell command text to evaluate.
@@ -1043,8 +1041,8 @@ class Engine:
                 rules are used.
 
         Returns:
-            ``views.ShellPermissionPreviewOutput`` with ``plan``, ``confirm``, and
-            ``auto`` fields, each a ``views.PermissionDecisionOutput`` carrying
+            ``views.ShellPermissionPreviewOutput`` with ``plan``, ``edit``, and
+            ``build`` fields, each a ``views.PermissionDecisionOutput`` carrying
             ``action`` ("allow" | "confirm" | "deny"), ``stage`` (decision
             branch), ``reason``, and ``rule_id``.
 
@@ -1074,7 +1072,7 @@ class Engine:
 
         Args:
             action: Rule bucket, ``"deny"`` or ``"confirm"``.
-            pattern: Rule pattern text (wildcard syntax or ``re:`` regex).
+            pattern: Rule pattern text (wildcard phrase syntax).
 
         Returns:
             ``views.RuleValidationOutput`` with ``valid``, ``pattern`` (trimmed
@@ -1087,7 +1085,7 @@ class Engine:
         """
         self._require_running()
         try:
-            normalized = _permissions_rules.validate_tool_shell_pattern(action, pattern)
+            normalized = _permissions.validate_shell_pattern(action, pattern)
         except ValueError as exc:
             return views.RuleValidationOutput(valid=False, pattern="", error=str(exc))
         return views.RuleValidationOutput(valid=True, pattern=normalized, error="")
@@ -1222,12 +1220,32 @@ class Engine:
 
     # -- memories --------------------------------------------------------
 
-    def memories(self) -> tuple[views.MemoryOutput, ...]:
-        """Return all persisted memories, newest update first.
+    def _memory_workspaces(
+        self,
+        workspace: str | Path | None = None,
+        workspaces: Sequence[str | Path] = (),
+    ) -> tuple[str | Path, ...]:
+        """Collect project roots from caller args plus live tracked sessions."""
+        roots: list[str | Path] = []
+        if workspace is not None:
+            roots.append(workspace)
+        roots.extend(workspaces)
+        for live in self._sessions.values():
+            roots.append(live.snapshot().workspace)
+        return tuple(roots)
 
-        ``scope`` is ``"user"`` (visible in every session) or ``"project"``
-        (visible only in sessions whose workspace equals ``project``).
-        Settings manages all records across both scopes.
+    def memories(
+        self,
+        workspace: str | Path | None = None,
+        *,
+        workspaces: Sequence[str | Path] = (),
+    ) -> tuple[views.MemoryOutput, ...]:
+        """Return persisted memories, newest update first.
+
+        User memories live under the engine data dir's ``memories/``; project
+        memories live under each project's ``<workspace>/.on-harness/memories/``.
+        When ``workspace`` / ``workspaces`` are provided, those project folders
+        are included alongside live sessions' workspaces.
 
         Returns:
             ``tuple[views.MemoryOutput, ...]`` in newest-update-first order
@@ -1240,11 +1258,20 @@ class Engine:
         """
         self._require_running()
         return tuple(
-            _memory_view(entry) for entry in _memory.entries(self._paths.memories_dir)
+            _memory_view(entry)
+            for entry in _memory.entries(
+                self._paths.memories_dir,
+                workspaces=self._memory_workspaces(workspace, workspaces),
+            )
         )
 
-    def reload_memories(self) -> tuple[str, ...]:
-        """Re-read all memory records from disk, replacing the memory cache.
+    def reload_memories(
+        self,
+        workspace: str | Path | None = None,
+        *,
+        workspaces: Sequence[str | Path] = (),
+    ) -> tuple[str, ...]:
+        """Re-read memory records from disk and return non-fatal load warnings.
 
         Allowed while conversations run; reloaded records are visible to the
         next model turn. Invalid or newer-schema files are skipped and
@@ -1257,7 +1284,10 @@ class Engine:
             ``tuple[str, ...]`` of non-fatal load warnings (empty when clean).
         """
         self._ensure_mutation_allowed(_LIVE_MEMORY_SCOPE, "reload memories")
-        warnings = _memory.load_warnings(self._paths.memories_dir)
+        warnings = _memory.load_warnings(
+            self._paths.memories_dir,
+            workspaces=self._memory_workspaces(workspace, workspaces),
+        )
         self._emit_change("memories")
         return warnings
 
@@ -1265,12 +1295,15 @@ class Engine:
         self,
         spec: views.MemoryInput | views.MemoryUpdateInput | Mapping[str, object],
         memory_id: str | None = None,
+        *,
+        workspace: str | Path | None = None,
+        workspaces: Sequence[str | Path] = (),
     ) -> views.MemoryOutput:
         """Create or partially update one user-authored memory.
 
-        Allowed while conversations run: edited memories are reflected in the
-        next model turn. Unknown fields raise ``ValueError``; duplicates are
-        rejected by normalized content.
+        User-scoped memories are stored under ``memories/`` in the engine data
+        dir; project-scoped memories are stored under
+        ``<project>/.on-harness/memories/``.
 
         Args:
             spec: Memory fields. On create:
@@ -1289,6 +1322,8 @@ class Engine:
                 timestamps are never accepted on update.
             memory_id: Existing memory ID to edit; ``None`` creates a new
                 manual memory.
+            workspace: Optional project root to search when updating by ID.
+            workspaces: Optional additional project roots to search on update.
 
         Raises:
             ValueError: If fields are unsupported, invalid, duplicated, the
@@ -1303,10 +1338,21 @@ class Engine:
         if memory_id is None:
             entry = _memory.create_manual(self._paths.memories_dir, payload)
         else:
-            entry = _memory.update_manual(self._paths.memories_dir, memory_id, payload)
+            entry = _memory.update_manual(
+                self._paths.memories_dir,
+                memory_id,
+                payload,
+                workspaces=self._memory_workspaces(workspace, workspaces),
+            )
         return _memory_view(entry)
 
-    def delete_memory(self, memory_id: str) -> None:
+    def delete_memory(
+        self,
+        memory_id: str,
+        *,
+        workspace: str | Path | None = None,
+        workspaces: Sequence[str | Path] = (),
+    ) -> None:
         """Delete one long-term memory permanently.
 
         Allowed while conversations run; the memory disappears from the next
@@ -1315,6 +1361,8 @@ class Engine:
 
         Args:
             memory_id: Existing memory ID.
+            workspace: Optional project root to search.
+            workspaces: Optional additional project roots to search.
 
         Raises:
             ValueError: If ``memory_id`` is invalid or unknown.
@@ -1324,7 +1372,11 @@ class Engine:
             ``None``.
         """
         self._ensure_mutation_allowed(_LIVE_MEMORY_SCOPE, "delete memories")
-        _memory.delete(self._paths.memories_dir, memory_id)
+        _memory.delete(
+            self._paths.memories_dir,
+            memory_id,
+            workspaces=self._memory_workspaces(workspace, workspaces),
+        )
 
     # -- MCP -------------------------------------------------------------
 
@@ -1334,7 +1386,7 @@ class Engine:
         Returns:
             ``tuple[views.McpServerOutput, ...]`` in config order, with fields
             ``name``, ``transport``, ``command``, ``args``, ``env``, ``cwd``,
-            ``url``, ``headers``, ``enabled``, ``auto_approve``, ``timeout_s``,
+            ``url``, ``headers``, ``enabled``, ``timeout_s``,
             ``state`` (connected|connecting|disabled|error), ``tools``, and
             ``error``.
         """
@@ -1368,7 +1420,6 @@ class Engine:
                     "url": str,                           # Required for HTTP/SSE
                     "headers": Mapping | Sequence[pair],  # Optional (HTTP/SSE)
                     "enabled": bool,                      # Default True
-                    "auto_approve": bool,                 # Default False
                     "timeout_s": float,                   # Default 60.0
                 }
                 Unknown fields raise ``ValueError``.

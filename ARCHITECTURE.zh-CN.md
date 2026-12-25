@@ -112,7 +112,7 @@ on_core/
   events.py · views.py        # 公共事件与强类型数据契约
   _internal/                  # 内部实现（前端禁止直接导入，只允许高阶向低阶单向依赖）
     loop/                     # [Rank 5] 流程与编排（session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge）
-    guards/                   # [Rank 4] 纯安全护栏（permissions_decision / permissions_rules / permissions_store / hooks）
+    guards/                   # [Rank 4] 极简安全护栏（permissions / permissions_store / hooks）
     input/                    # [Rank 3] 输入解析与模型上下文组装（commands / messages / tool_schemas / prompt / agent）
     actions/                  # [Rank 2] 能力与动作（tools/ 内置工具 · mcp 外部工具，与 model 平级独立）
     model/                    # [Rank 2] 无状态模型适配（llm，与 actions 平级独立）
@@ -135,7 +135,7 @@ on_core/
 四条结构约束：
 
 1. **严格单向依赖**：前端只导入 `on_core` 根包；内部 7 层严格遵循 `loop(5) → guards(4) → input(3) → actions(2) / model(2) → state(1) → primitives(0)`，`actions/` 与 `model/` 互不可见，`input/` 直接向下读取 `actions/tools` 生成静态 `tool_schemas` 而无需拆分工具文件、无需循环依赖。
-2. **业务格式与底层原语分离**：各业务层在各自模块内负责数据结构、校验与序列化（`config` / `memory` / `skills` / `mcp` / `permissions_rules` / `permissions_store` / `session_store`），真正落盘全部统一调用最底层 `primitives/persistence.py` 的原子写出口。
+2. **业务格式与底层原语分离**：各业务层在各自模块内负责数据结构、校验与序列化（`config` / `memory` / `skills` / `mcp` / `permissions` / `permissions_store` / `session_store`），真正落盘全部统一调用最底层 `primitives/persistence.py` 的原子写出口。
 3. **默认与运行态分离**：`config.json` 只决定新建会话的默认值；`session.json` 保存单会话自身状态；单会话临时连接绝不写磁盘。
 4. **纯决策与副作用分离**：权限怎么判只做纯计算；弹窗确认、执行工具和落盘写入都在上层流程里统一收口。
 
@@ -196,7 +196,7 @@ on_core/
 
 **核心理念：直接落地第 0 章的 Tool Permission、第 1 章的“动作有副作用”与第 2 章第 4 步 `Act` 前的安检关——自主性越强的 Agent，越需要把权限门禁、人类确认和前置拦截做成与 UI 和命令路由完全解耦的纯硬护栏。**
 
-- **Human-in-the-Loop（人机协同安全门禁）**：第 1 轮“查定位、查上海天气”和第 2 轮“搜附近咖啡店、查展馆时间”全是不改环境的只读操作，可以直接放行；但到了要在桌面上新建或覆盖 `plan.md`（或跑命令修改文件），就会改动真实环境，不能在“完全放任”和“事事拦截”之间二选一。系统通过三种工作模式（`plan` 严格只读规划 / `confirm` 写操作问人确认 / `auto` 自动执行）配合三档决策（`ALLOW` 放行 / `CONFIRM` 问人 / `DENY` 拒绝）建立护栏，优先级铁律：**`DENY` > `CONFIRM` > `ALLOW`，`plan` 模式严格只读（禁止写文件、命令执行与 MCP 调用）**。
+- **Human-in-the-Loop（人机协同安全门禁）**：第 1 轮“查定位、查上海天气”和第 2 轮“搜附近咖啡店、查展馆时间”全是不改环境的只读操作，可以直接放行；但写项目外文件、改记忆、跑命令或调用外部 MCP 工具会改动真实环境。系统通过三种模式（`plan` 纯只读 / `edit` 默认：放行读取和项目内改文件，其余确认 / `build` 默认放行，`shell` 的 `deny`/`confirm` 规则仍生效）配合一条 5 步线性流水线（功能开关 → `plan` 硬门 → `shell` 规则 → 内存 `session_allows` → 模式默认）建立清晰护栏。
 - **纯决策与副作用分离**：“某个操作能不能做”的判定做成无副作用的纯函数——不弹窗、不改状态、可复现，方便规则预览与严格测试；需要请用户拍板或记录“本次会话记住授权”时，再交由上层 `loop/` 经 `session_bridge` 发起确认，并把会话级临时授权关在当前对话内；权限规则文件（`permissions.json`）的落盘统一向下调用 `primitives/persistence.py`。
 - **可编程前置护栏（`hooks`）**：除内置权限规则外，外部插件也能在工具执行前（`pre_tool_use`）或压缩前（`pre_compact`）加一层自定义拦截与审计（例如禁用高危命令或校验敏感目录）；前置钩子可一票否决，且任何钩子报错都会被隔离，绝不拖垮主流程。
 
@@ -277,7 +277,7 @@ Messages
 **核心理念：把“业务数据长什么样”和“怎么与本地磁盘、操作系统打交道”彻底分开——全内核唯一零业务语义、只依赖 Python 标准库的底层原语底座。**
 
 - **唯一磁盘写入出口（`persistence.py`）**：统一定义 `.on-harness/` 目录结构（`DataPaths`）并提供 JSON / 文本的**崩溃安全原子写**原语——先以受限权限（`0600` 文件 / `0700` 目录）写入同目录临时文件、强制 `fsync` 刷盘，再通过 `os.replace` 原子替换目标路径，避免进程崩溃或断电留下半截损坏的 JSON。
-- **统一复用、各管格式**：上层的业务模块（`state/config`、`state/memory`、`state/skills`、`actions/mcp`、`guards/permissions_rules`、`guards/permissions_store`、`loop/session_store`）各自负责本领域的字段校验与序列化，需要写盘时全部统一走 `primitives/persistence.py`——既保留“一个特性一个文件”的高内聚，又让全站的目录规范、文件权限和崩溃安全在一处集中保障。
+- **统一复用、各管格式**：上层的业务模块（`state/config`、`state/memory`、`state/skills`、`actions/mcp`、`guards/permissions`、`guards/permissions_store`、`loop/session_store`）各自负责本领域的字段校验与序列化，需要写盘时全部统一走 `primitives/persistence.py`——既保留“一个特性一个文件”的高内聚，又让全站的目录规范、文件权限和崩溃安全在一处集中保障。
 - **登录 Shell 环境快照（`shell_env.py`）**：打包启动桌面端时常拿不到终端里的 `PATH`，该模块在进程启动时一次性探测并缓存登录 shell 环境变量，供 `shell` 工具与 MCP 子进程安全复用。
 
 ## 5. 怎么开始动手 & 代码约定

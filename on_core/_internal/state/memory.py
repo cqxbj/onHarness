@@ -25,6 +25,7 @@ from .constants import (
 
 RECORD_SCHEMA_VERSION = 1
 MEMORY_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+PROJECT_MEMORIES_PATH = Path(".on-harness") / "memories"
 
 
 class MemoryScope(str, Enum):
@@ -139,6 +140,30 @@ def normalize_project(value: object) -> str:
         return str(path.resolve())
     except OSError:
         return str(path)
+
+
+def project_memories_dir(workspace: str | Path) -> Path:
+    """Return ``<workspace>/.on-harness/memories`` for project-scoped memories."""
+    return Path(normalize_project(workspace)) / PROJECT_MEMORIES_PATH
+
+
+def is_within_project(path: Path, project: str | Path) -> bool:
+    """Return True if ``path`` resolves inside ``project`` (fail-closed)."""
+    try:
+        return path.resolve().is_relative_to(Path(normalize_project(project)).resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def resolve_memory_dir(
+    user_dir: Path,
+    scope: MemoryScope,
+    project: str | Path = "",
+) -> Path:
+    """Return the storage directory for ``scope`` (user dir vs project dir)."""
+    if scope is MemoryScope.USER:
+        return Path(user_dir)
+    return project_memories_dir(project)
 
 
 def normalize_entry_project(scope: MemoryScope, project: object) -> str:
@@ -495,8 +520,13 @@ def _omission_hint(omitted: int) -> str:
     return f"({omitted} more memories are not shown; use memory_search to find them.)"
 
 
-def load_entries(directory: Path) -> tuple[tuple[MemoryEntry, ...], tuple[str, ...]]:
-    """Read all valid record files; return ``(entries, warnings)``."""
+def load_entries(
+    directory: Path,
+    *,
+    expected_scope: MemoryScope | None = None,
+    expected_project: str | None = None,
+) -> tuple[tuple[MemoryEntry, ...], tuple[str, ...]]:
+    """Read all valid record files in one directory; return ``(entries, warnings)``."""
     if not directory.exists():
         return (), ()
     try:
@@ -515,6 +545,14 @@ def load_entries(directory: Path) -> tuple[tuple[MemoryEntry, ...], tuple[str, .
             continue
         try:
             entry = decode_record(raw, filename_id=path.stem)
+            if expected_scope is not None and entry.scope is not expected_scope:
+                raise ValueError(
+                    f"expected scope '{expected_scope.value}', got '{entry.scope.value}'"
+                )
+            if expected_project is not None and entry.project != expected_project:
+                raise ValueError(
+                    f"record project '{entry.project}' does not match '{expected_project}'"
+                )
         except ValueError as exc:
             warnings.append(f"memories/{path.name}: {exc}; skipped")
             continue
@@ -582,10 +620,16 @@ def subscribe_changes(
     return unsubscribe
 
 
-def _notify_change(directory: Path) -> None:
-    key = _directory_key(directory)
+def _notify_change(*directories: Path) -> None:
+    seen: set[Path] = set()
+    listeners: list[Callable[[], None]] = []
     with _MEMORY_LISTENER_LOCK:
-        listeners = tuple(_MEMORY_LISTENERS.get(key, ()))
+        for directory in directories:
+            key = _directory_key(directory)
+            if key in seen:
+                continue
+            seen.add(key)
+            listeners.extend(_MEMORY_LISTENERS.get(key, ()))
     for listener in listeners:
         try:
             listener()
@@ -593,21 +637,130 @@ def _notify_change(directory: Path) -> None:
             pass
 
 
-def _load_map(directory: Path) -> dict[str, MemoryEntry]:
-    found, _warnings = load_entries(Path(directory))
-    return {entry.id: entry for entry in found}
+def _unique_project_keys(
+    workspace: str | Path | None = None,
+    workspaces: Iterable[str | Path] = (),
+) -> tuple[str, ...]:
+    keys: list[str] = []
+    seen: set[str] = set()
+    raw_items: list[str | Path] = []
+    if workspace is not None:
+        raw_items.append(workspace)
+    raw_items.extend(workspaces)
+    for item in raw_items:
+        key = normalize_project(item)
+        if key not in seen:
+            seen.add(key)
+            keys.append(key)
+    return tuple(keys)
 
 
-def load_warnings(directory: Path) -> tuple[str, ...]:
-    """Read all records and return only non-fatal load warnings."""
-    _found, warnings = load_entries(Path(directory))
+def _load_combined(
+    user_dir: Path,
+    *,
+    workspace: str | Path | None = None,
+    workspaces: Iterable[str | Path] = (),
+) -> tuple[dict[str, MemoryEntry], dict[str, Path], tuple[str, ...]]:
+    """Load user memories plus any requested project ``.on-harness/memories`` dirs.
+
+    Project directories are loaded first so records stored directly inside the
+    workspace take precedence over any legacy record with the same ID.
+    """
+    entries_map: dict[str, MemoryEntry] = {}
+    dir_map: dict[str, Path] = {}
+    warnings: list[str] = []
+
+    for project_key in _unique_project_keys(workspace, workspaces):
+        proj_dir = project_memories_dir(project_key)
+        found, proj_warnings = load_entries(
+            proj_dir,
+            expected_scope=MemoryScope.PROJECT,
+            expected_project=project_key,
+        )
+        warnings.extend(proj_warnings)
+        for entry in found:
+            if entry.id not in entries_map:
+                entries_map[entry.id] = entry
+                dir_map[entry.id] = proj_dir
+
+    user_found, user_warnings = load_entries(Path(user_dir))
+    warnings.extend(user_warnings)
+    for entry in user_found:
+        if entry.id not in entries_map:
+            entries_map[entry.id] = entry
+            dir_map[entry.id] = Path(user_dir)
+
+    return entries_map, dir_map, tuple(warnings)
+
+
+def entry_scope_for_id(
+    user_dir: Path | None,
+    memory_id: object,
+    project: str | Path,
+) -> MemoryScope | None:
+    """Return the physical storage scope of ``memory_id`` for permission checks.
+
+    Returns ``MemoryScope.PROJECT`` only when the record actually resides in
+    ``<project>/.on-harness/memories/``. Returns ``MemoryScope.USER`` for
+    records stored under ``user_dir`` (including legacy project-tagged files
+    that live outside the workspace), and ``None`` when unknown.
+    """
+    if user_dir is None or not is_valid_memory_id(memory_id):
+        return None
+    assert isinstance(memory_id, str)
+    project_key = normalize_project(project)
+    proj_path = project_memories_dir(project_key) / f"{memory_id}.json"
+    if proj_path.is_file():
+        raw = _persistence.read_json_object(proj_path)
+        if raw is not None:
+            try:
+                entry = decode_record(raw, filename_id=memory_id)
+                if entry.scope is MemoryScope.PROJECT and entry.project == project_key:
+                    if is_within_project(proj_path, project_key):
+                        return MemoryScope.PROJECT
+                    return MemoryScope.USER
+            except ValueError:
+                pass
+    user_path = Path(user_dir) / f"{memory_id}.json"
+    if user_path.is_file():
+        raw = _persistence.read_json_object(user_path)
+        if raw is not None:
+            try:
+                decode_record(raw, filename_id=memory_id)
+                return MemoryScope.USER
+            except ValueError:
+                pass
+    return None
+
+
+def load_warnings(
+    directory: Path,
+    *,
+    workspace: str | Path | None = None,
+    workspaces: Iterable[str | Path] = (),
+) -> tuple[str, ...]:
+    """Read user + optional project records and return non-fatal load warnings."""
+    _entries, _dirs, warnings = _load_combined(
+        Path(directory),
+        workspace=workspace,
+        workspaces=workspaces,
+    )
     return warnings
 
 
-def entries(directory: Path) -> tuple[MemoryEntry, ...]:
-    """Return all memories (all scopes), most recently updated first."""
-    found, _warnings = load_entries(Path(directory))
-    return entries_newest_first(found)
+def entries(
+    directory: Path,
+    *,
+    workspace: str | Path | None = None,
+    workspaces: Iterable[str | Path] = (),
+) -> tuple[MemoryEntry, ...]:
+    """Return user + optional project memories, most recently updated first."""
+    entries_map, _dirs, _warnings = _load_combined(
+        Path(directory),
+        workspace=workspace,
+        workspaces=workspaces,
+    )
+    return entries_newest_first(entries_map.values())
 
 
 def search(
@@ -617,12 +770,15 @@ def search(
     project: str | Path | None = None,
     scope: str | None = None,
 ) -> tuple[MemoryEntry, ...]:
-    """Search memories visible to ``project`` (all when project is None)."""
+    """Search memories visible to ``project`` (all user + project when None)."""
     project_key = normalize_project(project) if project is not None else None
     scope_filter = parse_scope(scope) if scope is not None else None
-    found, _warnings = load_entries(Path(directory))
+    entries_map, _dirs, _warnings = _load_combined(
+        Path(directory),
+        workspace=project_key,
+    )
     return search_entries(
-        found,
+        entries_map.values(),
         query,
         project=project_key,
         scope=scope_filter,
@@ -632,8 +788,11 @@ def search(
 def prompt_block(directory: Path, project: str | Path) -> str:
     """Render the bounded memory section visible in ``project``."""
     project_key = normalize_project(project)
-    found, _warnings = load_entries(Path(directory))
-    return render_memory_block(found, project=project_key)
+    entries_map, _dirs, _warnings = _load_combined(
+        Path(directory),
+        workspace=project_key,
+    )
+    return render_memory_block(entries_map.values(), project=project_key)
 
 
 # -- shared mutation helpers -------------------------------------------------
@@ -791,21 +950,25 @@ def _delete(
 
 def create_manual(directory: Path, spec: Mapping[str, object]) -> MemoryEntry:
     """Create a user-authored memory; duplicates raise ``ValueError``."""
-    directory = Path(directory)
+    user_dir = Path(directory)
+    _reject_unsupported_fields(spec, _MANUAL_CREATE_FIELDS)
+    content = _required_content(spec)
+    scope = parse_scope(spec.get("scope", MemoryScope.USER.value))
+    project = normalize_entry_project(scope, spec.get("project", ""))
+    kind = parse_kind(spec.get("kind", MemoryKind.FACT.value))
+    tags = normalize_tags(spec.get("tags", ()))
+    pinned = parse_bool(spec.get("pinned", False), field="pinned")
+    target_dir = resolve_memory_dir(user_dir, scope, project)
     with _MEMORY_MUTATION_LOCK:
-        entries_map = _load_map(directory)
-        _reject_unsupported_fields(spec, _MANUAL_CREATE_FIELDS)
-        content = _required_content(spec)
-        scope = parse_scope(spec.get("scope", MemoryScope.USER.value))
-        project = normalize_entry_project(scope, spec.get("project", ""))
-        kind = parse_kind(spec.get("kind", MemoryKind.FACT.value))
-        tags = normalize_tags(spec.get("tags", ()))
-        pinned = parse_bool(spec.get("pinned", False), field="pinned")
+        entries_map, _dirs, _warnings = _load_combined(
+            user_dir,
+            workspace=project or None,
+        )
         duplicate = _duplicate(entries_map, content, scope, project)
         if duplicate is not None:
             raise ValueError(f"a memory with the same content already exists: {duplicate.id}")
         entry = _commit_new(
-            directory,
+            target_dir,
             entries_map,
             content=content,
             scope=scope,
@@ -816,7 +979,7 @@ def create_manual(directory: Path, spec: Mapping[str, object]) -> MemoryEntry:
             source=MemorySource.MANUAL,
             source_session_id="",
         )
-    _notify_change(directory)
+    _notify_change(target_dir, user_dir)
     return entry
 
 
@@ -824,13 +987,22 @@ def update_manual(
     directory: Path,
     memory_id: str,
     spec: Mapping[str, object],
+    *,
+    workspace: str | Path | None = None,
+    workspaces: Iterable[str | Path] = (),
 ) -> MemoryEntry:
     """Partially update a manual memory's content, kind, tags, or pin."""
-    directory = Path(directory)
+    user_dir = Path(directory)
     with _MEMORY_MUTATION_LOCK:
-        entries_map = _load_map(directory)
+        entries_map, dir_map, _warnings = _load_combined(
+            user_dir,
+            workspace=workspace,
+            workspaces=workspaces,
+        )
+        existing = _require_entry(entries_map, memory_id)
+        target_dir = dir_map[existing.id]
         updated, changed = _update(
-            directory,
+            target_dir,
             entries_map,
             memory_id,
             spec,
@@ -838,17 +1010,29 @@ def update_manual(
             access_project=None,
         )
     if changed:
-        _notify_change(directory)
+        _notify_change(target_dir, user_dir)
     return updated
 
 
-def delete(directory: Path, memory_id: str) -> MemoryEntry:
+def delete(
+    directory: Path,
+    memory_id: str,
+    *,
+    workspace: str | Path | None = None,
+    workspaces: Iterable[str | Path] = (),
+) -> MemoryEntry:
     """Delete one memory (unrestricted; used by Engine) and return it."""
-    directory = Path(directory)
+    user_dir = Path(directory)
     with _MEMORY_MUTATION_LOCK:
-        entries_map = _load_map(directory)
-        deleted = _delete(directory, entries_map, memory_id, access_project=None)
-    _notify_change(directory)
+        entries_map, dir_map, _warnings = _load_combined(
+            user_dir,
+            workspace=workspace,
+            workspaces=workspaces,
+        )
+        existing = _require_entry(entries_map, memory_id)
+        target_dir = dir_map[existing.id]
+        deleted = _delete(target_dir, entries_map, memory_id, access_project=None)
+    _notify_change(target_dir, user_dir)
     return deleted
 
 
@@ -864,23 +1048,24 @@ def create_agent(
     """Create an agent memory; exact duplicates return the existing entry."""
     if not isinstance(session_id, str) or not session_id:
         raise ValueError("session_id must be a non-empty string")
-    directory = Path(directory)
+    user_dir = Path(directory)
     project_key = normalize_project(project)
+    _reject_unsupported_fields(spec, _AGENT_CREATE_FIELDS)
+    content = _required_content(spec)
+    if "scope" not in spec:
+        raise ValueError("scope is required for create: 'user' or 'project'")
+    scope = parse_scope(spec["scope"])
+    entry_project = project_key if scope is MemoryScope.PROJECT else ""
+    kind = parse_kind(spec.get("kind", MemoryKind.FACT.value))
+    tags = normalize_tags(spec.get("tags", ()))
+    target_dir = resolve_memory_dir(user_dir, scope, entry_project)
     with _MEMORY_MUTATION_LOCK:
-        entries_map = _load_map(directory)
-        _reject_unsupported_fields(spec, _AGENT_CREATE_FIELDS)
-        content = _required_content(spec)
-        if "scope" not in spec:
-            raise ValueError("scope is required for create: 'user' or 'project'")
-        scope = parse_scope(spec["scope"])
-        entry_project = project_key if scope is MemoryScope.PROJECT else ""
-        kind = parse_kind(spec.get("kind", MemoryKind.FACT.value))
-        tags = normalize_tags(spec.get("tags", ()))
+        entries_map, _dirs, _warnings = _load_combined(user_dir, workspace=project_key)
         duplicate = _duplicate(entries_map, content, scope, entry_project)
         if duplicate is not None:
             return duplicate, False
         entry = _commit_new(
-            directory,
+            target_dir,
             entries_map,
             content=content,
             scope=scope,
@@ -891,7 +1076,7 @@ def create_agent(
             source=MemorySource.AGENT,
             source_session_id=session_id,
         )
-    _notify_change(directory)
+    _notify_change(target_dir, user_dir)
     return entry, True
 
 
@@ -902,12 +1087,14 @@ def update_agent(
     project: str | Path,
 ) -> MemoryEntry:
     """Update one memory visible to ``project``; hidden entries look unknown."""
-    directory = Path(directory)
+    user_dir = Path(directory)
     project_key = normalize_project(project)
     with _MEMORY_MUTATION_LOCK:
-        entries_map = _load_map(directory)
+        entries_map, dir_map, _warnings = _load_combined(user_dir, workspace=project_key)
+        existing = _require_visible(entries_map, memory_id, project_key)
+        target_dir = dir_map[existing.id]
         updated, changed = _update(
-            directory,
+            target_dir,
             entries_map,
             memory_id,
             spec,
@@ -915,7 +1102,7 @@ def update_agent(
             access_project=project_key,
         )
     if changed:
-        _notify_change(directory)
+        _notify_change(target_dir, user_dir)
     return updated
 
 
@@ -925,17 +1112,19 @@ def delete_agent(
     project: str | Path,
 ) -> MemoryEntry:
     """Delete one memory visible to ``project``."""
-    directory = Path(directory)
+    user_dir = Path(directory)
     project_key = normalize_project(project)
     with _MEMORY_MUTATION_LOCK:
-        entries_map = _load_map(directory)
+        entries_map, dir_map, _warnings = _load_combined(user_dir, workspace=project_key)
+        existing = _require_visible(entries_map, memory_id, project_key)
+        target_dir = dir_map[existing.id]
         deleted = _delete(
-            directory,
+            target_dir,
             entries_map,
             memory_id,
             access_project=project_key,
         )
-    _notify_change(directory)
+    _notify_change(target_dir, user_dir)
     return deleted
 
 

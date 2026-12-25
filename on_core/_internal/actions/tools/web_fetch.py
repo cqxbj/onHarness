@@ -80,7 +80,8 @@ WEB_FETCH_TOOL = Tool(
         "required": ["url"],
     },
     func=fetch_web_page,
-    capability=ToolCapability.WEB,
+    capability=ToolCapability.READ,
+    requires_web=True,
     schedule=ToolSchedule.PARALLEL,
     allow_in_subagent=True,
 )

@@ -33,9 +33,15 @@ from .widgets import kbd_badge, provider_logo
 # Agent menu icons; mode behavior stays model-facing in <agent status> rather
 # than being explained in the UI. Unknown names fall back cleanly.
 _AGENT_ICONS: dict[str, ft.IconData] = {
-    "auto": ft.Icons.AUTO_AWESOME_ROUNDED,
-    "confirm": ft.Icons.HOW_TO_REG_ROUNDED,
+    "build": ft.Icons.AUTO_AWESOME_ROUNDED,
+    "edit": ft.Icons.EDIT_NOTE_ROUNDED,
     "plan": ft.Icons.LOCK_OUTLINE_ROUNDED,
+}
+
+_AGENT_HINTS: dict[str, str] = {
+    "build": "Auto-run · deny/ask rules apply",
+    "edit": "Auto-edit project · ask for the rest",
+    "plan": "Read-only",
 }
 
 
@@ -639,7 +645,7 @@ def ComposerView(
     input_disabled = not configured
     compact = content_width < 760
     popup_bg = palette.surface_raised if palette.is_dark else palette.surface
-    agent_menu_width = 224
+    agent_menu_width = 264
 
     def chip(
         icon: ft.IconData | ft.Control,
@@ -708,6 +714,29 @@ def ComposerView(
         icon_color = (
             palette.accent if active else (palette.text if row_hovered else palette.text_secondary)
         )
+        hint = _AGENT_HINTS.get(name, "")
+        label_controls: list[ft.Control] = [
+            ft.Text(
+                name.title(),
+                size=palette.fs(12.5),
+                color=palette.accent if active else palette.text,
+                weight=(
+                    ft.FontWeight.W_600
+                    if active
+                    else (ft.FontWeight.W_500 if row_hovered else ft.FontWeight.W_400)
+                ),
+            )
+        ]
+        if hint:
+            label_controls.append(
+                ft.Text(
+                    hint,
+                    size=palette.fs(10.5),
+                    color=palette.text_tertiary,
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                )
+            )
         leading = ft.Row(
             [
                 ft.Icon(
@@ -715,19 +744,15 @@ def ComposerView(
                     size=17,
                     color=icon_color,
                 ),
-                ft.Text(
-                    name.title(),
-                    size=palette.fs(12.5),
-                    color=palette.accent if active else palette.text,
-                    weight=(
-                        ft.FontWeight.W_600
-                        if active
-                        else (ft.FontWeight.W_500 if row_hovered else ft.FontWeight.W_400)
-                    ),
+                ft.Column(
+                    label_controls,
+                    spacing=1,
+                    tight=True,
+                    expand=True,
                 ),
             ],
             spacing=10,
-            tight=True,
+            expand=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
         row_controls: list[ft.Control] = [leading]
@@ -739,19 +764,20 @@ def ComposerView(
                     color=palette.accent,
                 )
             )
+        item_height = 50 if hint else 38
         return ft.PopupMenuItem(
-            height=38,
+            height=item_height,
             padding=0,
             content=ft.Container(
                 width=agent_menu_width,
-                height=38,
+                height=item_height,
                 padding=ft.Padding.symmetric(horizontal=14),
                 bgcolor=row_bg,
                 animate=HOVER_ANIM,
                 on_hover=agent_hover,
                 content=ft.Row(
                     row_controls,
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    spacing=8,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             ),

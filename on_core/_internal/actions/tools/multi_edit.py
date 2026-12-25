@@ -138,7 +138,7 @@ MULTI_EDIT_TOOL = Tool(
         "required": ["path", "edits"],
     },
     func=run_multi_edit,
-    capability=ToolCapability.WRITE_FILE,
+    capability=ToolCapability.WRITE,
     path_args=("path",),
     allow_in_subagent=True,
 )

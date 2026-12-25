@@ -81,6 +81,6 @@ MEMORY_SEARCH_TOOL = Tool(
     },
     func=memory_search,
     needs_view=True,
-    capability=ToolCapability.MEMORY_READ,
+    capability=ToolCapability.READ,
     schedule=ToolSchedule.PARALLEL,
 )

@@ -18,20 +18,15 @@ from pathlib import Path
 from ...events import ToolCallSessionEvent, ToolResultSessionEvent
 from ..actions.tools import SessionToolView, Tool, ToolSchedule, spill_file_path
 from ..guards.hooks import HookDispatcher, PostToolUseHookEvent, PreToolUseHookEvent
-from ..guards.permissions_decision import (
-    ToolPermissionDecision,
-    build_tool_permission_request,
-    decide_tool_permission,
-    derive_tool_session_allow,
-)
-from ..guards.permissions_rules import (
-    PermissionRule,
-    PermissionRuleSet,
-    build_global_rules,
-    default_tool_strict_shell_rules,
-    merge_permission_rule_sets,
+from ..guards.permissions import (
+    PermissionDecision,
+    ShellRule,
+    decide_permission,
+    default_shell_rules,
+    session_allow_key,
 )
 from ..input.messages import Messages, append_tool_result
+from ..state import memory as _memory
 from ..state.constants import PARALLEL_TOOL_MAX, SUBAGENT_MAX_PARALLEL
 from ..state.types import ToolCall, ToolPermission
 from . import session_store as store
@@ -40,41 +35,62 @@ from .session_bridge import SessionBridge
 CANCELLED_TOOL_RESULT = "Error: tool call cancelled before it finished."
 
 
-def _active_shell_rules(session) -> tuple[PermissionRule, ...]:
-    """Return the session's compiled shell rules, falling back to strict defaults."""
+def _active_shell_rules(session) -> tuple[ShellRule, ...]:
+    """Return the session's compiled shell rules, falling back to built-in defaults."""
     rules = session.shell_rules()
-    return rules if rules is not None else default_tool_strict_shell_rules()
+    return rules if rules is not None else default_shell_rules()
 
 
-def _global_rules(session) -> PermissionRuleSet:
-    """Build the full global rule set (defaults + active shell + MCP auto-approve)."""
-    return build_global_rules(
-        path_rules=session.policy_path_rules,
-        shell_rules=_active_shell_rules(session),
-        mcp_auto_approved_servers=session.mcp_auto_approved_servers(),
-    )
-
-
-def _effective_rules(session, tool_name: str) -> PermissionRuleSet:
-    return merge_permission_rule_sets(
-        _global_rules(session),
-        session.session_allows.for_tool(tool_name),
-    )
+def _memory_write_scope(session, tool, tool_args: Mapping[str, object]) -> str | None:
+    """Resolve whether a ``memory_write`` call targets project or user storage."""
+    if tool.name != "memory_write":
+        return None
+    action = tool_args.get("action")
+    if not isinstance(action, str):
+        return None
+    normalized = action.strip().lower()
+    if normalized == "create":
+        scope = tool_args.get("scope")
+        if isinstance(scope, str):
+            normalized_scope = scope.strip().lower()
+            if normalized_scope == "project":
+                proj_dir = _memory.project_memories_dir(session.workspace)
+                return (
+                    "project"
+                    if _memory.is_within_project(proj_dir, session.workspace)
+                    else "user"
+                )
+            if normalized_scope == "user":
+                return "user"
+        return None
+    if normalized in ("update", "delete"):
+        memory_dir = getattr(session, "memory_dir", None)
+        resolved = _memory.entry_scope_for_id(
+            memory_dir,
+            tool_args.get("id"),
+            session.workspace,
+        )
+        return resolved.value if resolved is not None else None
+    return None
 
 
 def _decide_current_permission(
     session,
-    request,
-) -> tuple[ToolPermissionDecision, PermissionRuleSet]:
+    tool,
+    tool_args: Mapping[str, object],
+) -> PermissionDecision:
     """Single loop-side evaluation path used before and inside confirm_lock."""
-    effective_rules = _effective_rules(session, request.tool_name)
-    decision = decide_tool_permission(
-        request,
-        approval=session.approval_mode,
+    return decide_permission(
+        tool,
+        tool_args,
+        workspace=session.workspace,
+        mode=session.approval_mode,
+        shell_rules=_active_shell_rules(session),
+        session_allows=session.session_allows,
         web_search_enabled=session.web_search_enabled,
-        rules=effective_rules,
+        workspace_is_resolved=True,
+        memory_scope=_memory_write_scope(session, tool, tool_args),
     )
-    return decision, effective_rules
 
 
 def _call_opts_into_parallel(tool: Tool, call: ToolCall) -> bool:
@@ -318,35 +334,26 @@ async def authorize_tool_call(
     bridge: SessionBridge,
 ) -> str | None:
     """Evaluate permission and ask for confirmation; return denial text or None."""
-    # 1. Normalize this tool call into one permission request.
-    request = build_tool_permission_request(
-        tool,
-        tool_args,
-        session.workspace,
-        workspace_is_resolved=True,
-    )
+    # 1. Evaluate through the single loop-side decision path.
+    decision = _decide_current_permission(session, tool, tool_args)
 
-    # 2. Evaluate through the single loop-side decision path.
-    decision, effective_rules = _decide_current_permission(session, request)
-
-    # 3. DENY: return an error text to the model.
+    # 2. DENY: return an error text to the model.
     if decision.result is ToolPermission.DENY:
-        if decision.rule_id.startswith("mode."):
+        if decision.stage in ("feature_gate", "mode_gate"):
             return f"Error: {decision.reason}"
         return f"Error: tool '{tool.name}' denied: {decision.reason}"
 
-    # 4. ALLOW: run without asking the user.
+    # 3. ALLOW: run without asking the user.
     if decision.result is ToolPermission.ALLOW:
         return None
 
-    # 5. CONFIRM: serialize confirmation per session and re-check policy
+    # 4. CONFIRM: serialize confirmation per session and re-check policy
     #    inside the lock so an "allow_session" granted by an earlier parallel
     #    call immediately allows waiting calls without prompting again.
     async with session.confirm_lock:
-        approval = session.approval_mode
-        decision, effective_rules = _decide_current_permission(session, request)
+        decision = _decide_current_permission(session, tool, tool_args)
         if decision.result is ToolPermission.DENY:
-            if decision.rule_id.startswith("mode."):
+            if decision.stage in ("feature_gate", "mode_gate"):
                 return f"Error: {decision.reason}"
             return f"Error: tool '{tool.name}' denied: {decision.reason}"
         if decision.result is ToolPermission.ALLOW:
@@ -359,6 +366,7 @@ async def authorize_tool_call(
                 reason=decision.reason,
                 stage=decision.stage,
                 rule_id=decision.rule_id,
+                memorizable=decision.memorizable,
             )
         except Exception as exc:
             return f"Error: {type(exc).__name__}: {exc}"
@@ -367,14 +375,10 @@ async def authorize_tool_call(
         if user_choice != "allow_session":
             return "The user declined this tool call. Consider another approach or ask the user."
 
-        added = derive_tool_session_allow(
-            request,
-            decision,
-            approval=approval,
-            rules=effective_rules,
-        )
-        if added is not None and session.on_session_allow is not None:
-            session.on_session_allow(added)
+        if decision.memorizable and session.on_session_allow is not None:
+            key = session_allow_key(tool, tool_args, session.workspace)
+            if key is not None:
+                session.on_session_allow(key)
         return None
 
 

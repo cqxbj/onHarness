@@ -174,6 +174,6 @@ TODO_TOOL = Tool(
     },
     func=todo,
     needs_view=True,
-    capability=ToolCapability.TODO,
+    capability=ToolCapability.READ,
     schedule=ToolSchedule.SERIAL,
 )

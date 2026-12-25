@@ -206,6 +206,6 @@ ASK_USER_TOOL = Tool(
     },
     func=ask_user,
     needs_view=True,
-    capability=ToolCapability.ASK_USER,
+    capability=ToolCapability.READ,
     schedule=ToolSchedule.SERIAL,
 )

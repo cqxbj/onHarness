@@ -76,8 +76,20 @@ async def test_memory_crud_dedup_project_isolation_and_subscribe(tmp_path: Path)
             views.MemoryInput(content="Local build tip", scope="project", project=str(ws))
         )
         assert proj.scope == "project"
+        assert (ws / ".on-harness" / "memories" / f"{proj.id}.json").is_file()
+        assert (Path(engine.config_dir) / "memories" / f"{created.id}.json").is_file()
+        assert not (Path(engine.config_dir) / "memories" / f"{proj.id}.json").exists()
         engine.delete_memory(created.id)
-        assert [m.id for m in engine.memories()] == [proj.id]
+        assert engine.memories() == ()
+        assert [m.id for m in engine.memories(workspace=ws)] == [proj.id]
+        proj_updated = engine.save_memory(
+            views.MemoryUpdateInput(pinned=True),
+            memory_id=proj.id,
+            workspace=ws,
+        )
+        assert proj_updated.pinned is True
+        engine.delete_memory(proj.id, workspace=ws)
+        assert engine.memories(workspace=ws) == ()
         unsub()
 
 
@@ -147,47 +159,36 @@ def test_mcp_server_spec_validation() -> None:
 
 
 async def test_mcp_meta_tools_dispatch_and_permission_matrix(tmp_path: Path) -> None:
-    from on_core._internal.guards.permissions_decision import (
-        ToolPermissionRequest,
-        decide_tool_permission,
-    )
-    from on_core._internal.guards.permissions_rules import build_global_rules
-    from on_core._internal.state.types import ApprovalMode, ToolCapability, ToolPermission
+    from on_core._internal.actions.tools.mcp_call import MCP_CALL_TOOL
+    from on_core._internal.actions.tools.mcp_list import MCP_LIST_TOOL
+    from on_core._internal.guards.permissions import decide_permission
+    from on_core._internal.state.types import ApprovalMode, ToolPermission
 
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    # Permissions matrix: plan denies MCP; confirm allows mcp_list, confirms mcp_call
-    # unless server has auto_approve=True.
-    list_req = ToolPermissionRequest(
-        tool_name="mcp_list", capability=ToolCapability.MCP_READ, mcp_server="srv"
-    )
-    call_req = ToolPermissionRequest(
-        tool_name="mcp_call", capability=ToolCapability.MCP_CALL, mcp_server="srv"
+    # Permissions matrix: mcp_list is read (always allowed); mcp_call is exec
+    # (plan denies, edit confirms, build allows).
+    call_args = {"server": "srv", "tool": "ping"}
+    assert (
+        decide_permission(MCP_LIST_TOOL, {}, workspace=ws, mode=ApprovalMode.PLAN).result
+        is ToolPermission.ALLOW
     )
     assert (
-        decide_tool_permission(list_req, approval=ApprovalMode.PLAN).result
-        == ToolPermission.DENY
+        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.PLAN).result
+        is ToolPermission.DENY
     )
     assert (
-        decide_tool_permission(call_req, approval=ApprovalMode.PLAN).result
-        == ToolPermission.DENY
+        decide_permission(MCP_LIST_TOOL, {}, workspace=ws, mode=ApprovalMode.EDIT).result
+        is ToolPermission.ALLOW
     )
     assert (
-        decide_tool_permission(list_req, approval=ApprovalMode.CONFIRM).result
-        == ToolPermission.ALLOW
+        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.EDIT).result
+        is ToolPermission.CONFIRM
     )
     assert (
-        decide_tool_permission(call_req, approval=ApprovalMode.CONFIRM).result
-        == ToolPermission.CONFIRM
-    )
-    assert (
-        decide_tool_permission(
-            call_req,
-            approval=ApprovalMode.CONFIRM,
-            rules=build_global_rules(mcp_auto_approved_servers=("srv",)),
-        ).result
-        == ToolPermission.ALLOW
+        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.BUILD).result
+        is ToolPermission.ALLOW
     )
 
     class FakeMcp:

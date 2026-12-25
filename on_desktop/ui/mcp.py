@@ -105,7 +105,6 @@ def McpPanel(
     form_nonce, set_form_nonce = ft.use_state(0)
     transport, set_transport = ft.use_state("stdio")
     enabled_val, set_enabled_val = ft.use_state(True)
-    auto_approve_val, set_auto_approve_val = ft.use_state(False)
     working, set_working = ft.use_state(False)
     status, set_status = ft.use_state(empty_status)
 
@@ -120,7 +119,6 @@ def McpPanel(
         set_editing_target("")
         set_transport("stdio")
         set_enabled_val(True)
-        set_auto_approve_val(False)
         set_form_nonce(lambda n: n + 1)
         set_status(empty_status())
 
@@ -128,7 +126,6 @@ def McpPanel(
         set_editing_target(str(srv.name))
         set_transport(str(srv.transport))
         set_enabled_val(bool(srv.enabled))
-        set_auto_approve_val(bool(srv.auto_approve))
         set_form_nonce(lambda n: n + 1)
         set_status(empty_status())
 
@@ -207,7 +204,6 @@ def McpPanel(
                     "cwd": cwd_text or None,
                     "env": env,
                     "enabled": enabled_val,
-                    "auto_approve": auto_approve_val,
                     "timeout_s": timeout_s,
                 }
             else:
@@ -221,7 +217,6 @@ def McpPanel(
                     "url": url,
                     "headers": headers,
                     "enabled": enabled_val,
-                    "auto_approve": auto_approve_val,
                     "timeout_s": timeout_s,
                 }
         except ValueError as exc:
@@ -490,12 +485,6 @@ def McpPanel(
                                     enabled_val,
                                     set_enabled_val,
                                 ),
-                                compact_toggle(
-                                    palette,
-                                    "Auto-approve",
-                                    auto_approve_val,
-                                    set_auto_approve_val,
-                                ),
                             ],
                             spacing=14,
                             tight=True,
@@ -595,15 +584,6 @@ def McpPanel(
                 ),
                 _status_dot_and_label(st, palette),
             ]
-            if st.auto_approve:
-                meta.append(
-                    tag(
-                        "auto-approve",
-                        palette.yellow,
-                        ft.Colors.with_opacity(0.12, palette.yellow),
-                        palette=palette,
-                    )
-                )
 
             def _make_set_enabled(server_name: str):
                 async def _on_change(e: ft.Event[ft.Switch]) -> None:

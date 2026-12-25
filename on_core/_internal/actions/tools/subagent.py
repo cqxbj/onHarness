@@ -84,6 +84,6 @@ SUBAGENT_TOOL = Tool(
     },
     func=run_subagent,
     needs_view=True,
-    capability=ToolCapability.DELEGATE,
+    capability=ToolCapability.READ,
     schedule=ToolSchedule.DEFERRED_BATCH,
 )

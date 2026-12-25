@@ -25,7 +25,7 @@ class AgentProfile:
 
     prompt_template: str
     max_steps: int
-    approval: ApprovalMode = ApprovalMode.CONFIRM
+    approval: ApprovalMode = ApprovalMode.EDIT
     description: str = ""
 
 
@@ -33,28 +33,25 @@ def default_agent_profiles(
     prompt_template: str,
     max_steps: int,
 ) -> dict[str, AgentProfile]:
-    """Build the built-in auto/confirm/plan roster from caller-supplied inputs."""
+    """Build the built-in build/edit/plan roster from caller-supplied inputs."""
     return {
-        "auto": AgentProfile(
+        "build": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
-            approval=ApprovalMode.AUTO,
+            approval=ApprovalMode.BUILD,
             description=(
-                "Autonomous implementation: permitted tools, shell commands, "
-                "and external actions run automatically unless configured "
-                "ask/deny shell rules apply."
+                "Autonomous mode: reads, file writes, shell commands, and MCP "
+                "calls run automatically unless a shell deny/confirm rule applies."
             ),
         ),
-        "confirm": AgentProfile(
+        "edit": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
-            approval=ApprovalMode.CONFIRM,
+            approval=ApprovalMode.EDIT,
             description=(
-                "Implementation with confirmation: read-only tools, "
-                "in-workspace file edits, and temp/cache files run "
-                "automatically; shell commands and external actions ask "
-                "before running (session allows and pre-approved external "
-                "calls can skip later asks)."
+                "Default mode: reads, in-workspace file writes, and project "
+                "memories run automatically; outside-workspace file writes, "
+                "user memories, shell commands, and MCP calls ask for confirmation."
             ),
         ),
         "plan": AgentProfile(
@@ -62,8 +59,8 @@ def default_agent_profiles(
             max_steps=max_steps,
             approval=ApprovalMode.PLAN,
             description=(
-                "Read-only exploration and planning: write/edit/multi_edit, "
-                "shell, and MCP tools are unavailable; outside-workspace reads may ask."
+                "Read-only mode: file writes, memory_write, shell commands, "
+                "and MCP calls are denied; read-only tools run freely."
             ),
         ),
     }

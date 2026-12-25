@@ -54,8 +54,7 @@ def test_required_layers_and_single_file_modules_exist() -> None:
         "input/tool_schemas.py",
         "input/prompt.py",
         "input/agent.py",
-        "guards/permissions_decision.py",
-        "guards/permissions_rules.py",
+        "guards/permissions.py",
         "guards/permissions_store.py",
         "guards/hooks.py",
         "loop/session_environment.py",
@@ -161,7 +160,7 @@ def test_core_does_not_import_flet() -> None:
     assert offenders == []
 
 def test_permission_decision_has_no_io_imports() -> None:
-    path = INTERNAL / "guards" / "permissions_decision.py"
+    path = INTERNAL / "guards" / "permissions.py"
     forbidden = {
         "json",
         "os",

@@ -1,8 +1,7 @@
 """Guardrails layer.
 
-Owns pure security and lifecycle guardrails:
-- permissions_decision.py: pure tool permission decision engine
-- permissions_rules.py: rule model, defaults, and shell pattern compiler
-- permissions_store.py: permissions.json I/O, cache, and session-allow codec
+Owns minimal security and lifecycle guardrails:
+- permissions.py: mode table, shell wildcard matcher, and 5-step decision engine
+- permissions_store.py: permissions.json I/O and stat cache
 - hooks.py: app-global lifecycle hooks with veto and error isolation
 """

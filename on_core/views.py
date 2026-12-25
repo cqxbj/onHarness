@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 EngineState = Literal["created", "running", "terminated"]
 SessionState = Literal["created", "started", "closed"]
-ApprovalMode = Literal["plan", "confirm", "auto"]
+ApprovalMode = Literal["plan", "edit", "build"]
 ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 PermissionAction = Literal["allow", "confirm", "deny"]
 SkillScope = Literal["user", "project"]
@@ -155,8 +155,8 @@ class ShellPermissionPreviewOutput:
     """Preview of one shell command across all three approval modes."""
 
     plan: PermissionDecisionOutput
-    confirm: PermissionDecisionOutput
-    auto: PermissionDecisionOutput
+    edit: PermissionDecisionOutput
+    build: PermissionDecisionOutput
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +207,6 @@ class McpServerOutput:
     url: str
     headers: tuple[tuple[str, str], ...]
     enabled: bool
-    auto_approve: bool
     timeout_s: float
     state: McpServerState
     tools: tuple[str, ...]
@@ -382,7 +381,6 @@ class McpServerInput:
     url: str = ""
     headers: tuple[tuple[str, str], ...] = ()
     enabled: bool = True
-    auto_approve: bool = False
     timeout_s: float = 60.0
 
 
@@ -425,3 +423,4 @@ class ConfirmRequest:
     reason: str = ""
     stage: str = ""
     rule_id: str = ""
+    memorizable: bool = True

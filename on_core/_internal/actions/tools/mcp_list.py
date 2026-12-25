@@ -61,6 +61,6 @@ MCP_LIST_TOOL = Tool(
     },
     func=list_mcp_tools,
     needs_view=True,
-    capability=ToolCapability.MCP_READ,
+    capability=ToolCapability.READ,
     schedule=ToolSchedule.PARALLEL,
 )

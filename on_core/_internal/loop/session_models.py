@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
 
-from ..guards.permissions_rules import EMPTY_SESSION_ALLOWS, SessionAllows
-from ..guards.permissions_store import decode_session_allows, encode_session_allows
 from ..input.messages import (
     assistant_message,
     system_message,
@@ -69,8 +67,6 @@ class SessionArchive:
     usage: ArchiveUsage = field(default_factory=lambda: ArchiveUsage())
     # Session task list; preserved across compaction and persisted per session.
     todos: tuple[TodoInternal, ...] = ()
-    # Exact-tool-scoped session allow rules granted through "Allow for session".
-    session_allows: SessionAllows = EMPTY_SESSION_ALLOWS
     # Saved endpoint selection owned by this session (no secrets).
     connection_name: str = ""
     model: str = ""
@@ -103,7 +99,6 @@ def encode_archive(archive: SessionArchive) -> dict[str, object]:
         "messages": copy.deepcopy(list(archive.messages)),
         "usage": dict(archive.usage),
         "todos": [{"content": item.content, "status": item.status} for item in archive.todos],
-        "session_allows": encode_session_allows(archive.session_allows),
     }
     if archive.connection_name:
         encoded["connection_name"] = archive.connection_name
@@ -135,9 +130,11 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
         raise SessionArchiveError("workspace must be a non-empty string")
     if not isinstance(agent, str) or not agent:
         raise SessionArchiveError("agent must be a non-empty string")
-    # Normalize legacy profile names at the persistence boundary.
-    if agent in ("build", "ask"):
-        agent = "confirm"
+    # Normalize legacy mode names at the persistence boundary.
+    if agent in ("confirm", "ask"):
+        agent = "edit"
+    elif agent == "auto":
+        agent = "build"
 
     raw_messages = raw.get("messages")
     if not isinstance(raw_messages, list) or not raw_messages:
@@ -152,14 +149,7 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
     except ValueError as exc:
         raise SessionArchiveError(f"todos: {exc}") from exc
 
-    if "session_allows" in raw:
-        try:
-            session_allows = decode_session_allows(raw["session_allows"])
-        except ValueError as exc:
-            raise SessionArchiveError(f"session_allows: {exc}") from exc
-    else:
-        session_allows = EMPTY_SESSION_ALLOWS
-
+    # Legacy `session_allows` fields are ignored; approvals are now in-memory only.
     raw_conn_name = raw.get("connection_name", "")
     conn_name = raw_conn_name.strip() if isinstance(raw_conn_name, str) else ""
     raw_model = raw.get("model", "")
@@ -178,7 +168,6 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
         messages=messages,
         usage=_decode_usage(raw.get("usage")),
         todos=todos,
-        session_allows=session_allows,
         connection_name=conn_name,
         model=model,
         context_window=context_window,

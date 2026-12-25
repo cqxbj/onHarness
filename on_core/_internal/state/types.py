@@ -57,25 +57,15 @@ ChatMessage = SystemMessage | UserMessage | AssistantMessage | ToolMessage
 
 
 class ApprovalMode(str, Enum):
-    AUTO = "auto"
-    CONFIRM = "confirm"
     PLAN = "plan"
+    EDIT = "edit"
+    BUILD = "build"
 
 
 class ToolCapability(str, Enum):
-    READ_FILE = "read_file"
-    READ_TREE = "read_tree"
-    WRITE_FILE = "write_file"
-    SHELL = "shell"
-    SKILL = "skill"
-    DELEGATE = "delegate"
-    WEB = "web"
-    ASK_USER = "ask_user"
-    TODO = "todo"
-    MEMORY_READ = "memory_read"
-    MEMORY_WRITE = "memory_write"
-    MCP_READ = "mcp_read"
-    MCP_CALL = "mcp_call"
+    READ = "read"
+    WRITE = "write"
+    EXEC = "exec"
 
 
 class ToolPermission(str, Enum):

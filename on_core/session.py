@@ -30,7 +30,7 @@ def _adapt_confirm(
     handler: (
         Callable[[views.ConfirmRequest], Awaitable[views.ConfirmDecision | bool | str]] | None
     ),
-) -> Callable[[str, dict[str, object], str, str, str], Awaitable[bool | str]] | None:
+) -> Callable[[str, dict[str, object], str, str, str, bool], Awaitable[bool | str]] | None:
     """Adapt the typed public ``on_confirm`` handler to the internal bridge."""
     if handler is None:
         return None
@@ -41,6 +41,7 @@ def _adapt_confirm(
         reason: str,
         stage: str,
         rule_id: str,
+        memorizable: bool,
     ) -> bool | str:
         request = views.ConfirmRequest(
             tool_name=name,
@@ -48,6 +49,7 @@ def _adapt_confirm(
             reason=reason,
             stage=stage,
             rule_id=rule_id,
+            memorizable=memorizable,
         )
         return await handler(request)
 
@@ -296,7 +298,7 @@ class Session:
             raise RuntimeError("Session is already started")
         confirm_adapter = _adapt_confirm(on_confirm)
         confirm_fallback = (
-            (lambda name, args: confirm_adapter(name, args, "", "", ""))
+            (lambda name, args: confirm_adapter(name, args, "", "", "", False))
             if confirm_adapter is not None
             else None
         )
@@ -427,19 +429,20 @@ class Session:
         """Switch the active agent mode/profile; allowed before start or while busy.
 
         A running turn keeps the profile it started with; the next turn uses
-        the new profile. Built-in modes (default ``"confirm"``):
+        the new profile. Built-in modes (default ``"edit"``):
 
-        - ``"plan"``: read-only exploration and planning (blocks file writes,
-          shell commands, and MCP calls).
-        - ``"confirm"``: in-workspace file edits run automatically; shell
-          commands, MCP calls, and outside-workspace targets ask via
-          ``on_confirm`` (denied when unbound).
-        - ``"auto"``: autonomous execution for permitted tools, shell commands,
-          MCP calls, and outside-workspace targets unless rules deny/confirm.
+        - ``"plan"``: read-only mode (blocks file writes, memory_write, shell
+          commands, and MCP calls).
+        - ``"edit"``: reads, in-workspace file writes, and project memories
+          run automatically; outside-workspace file writes, user memories,
+          shell commands, and MCP calls ask via ``on_confirm`` (denied when
+          unbound).
+        - ``"build"``: allowed by default; ``permissions.json`` shell
+          ``deny``/``confirm`` rules still apply.
 
         Args:
-            agent_name: Mode name (built-ins: ``"plan"``, ``"confirm"``,
-                ``"auto"``; full list in ``snapshot().agent_names``).
+            agent_name: Mode name (built-ins: ``"plan"``, ``"edit"``,
+                ``"build"``; full list in ``snapshot().agent_names``).
 
         Raises:
             RuntimeError: If the session is closed.
@@ -579,7 +582,7 @@ class Session:
             ``views.SessionSnapshotOutput`` with ``agent_names``, ``agent_name``,
             ``model``, ``connection_name``, ``reasoning_effort``, ``workspace``,
             ``web_search_enabled``, ``approval_mode``
-            ("plan" | "confirm" | "auto"), and ``todos`` (tuple of
+            ("plan" | "edit" | "build"), and ``todos`` (tuple of
             ``views.TodoItemOutput``).
         """
         snapshot = self._session_orchestrator.snapshot()

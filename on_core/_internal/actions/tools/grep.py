@@ -297,7 +297,7 @@ GREP_TOOL = Tool(
         "required": ["pattern", "path"],
     },
     func=run_grep,
-    capability=ToolCapability.READ_TREE,
+    capability=ToolCapability.READ,
     schedule=ToolSchedule.PARALLEL,
     path_args=("path",),
     allow_in_subagent=True,

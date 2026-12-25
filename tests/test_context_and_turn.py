@@ -459,7 +459,7 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
         runtime.tools["shell"] = replace(SHELL_TOOL, func=slow_shell)
         runtime.llm_client = fake
         await session.start()
-        session.switch_agent("auto")
+        session.switch_agent("build")
         try:
             assert await session.submit("parallel") == "parallel done"
             assert peak == 2
@@ -825,7 +825,7 @@ async def test_system_prompt_stays_frozen_after_start_and_agent_switch(
 
         engine.save_memory(views.MemoryInput(content="remember beta"))
         engine.delete_memory(engine.memories()[0].id)
-        session.switch_agent("auto")
+        session.switch_agent("build")
         assert runtime._messages.messages[0]["content"] == created_prompt
         assert "remember alpha" in created_prompt
         assert "remember beta" not in created_prompt

@@ -1,4 +1,4 @@
-"""Permissions settings panel: mode spectrum, rule matching preview, and editor."""
+"""Permissions settings panel: mode matrix, shell rule preview, and editor."""
 
 from __future__ import annotations
 
@@ -8,10 +8,7 @@ from typing import Any, cast
 import flet as ft
 
 from .theme import (
-    HOVER_ANIM,
-    MONO_FONT,
     RADIUS_CARD,
-    RADIUS_CONTROL,
     Palette,
     mono_style,
 )
@@ -27,112 +24,57 @@ _BUCKETS: tuple[str, ...] = ("deny", "confirm")
 _BUCKET_META: dict[str, tuple[str, str, str]] = {
     "deny": (
         "Deny",
-        "Blocked immediately in Confirm and Auto. "
-        "Wildcards: * (same-line args/chars), \\* (literal *), re: (regex).",
-        "e.g. terraform destroy or re:^rm\\b",
+        "Blocked immediately in Edit and Build (wildcard phrase; * matches args on the same line).",
+        "e.g. terraform destroy or rm -rf /",
     ),
     "confirm": (
         "Confirm",
-        "Always prompts in Confirm and Auto (never memorized by 'Allow for session').",
+        "Always asks in Edit and Build (never remembered by 'Allow for session').",
         "e.g. git push * --force* or npm publish",
     ),
 }
 
 _MODE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("plan", "Plan"),
-    ("confirm", "Confirm"),
-    ("auto", "Auto"),
+    ("edit", "Edit"),
+    ("build", "Build"),
 )
 
-_MODE_LABELS: dict[str, str] = dict(_MODE_OPTIONS)
-
-# Relative allow / ask / deny widths for each mode's compact permission bar.
-_MODE_WEIGHTS: dict[str, tuple[int, int, int]] = {
-    "plan": (3, 2, 7),
-    "confirm": (5, 6, 1),
-    "auto": (9, 2, 1),
-}
-
-_MODE_PIPELINES: dict[str, tuple[tuple[str, str, str], ...]] = {
-    "plan": (
-        ("1. Mode gate", "Plan: Block", "red"),
-        ("2. Deny rules", "Not reached", "muted"),
-        ("3. Confirm rules", "Not reached", "muted"),
-    ),
-    "confirm": (
-        ("1. Deny rules", "Block", "red"),
-        ("2. Confirm rules", "Always ask", "yellow"),
-        ("3. Session allows", "Auto-run", "green"),
-        ("4. Unmatched", "Ask", "yellow"),
-    ),
-    "auto": (
-        ("1. Deny rules", "Block", "red"),
-        ("2. Confirm rules", "Always ask", "yellow"),
-        ("3. Unmatched", "Auto-run", "green"),
-    ),
-}
+# Clear 4x3 overview matching guards/permissions.py verbatim.
+_MATRIX_ROWS: tuple[tuple[str, str, str, str], ...] = (
+    ("Read (anywhere)", "allow", "allow", "allow"),
+    ("Write (in project)", "deny", "allow", "allow"),
+    ("Write (outside project)", "deny", "confirm", "allow"),
+    ("Shell & MCP calls", "deny", "confirm", "allow"),
+)
 
 
-def _matched_pipeline_step(mode_id: str, action: str, stage: str) -> int | None:
-    """Map a core decision stage onto the displayed pipeline step.
-
-    Unknown stages return ``None`` so the UI degrades to showing the verdict
-    without highlighting a guessed step.
-    """
-    if mode_id == "plan":
-        return 0 if stage == "mode_gate" else None
-    if stage == "rule":
-        if action == "deny":
-            return 0
-        if action == "confirm":
-            return 1
-        return None
-    if mode_id == "confirm":
-        if stage == "session_allow":
-            return 2
-        if stage == "unmatched":
-            return 3
-        return None
-    if mode_id == "auto":
-        if stage == "auto_allow":
-            return 2
-        return None
-    return None
-
-
-def _normalize_commands(
-    raw: object,
-) -> dict[str, tuple[str, ...]]:
+def _normalize_commands(raw: object) -> dict[str, tuple[str, ...]]:
     commands = raw if isinstance(raw, Mapping) else {}
-    result: dict[str, tuple[str, ...]] = {}
-    for bucket in _BUCKETS:
-        entries = commands.get(bucket, ())
-        if isinstance(entries, (list, tuple)):
-            result[bucket] = tuple(
-                str(item).strip() for item in entries if isinstance(item, str) and item.strip()
-            )
-        else:
-            result[bucket] = ()
-    return result
+    return {
+        bucket: tuple(
+            str(item).strip()
+            for item in commands.get(bucket, ())
+            if isinstance(item, str) and item.strip()
+        )
+        if isinstance(commands.get(bucket, ()), (list, tuple))
+        else ()
+        for bucket in _BUCKETS
+    }
 
 
-def _copy_commands(
-    commands: Mapping[str, Sequence[str]],
-) -> dict[str, tuple[str, ...]]:
+def _copy_commands(commands: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, ...]]:
     return {bucket: tuple(commands.get(bucket, ())) for bucket in _BUCKETS}
-
-
-def _pattern_kind(pattern: str) -> str:
-    return "regex" if pattern.startswith("re:") else "wildcard"
-
-
-# Rule syntax validation belongs to core (Engine.validate_shell_permission_rule);
-# the panel receives it through ``on_validate_rule`` instead of reimplementing it.
 
 
 def _card(palette: Palette, controls: Sequence[ft.Control]) -> ft.Container:
     return ft.Container(
-        content=ft.Column(list(controls), spacing=13, tight=True),
+        content=ft.Column(
+            list(controls),
+            spacing=13,
+            tight=True,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        ),
         bgcolor=palette.surface if palette.is_dark else palette.surface_raised,
         border=ft.Border.all(1, palette.border),
         border_radius=RADIUS_CARD,
@@ -148,88 +90,24 @@ def _action_colors(action: str, palette: Palette) -> tuple[str, str]:
     return palette.red, ft.Colors.with_opacity(0.12, palette.red)
 
 
-def _legend_dot(label: str, color: str, palette: Palette) -> ft.Row:
-    return ft.Row(
-        [
-            ft.Container(width=8, height=8, border_radius=999, bgcolor=color),
-            ft.Text(
-                label,
-                size=palette.fs(11),
-                weight=ft.FontWeight.W_500,
-                color=palette.text_secondary,
-            ),
-        ],
-        spacing=5,
-        tight=True,
-        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-    )
+def _action_label(action: str) -> str:
+    return "Ask" if action == "confirm" else action.title()
 
 
-def _permission_bar(weights: tuple[int, int, int], palette: Palette) -> ft.Container:
-    """Inset capsule track with rounded, evenly spaced allow/ask/deny segments."""
-    colors = (palette.green, palette.yellow, palette.red)
-    segments = [
-        ft.Container(
-            height=8,
-            bgcolor=color,
-            border_radius=999,
-            expand=weight,
-        )
-        for weight, color in zip(weights, colors)
-        if weight > 0
-    ]
-    return ft.Container(
-        content=ft.Row(
-            segments,
-            spacing=2,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        height=12,
-        padding=ft.Padding.all(2),
-        border_radius=999,
-        bgcolor=palette.surface_hover,
-        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
-        expand=True,
-    )
-
-
-def _status_badge(
-    palette: Palette,
-    *,
-    is_default: bool,
-    dirty: bool,
-) -> ft.Container:
+def _status_badge(palette: Palette, *, is_default: bool, dirty: bool) -> ft.Container:
     if dirty:
         fg = palette.yellow
         bg = ft.Colors.with_opacity(0.12, palette.yellow)
-        label = "Custom draft"
+        label = "Unsaved draft"
     elif is_default:
         fg = palette.green
         bg = ft.Colors.with_opacity(0.12, palette.green)
-        label = "Using built-in defaults"
+        label = "Defaults active"
     else:
         fg = palette.accent
         bg = palette.accent_soft
-        label = "Custom rules active"
-    return ft.Container(
-        content=ft.Row(
-            [
-                ft.Container(width=6, height=6, border_radius=999, bgcolor=fg),
-                ft.Text(
-                    label,
-                    size=palette.fs(11),
-                    weight=ft.FontWeight.W_600,
-                    color=fg,
-                ),
-            ],
-            spacing=6,
-            tight=True,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        bgcolor=bg,
-        border_radius=999,
-        padding=ft.Padding.symmetric(horizontal=9, vertical=3.5),
-    )
+        label = "Custom rules"
+    return tag(label, fg, bg, palette=palette)
 
 
 def _rule_text_field(
@@ -238,7 +116,6 @@ def _rule_text_field(
     key: str,
     data: str,
     hint_text: str,
-    disabled: bool = False,
     on_change: Callable[[object], None],
     on_submit: Callable[[object], None] | None = None,
 ) -> ft.TextField:
@@ -252,7 +129,6 @@ def _rule_text_field(
         min_lines=1,
         max_lines=1,
         dense=True,
-        disabled=disabled,
         text_size=palette.fs(12),
         text_style=mono_style(palette, size=11.5, color=palette.text),
         color=palette.text,
@@ -270,20 +146,14 @@ def _rule_text_field(
 
 
 @ft.component
-def _ProbeField(
-    palette: Palette,
-    on_change: Callable[[str], None],
-):
-    """Uncontrolled memoized probe field so typing never patches value to ''."""
+def _ProbeField(palette: Palette, on_change: Callable[[str], None]):
+    """Uncontrolled memoized probe field so typing never resets input text."""
     return ft.Container(
         content=_rule_text_field(
             palette,
             key="perm-probe",
             data="perm-probe",
-            hint_text=(
-                "Test a command in the selected mode against your draft "
-                "(e.g. git push --force, python app.py)…"
-            ),
+            hint_text="Test a shell command across Plan / Edit / Build (e.g. git push --force)…",
             on_change=lambda e: on_change(str(e.control.value or "")),
         )
     )
@@ -298,7 +168,7 @@ def _RuleAddField(
     on_submit: Callable[[], None],
     register: Callable[[ft.TextField], None],
 ):
-    """Uncontrolled memoized rule input so mode/probe updates keep draft text."""
+    """Uncontrolled memoized rule input so updates keep draft text intact."""
     field = _rule_text_field(
         palette,
         key=f"perm-add-{bucket}-{nonce}",
@@ -313,6 +183,114 @@ def _RuleAddField(
 
 _MemoProbeField = ft.memo(_ProbeField)
 _MemoRuleAddField = ft.memo(_RuleAddField)
+
+
+def _matrix_cell(action: str, palette: Palette) -> ft.Container:
+    fg, bg = _action_colors(action, palette)
+    return ft.Container(
+        width=76,
+        alignment=ft.Alignment.CENTER,
+        content=tag(_action_label(action), fg, bg, palette=palette),
+    )
+
+
+def _matrix_card(palette: Palette, *, is_default: bool, dirty: bool) -> ft.Container:
+    header = ft.Row(
+        [
+            ft.Text(
+                "Action",
+                size=palette.fs(11),
+                weight=ft.FontWeight.W_600,
+                color=palette.text_tertiary,
+                expand=True,
+            ),
+            *[
+                ft.Container(
+                    width=76,
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Text(
+                        label,
+                        size=palette.fs(11.5),
+                        weight=ft.FontWeight.W_600,
+                        color=palette.text_secondary,
+                    ),
+                )
+                for _mode_id, label in _MODE_OPTIONS
+            ],
+        ],
+        spacing=8,
+    )
+    rows: list[ft.Control] = [header, ft.Divider(height=1, thickness=1, color=palette.border)]
+    for label, plan_act, edit_act, build_act in _MATRIX_ROWS:
+        rows.append(
+            ft.Row(
+                [
+                    ft.Text(
+                        label,
+                        size=palette.fs(12.5),
+                        color=palette.text,
+                        expand=True,
+                    ),
+                    _matrix_cell(plan_act, palette),
+                    _matrix_cell(edit_act, palette),
+                    _matrix_cell(build_act, palette),
+                ],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+        )
+    return _card(
+        palette,
+        [
+            ft.Row(
+                [
+                    ft.Column(
+                        [
+                            ft.Row(
+                                [
+                                    ft.Icon(
+                                        ft.Icons.SHIELD_OUTLINED,
+                                        size=15,
+                                        color=palette.accent,
+                                    ),
+                                    ft.Text(
+                                        "Permissions",
+                                        size=palette.fs(15),
+                                        weight=ft.FontWeight.W_600,
+                                        color=palette.text,
+                                    ),
+                                ],
+                                spacing=7,
+                                tight=True,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                            ft.Text(
+                                (
+                                    "Mode defaults (no OS sandbox). "
+                                    "Shell deny/ask rules apply in Edit and Build."
+                                ),
+                                size=palette.fs(12),
+                                color=palette.text_secondary,
+                            ),
+                        ],
+                        spacing=4,
+                        tight=True,
+                        expand=True,
+                    ),
+                    _status_badge(palette, is_default=is_default, dirty=dirty),
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Container(
+                bgcolor=palette.code_bg,
+                border=ft.Border.all(1, palette.border),
+                border_radius=8,
+                padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+                content=ft.Column(rows, spacing=10, tight=True),
+            ),
+        ],
+    )
 
 
 @ft.component
@@ -344,14 +322,14 @@ def PermissionsPanel(
         config_path = "~/.on-harness/permissions.json"
         load_warnings = ()
         is_default = True
+
     saved_commands = _normalize_commands(raw_commands)
     default_commands = _normalize_commands(raw_defaults) if raw_defaults is not None else None
 
     draft, set_draft = ft.use_state(lambda: _copy_commands(saved_commands))
-    advanced_open, set_advanced_open = ft.use_state(lambda: (not is_default) or bool(load_warnings))
-    test_mode, set_test_mode = ft.use_state("confirm")
     bucket, set_bucket = ft.use_state("confirm")
     add_nonce, set_add_nonce = ft.use_state(0)
+    sync_nonce, set_sync_nonce = ft.use_state(0)
     probe_cmd, set_probe_cmd = ft.use_state("")
     status, set_status = ft.use_state(empty_status)
 
@@ -384,9 +362,10 @@ def PermissionsPanel(
             force_sync_ref.current = False
             set_draft(_copy_commands(saved_commands))
 
-    ft.use_effect(_sync_saved, [saved_commands])
+    ft.use_effect(_sync_saved, [saved_commands, sync_nonce])
 
     dirty = draft != saved_commands
+    status_text, status_error = status
 
     def handle_add(_e: object = None) -> None:
         field = add_field_ref.current
@@ -450,620 +429,162 @@ def PermissionsPanel(
         result = on_reload()
         set_status(result)
         if not result[1]:
-            set_draft(_copy_commands(saved_commands))
+            set_sync_nonce(lambda n: n + 1)
         else:
             force_sync_ref.current = False
 
-    def handle_toggle_advanced(_e: object = None) -> None:
-        if advanced_open:
-            set_probe_cmd("")
-            set_advanced_open(False)
-        else:
-            set_advanced_open(True)
-
-    # ------------------------------------------------------------------
-    # Header card: status + compact per-mode permission bars (no prose
-    # explanations of the modes).
-    # ------------------------------------------------------------------
-    mode_rows: list[ft.Control] = []
-    label_column_width = 68
-    row_spacing = 12
-    for mode_id, mode_title in _MODE_OPTIONS:
-        selected_mode = mode_id == test_mode
-        mode_rows.append(
-            ft.Container(
-                data=f"perm-mode-{mode_id}",
-                content=ft.Row(
+    # --- Preview card ---
+    preview_results: list[ft.Control] = []
+    if probe_cmd.strip() and on_preview is not None:
+        outcomes = on_preview(probe_cmd, draft)
+        for mode_id, mode_label in _MODE_OPTIONS:
+            info = getattr(outcomes, mode_id, None)
+            if info is None:
+                continue
+            action = str(info.action)
+            fg, bg = _action_colors(action, palette)
+            preview_results.append(
+                ft.Row(
                     [
                         ft.Container(
-                            width=label_column_width,
+                            width=52,
                             content=ft.Text(
-                                mode_title,
-                                size=palette.fs(12.5),
-                                weight=(
-                                    ft.FontWeight.W_600 if selected_mode else ft.FontWeight.W_500
-                                ),
-                                color=(palette.accent if selected_mode else palette.text_secondary),
+                                mode_label,
+                                size=palette.fs(12),
+                                weight=ft.FontWeight.W_600,
+                                color=palette.text,
                             ),
                         ),
-                        _permission_bar(_MODE_WEIGHTS[mode_id], palette),
+                        tag(_action_label(action), fg, bg, palette=palette),
+                        ft.Text(
+                            str(info.reason),
+                            size=palette.fs(11.5),
+                            color=palette.text_secondary,
+                            expand=True,
+                        ),
                     ],
-                    spacing=row_spacing,
+                    spacing=8,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-                bgcolor=palette.accent_soft if selected_mode else "transparent",
-                border_radius=8,
-                padding=ft.Padding.symmetric(horizontal=8, vertical=6),
-                animate=HOVER_ANIM,
-                ink=not selected_mode,
-                on_click=(None if selected_mode else (lambda _e, m=mode_id: set_test_mode(m))),
+                )
             )
-        )
 
-    overview_card = _card(
-        palette,
-        [
-            ft.Row(
-                [
-                    ft.Column(
-                        [
-                            ft.Row(
-                                [
-                                    ft.Icon(
-                                        ft.Icons.SHIELD_OUTLINED,
-                                        size=15,
-                                        color=palette.accent,
-                                    ),
-                                    ft.Text(
-                                        "Permissions",
-                                        size=palette.fs(15),
-                                        weight=ft.FontWeight.W_600,
-                                        color=palette.text,
-                                        style=ft.TextStyle(letter_spacing=-0.25),
-                                    ),
-                                ],
-                                spacing=7,
-                                tight=True,
-                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                            ),
-                            ft.Text(
-                                "Shell command rules by approval mode.",
-                                size=palette.fs(12),
-                                color=palette.text_secondary,
-                            ),
-                        ],
-                        spacing=4,
-                        tight=True,
-                        expand=True,
-                    ),
-                    _status_badge(palette, is_default=is_default, dirty=dirty),
-                ],
-                spacing=12,
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-            ft.Column(mode_rows, spacing=2, tight=True),
-            ft.Row(
-                [
-                    ft.Container(width=label_column_width),
-                    ft.Row(
-                        [
-                            _legend_dot("Allow", palette.green, palette),
-                            _legend_dot("Ask", palette.yellow, palette),
-                            _legend_dot("Deny", palette.red, palette),
-                        ],
-                        spacing=12,
-                        tight=True,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                ],
-                spacing=row_spacing,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-        ],
-    )
-
-    # ------------------------------------------------------------------
-    # Progressive disclosure bar for custom rules & command tester
-    # ------------------------------------------------------------------
-    adv_badges: list[ft.Control] = [
+    preview_controls: list[ft.Control] = [
         ft.Text(
-            "Advanced Rule Editor & Tester",
+            "Test a Shell Command",
             size=palette.fs(14.5),
             weight=ft.FontWeight.W_600,
             color=palette.text,
-            style=ft.TextStyle(letter_spacing=-0.2),
-        ),
-        tag(
-            "Advanced",
-            palette.accent if advanced_open else palette.text_tertiary,
-            palette.accent_soft if advanced_open else palette.surface_hover,
-            palette=palette,
-        ),
-    ]
-    if dirty and not advanced_open:
-        adv_badges.append(
-            tag(
-                "Unsaved changes",
-                palette.yellow,
-                ft.Colors.with_opacity(0.14, palette.yellow),
-                palette=palette,
-            )
-        )
-    if load_warnings and not advanced_open:
-        adv_badges.append(
-            tag(
-                "Config warning",
-                palette.red,
-                ft.Colors.with_opacity(0.14, palette.red),
-                palette=palette,
-            )
-        )
-
-    advanced_toggle_card = ft.Container(
-        data="perm-advanced-toggle",
-        content=ft.Row(
-            [
-                ft.Column(
-                    [
-                        ft.Row(
-                            adv_badges,
-                            spacing=8,
-                            tight=True,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                            wrap=True,
-                        ),
-                        ft.Text(
-                            "Customize shell deny / confirm rules or test commands by mode.",
-                            size=palette.fs(12),
-                            color=palette.text_secondary,
-                        ),
-                    ],
-                    spacing=3,
-                    tight=True,
-                    expand=True,
-                ),
-                ft.Container(
-                    content=ft.Row(
-                        [
-                            ft.Text(
-                                "Hide rules" if advanced_open else "Customize rules",
-                                size=palette.fs(12),
-                                weight=ft.FontWeight.W_500,
-                                color=palette.text_secondary,
-                            ),
-                            ft.Icon(
-                                (
-                                    ft.Icons.KEYBOARD_ARROW_UP_ROUNDED
-                                    if advanced_open
-                                    else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED
-                                ),
-                                size=16,
-                                color=palette.text_secondary,
-                            ),
-                        ],
-                        spacing=4,
-                        tight=True,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    bgcolor=palette.code_bg,
-                    border=ft.Border.all(1, palette.border),
-                    border_radius=RADIUS_CONTROL,
-                    padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-                ),
-            ],
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=12,
-        ),
-        bgcolor=palette.surface if palette.is_dark else palette.surface_raised,
-        border=(
-            ft.Border.all(1, palette.accent) if advanced_open else ft.Border.all(1, palette.border)
-        ),
-        border_radius=RADIUS_CARD,
-        padding=ft.Padding.symmetric(horizontal=18, vertical=14),
-        animate=HOVER_ANIM,
-        ink=True,
-        on_click=handle_toggle_advanced,
-    )
-
-    # ------------------------------------------------------------------
-    # Card 2: Shell Matching Pipeline + Live Command Tester
-    # ------------------------------------------------------------------
-    outcomes: Any = None
-    if probe_cmd.strip() and on_preview is not None:
-        outcomes = on_preview(probe_cmd, draft)
-
-    pipeline_steps = _MODE_PIPELINES.get(test_mode, _MODE_PIPELINES["confirm"])
-    active_info = getattr(outcomes, test_mode, None) if outcomes is not None else None
-    matched_idx: int | None = None
-    active_action = str(active_info.action) if active_info is not None else "confirm"
-    active_fg, active_bg = _action_colors(active_action, palette)
-    if active_info is not None:
-        matched_idx = _matched_pipeline_step(
-            test_mode,
-            active_action,
-            str(active_info.stage),
-        )
-
-    pipeline_controls: list[ft.Control] = []
-    for idx, (step_title, step_outcome, tone) in enumerate(pipeline_steps):
-        if idx > 0:
-            pipeline_controls.append(
-                ft.Icon(
-                    ft.Icons.ARROW_FORWARD_ROUNDED,
-                    size=14,
-                    color=palette.text_tertiary,
-                )
-            )
-        is_hit = matched_idx == idx
-        tone_color = (
-            palette.red
-            if tone == "red"
-            else palette.yellow
-            if tone == "yellow"
-            else palette.green
-            if tone == "green"
-            else palette.text_tertiary
-        )
-        pipeline_controls.append(
-            ft.Container(
-                content=ft.Column(
-                    [
-                        ft.Text(
-                            step_title,
-                            size=palette.fs(11.5),
-                            weight=ft.FontWeight.W_600,
-                            color=palette.text,
-                            font_family=MONO_FONT,
-                        ),
-                        ft.Text(
-                            step_outcome,
-                            size=palette.fs(10.5),
-                            weight=ft.FontWeight.W_600,
-                            color=active_fg if is_hit else tone_color,
-                        ),
-                    ],
-                    spacing=2,
-                    tight=True,
-                ),
-                bgcolor=active_bg if is_hit else palette.code_bg,
-                border=(
-                    ft.Border.all(1.4, active_fg) if is_hit else ft.Border.all(1, palette.border)
-                ),
-                border_radius=7,
-                padding=ft.Padding.symmetric(horizontal=10, vertical=7),
-                expand=True,
-            )
-        )
-
-    probe_verdict_card: ft.Control | None = None
-    if outcomes:
-        mode_label = _MODE_LABELS.get(test_mode, test_mode.title())
-        action_label = "Ask" if active_action == "confirm" else active_action.title()
-        reason = str(active_info.reason) if active_info is not None else ""
-        hit_label = pipeline_steps[matched_idx][0] if matched_idx is not None else ""
-        other_chips: list[ft.Control] = [
-            ft.Text(
-                "Other modes:",
-                size=palette.fs(11),
-                color=palette.text_tertiary,
-            )
-        ]
-        for other_id, other_label in _MODE_OPTIONS:
-            if other_id == test_mode:
-                continue
-            other_info = getattr(outcomes, other_id, None)
-            other_action = str(other_info.action) if other_info is not None else "confirm"
-            o_fg, o_bg = _action_colors(other_action, palette)
-            o_text = "Ask" if other_action == "confirm" else other_action.title()
-            other_chips.append(
-                ft.Container(
-                    data=f"perm-probe-other-{other_id}",
-                    content=ft.Text(
-                        f"{other_label}: {o_text}",
-                        size=palette.fs(10.5),
-                        weight=ft.FontWeight.W_600,
-                        color=o_fg,
-                    ),
-                    bgcolor=o_bg,
-                    border_radius=5,
-                    padding=ft.Padding.symmetric(horizontal=7, vertical=2),
-                    ink=True,
-                    on_click=lambda _e, m=other_id: set_test_mode(m),
-                )
-            )
-
-        verdict_header: list[ft.Control] = [
-            ft.Text(
-                f"{mode_label} mode",
-                size=palette.fs(12.5),
-                weight=ft.FontWeight.W_600,
-                color=palette.text,
-            )
-        ]
-        if hit_label:
-            verdict_header.append(
-                tag(
-                    hit_label,
-                    palette.text_secondary,
-                    palette.surface_hover,
-                    palette=palette,
-                )
-            )
-        verdict_header.append(tag(action_label, active_fg, active_bg, palette=palette))
-        probe_verdict_card = ft.Container(
-            data="perm-probe-verdict",
-            content=ft.Column(
-                [
-                    ft.Row(
-                        verdict_header,
-                        spacing=8,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        wrap=True,
-                    ),
-                    ft.Text(
-                        reason,
-                        size=palette.fs(12),
-                        color=palette.text_secondary,
-                    ),
-                    ft.Row(
-                        other_chips,
-                        spacing=6,
-                        tight=True,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        wrap=True,
-                    ),
-                ],
-                spacing=6,
-                tight=True,
-            ),
-            bgcolor=palette.code_bg,
-            border=ft.Border.all(1.2, active_fg),
-            border_radius=8,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
-        )
-
-    pipeline_controls_section: list[ft.Control] = [
-        ft.Row(
-            [
-                ft.Column(
-                    [
-                        ft.Text(
-                            "Shell Matching Pipeline",
-                            size=palette.fs(15),
-                            weight=ft.FontWeight.W_600,
-                            color=palette.text,
-                            style=ft.TextStyle(letter_spacing=-0.25),
-                        ),
-                        ft.Text(
-                            "Select a mode to preview rule precedence "
-                            "and test a command against your draft.",
-                            size=palette.fs(12.5),
-                            color=palette.text_secondary,
-                        ),
-                    ],
-                    spacing=3,
-                    tight=True,
-                    expand=True,
-                ),
-                pill_tabs(
-                    palette,
-                    test_mode,
-                    _MODE_OPTIONS,
-                    set_test_mode,
-                    data_prefix="perm-probe-mode-",
-                ),
-            ],
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            vertical_alignment=ft.CrossAxisAlignment.START,
-        ),
-        ft.Divider(height=1, thickness=1, color=palette.border),
-        ft.Row(
-            pipeline_controls,
-            spacing=6,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
         cast(ft.Control, _MemoProbeField(palette, on_probe_change)),
     ]
-    if probe_verdict_card is not None:
-        pipeline_controls_section.append(probe_verdict_card)
-    pipeline_card = _card(palette, pipeline_controls_section)
+    if preview_results:
+        preview_controls.append(
+            ft.Container(
+                data="perm-probe-verdict",
+                bgcolor=palette.code_bg,
+                border=ft.Border.all(1, palette.border),
+                border_radius=8,
+                padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                content=ft.Column(preview_results, spacing=7, tight=True),
+            )
+        )
 
-    # ------------------------------------------------------------------
-    # Card 3: Shell Command Rules Editor (unified Save)
-    # ------------------------------------------------------------------
-    _, bucket_help, add_hint = _BUCKET_META[bucket]
-    bucket_entries = draft.get(bucket, ())
-
+    # --- Shell rule editor card ---
+    _bucket_title, bucket_help, add_hint = _BUCKET_META[bucket]
+    entries = draft.get(bucket, ())
     rule_rows: list[ft.Control] = []
-    for idx, pattern in enumerate(bucket_entries):
-        kind = _pattern_kind(pattern)
+    for idx, pattern in enumerate(entries):
+        fg, bg = _action_colors(bucket, palette)
         rule_rows.append(
             ft.Container(
+                bgcolor=palette.code_bg,
+                border=ft.Border.all(1, palette.border),
+                border_radius=7,
+                padding=ft.Padding.symmetric(horizontal=10, vertical=7),
                 content=ft.Row(
                     [
+                        tag(bucket, fg, bg, palette=palette),
                         ft.Text(
                             pattern,
                             size=palette.fs(12),
-                            color=palette.text,
-                            font_family=MONO_FONT,
-                            style=mono_style(palette, size=12, color=palette.text),
-                            selectable=True,
+                            style=mono_style(palette, size=11.5, color=palette.text),
                             expand=True,
                         ),
-                        tag(
-                            kind,
-                            palette.text_tertiary,
-                            palette.surface_hover,
-                            palette=palette,
-                        ),
                         ft.IconButton(
-                            ft.Icons.CLOSE_ROUNDED,
+                            icon=ft.Icons.CLOSE_ROUNDED,
                             icon_size=15,
                             icon_color=palette.text_tertiary,
-                            hover_color=palette.surface_hover,
-                            tooltip=f"Remove '{pattern}'",
-                            width=26,
-                            height=26,
-                            padding=0,
+                            tooltip="Remove rule",
                             on_click=lambda _e, b=bucket, i=idx: handle_remove(b, i),
                         ),
                     ],
                     spacing=8,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                bgcolor=palette.code_bg,
-                border=ft.Border.all(1, palette.border),
-                border_radius=7,
-                padding=ft.Padding.only(left=11, right=5, top=5, bottom=5),
-                animate=HOVER_ANIM,
             )
         )
     if not rule_rows:
         rule_rows.append(
-            ft.Container(
-                content=ft.Text(
-                    f"No {bucket} command rules configured.",
-                    size=palette.fs(12),
-                    color=palette.text_tertiary,
-                ),
-                bgcolor=palette.code_bg,
-                border_radius=7,
-                padding=ft.Padding.all(12),
+            ft.Text(
+                f"No {bucket} rules configured.",
+                size=palette.fs(12),
+                color=palette.text_tertiary,
             )
         )
 
-    title_badges: list[ft.Control] = [
-        ft.Text(
-            "Shell Command Rules",
-            size=palette.fs(15),
-            weight=ft.FontWeight.W_600,
-            color=palette.text,
-            style=ft.TextStyle(letter_spacing=-0.25),
-        ),
-    ]
-    if dirty:
-        title_badges.append(
-            tag(
-                "Unsaved changes",
-                palette.yellow,
-                ft.Colors.with_opacity(0.14, palette.yellow),
-                palette=palette,
-            )
-        )
-
-    header_actions: list[ft.Control] = [
-        action_button(
-            palette,
-            "Save",
-            icon=ft.Icons.CHECK_ROUNDED,
-            primary=True,
-            disabled=not dirty or on_save is None,
-            on_click=handle_save,
-        ),
-    ]
-    if dirty:
-        header_actions.append(
-            action_button(
-                palette,
-                "Discard",
-                on_click=handle_discard,
-            )
-        )
-    header_actions.extend(
-        [
-            action_button(
-                palette,
-                "Reload",
-                icon=ft.Icons.REFRESH_ROUNDED,
-                disabled=on_reload is None,
-                on_click=handle_reload,
-            ),
-            action_button(
-                palette,
-                "Reset",
-                disabled=(default_commands is None or draft == default_commands),
-                on_click=handle_reset,
-            ),
-        ]
-    )
+    header_actions: list[ft.Control] = []
     if on_open_config_folder is not None:
         header_actions.append(
-            action_button(
-                palette,
-                "Folder",
-                icon=ft.Icons.FOLDER_OPEN_ROUNDED,
-                on_click=lambda _e: on_open_config_folder(),
-            )
+            action_button(palette, "Open folder", on_click=lambda _e: on_open_config_folder())
         )
+    if on_reload is not None:
+        header_actions.append(action_button(palette, "Reload", on_click=handle_reload))
+    if default_commands is not None:
+        header_actions.append(action_button(palette, "Reset", on_click=handle_reset))
+    if dirty:
+        header_actions.append(action_button(palette, "Discard", on_click=handle_discard))
+    header_actions.append(
+        action_button(palette, "Save", primary=True, disabled=not dirty, on_click=handle_save)
+    )
 
-    status_text, status_error = status
     editor_controls: list[ft.Control] = [
         ft.Row(
             [
                 ft.Column(
                     [
-                        ft.Row(
-                            [
-                                ft.Icon(
-                                    ft.Icons.RULE_ROUNDED,
-                                    size=15,
-                                    color=palette.accent,
-                                ),
-                                *title_badges,
-                            ],
-                            spacing=7,
-                            tight=True,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ft.Text(
+                            "Shell Rules",
+                            size=palette.fs(14.5),
+                            weight=ft.FontWeight.W_600,
+                            color=palette.text,
                         ),
-                        ft.Row(
-                            [
-                                ft.Icon(
-                                    ft.Icons.DESCRIPTION_OUTLINED,
-                                    size=13,
-                                    color=palette.text_tertiary,
-                                ),
-                                ft.Text(
-                                    config_path,
-                                    size=palette.fs(11),
-                                    color=palette.text_tertiary,
-                                    font_family=MONO_FONT,
-                                    style=mono_style(palette, size=11, color=palette.text_tertiary),
-                                    selectable=True,
-                                ),
-                            ],
-                            spacing=5,
-                            tight=True,
+                        ft.Text(
+                            config_path,
+                            size=palette.fs(11),
+                            style=mono_style(palette, size=10.5, color=palette.text_tertiary),
                         ),
                     ],
-                    spacing=4,
+                    spacing=2,
                     tight=True,
                     expand=True,
                 ),
-                ft.Row(header_actions, spacing=6, tight=True, wrap=True),
+                ft.Row(header_actions, spacing=6, tight=True),
             ],
             spacing=12,
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            vertical_alignment=ft.CrossAxisAlignment.START,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        ft.Divider(height=1, thickness=1, color=palette.border),
-        pill_tabs(
-            palette,
-            bucket,
+        ft.Row(
             [
-                ("deny", f"Deny ({len(draft['deny'])})"),
-                ("confirm", f"Confirm ({len(draft['confirm'])})"),
+                pill_tabs(
+                    palette,
+                    bucket,
+                    tuple((b, _BUCKET_META[b][0]) for b in _BUCKETS),
+                    set_bucket,
+                    data_prefix="perm-tab-",
+                )
             ],
-            lambda key: (set_bucket(key), set_status(empty_status())),
-            data_prefix="perm-tab-",
         ),
-        ft.Text(
-            bucket_help,
-            size=palette.fs(12),
-            color=palette.text_secondary,
-            style=ft.TextStyle(height=1.42),
-        ),
+        ft.Text(bucket_help, size=palette.fs(12), color=palette.text_secondary),
         ft.Row(
             [
                 ft.Container(
@@ -1112,14 +633,13 @@ def PermissionsPanel(
             )
         )
 
-    editor_card = _card(palette, editor_controls)
-
-    page_cards: list[ft.Control] = [overview_card, advanced_toggle_card]
-    if advanced_open:
-        page_cards.extend([pipeline_card, editor_card])
-
     return ft.Column(
-        page_cards,
+        [
+            _matrix_card(palette, is_default=is_default, dirty=dirty),
+            _card(palette, preview_controls),
+            _card(palette, editor_controls),
+        ],
         spacing=16,
         tight=True,
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )

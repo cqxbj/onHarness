@@ -147,7 +147,7 @@ def build_approval_dialog(
     ]
     # Core marks non-memorizable confirmations (memory_write/host actions) so
     # hide the session-wide option to match policy.
-    if allow_session and name != "memory_write":
+    if allow_session:
         actions.append(
             _outlined_button(
                 palette,

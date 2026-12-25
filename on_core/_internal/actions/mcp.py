@@ -18,7 +18,6 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
-from ..primitives import persistence as _persistence
 from ..primitives.persistence import write_json
 from ..primitives.shell_env import shell_environment
 
@@ -49,7 +48,6 @@ class McpServerInternal:
     url: str = ""
     headers: tuple[tuple[str, str], ...] = ()
     enabled: bool = True
-    auto_approve: bool = False
     timeout_s: float = MCP_TIMEOUT_DEFAULT
     connect_timeout_s: float = MCP_CONNECT_TIMEOUT_DEFAULT
 
@@ -93,7 +91,6 @@ class McpServerStatus:
     state: McpServerState
     tools: tuple[McpToolInfo, ...] = ()
     error: str = ""
-    auto_approve: bool = False
 
 
 def _positive_number(value: object, upper: float, default: float) -> float:
@@ -164,11 +161,8 @@ def _parse_server(name: str, raw: object) -> McpServerInternal:
     cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
 
     enabled = raw.get("enabled", True)
-    auto_approve = raw.get("auto_approve", False)
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be a boolean")
-    if not isinstance(auto_approve, bool):
-        raise ValueError("auto_approve must be a boolean")
 
     return McpServerInternal(
         name=name,
@@ -180,7 +174,6 @@ def _parse_server(name: str, raw: object) -> McpServerInternal:
         url=url,
         headers=_string_pairs(raw.get("headers"), "headers"),
         enabled=enabled,
-        auto_approve=auto_approve,
         timeout_s=_positive_number(raw.get("timeout"), MCP_TIMEOUT_MAX, MCP_TIMEOUT_DEFAULT),
         connect_timeout_s=_positive_number(
             raw.get("connect_timeout"),
@@ -216,7 +209,6 @@ _MCP_SERVER_FIELDS = (
     "url",
     "headers",
     "enabled",
-    "auto_approve",
     "timeout_s",
 )
 
@@ -258,7 +250,6 @@ def parse_mcp_server_spec(spec: Mapping[str, object]) -> McpServerInternal:
         url=str(spec.get("url", "")).strip() if transport != "stdio" else "",
         headers=(_parse_pairs(spec.get("headers"), "headers") if transport != "stdio" else ()),
         enabled=bool(spec.get("enabled", True)),
-        auto_approve=bool(spec.get("auto_approve", False)),
         timeout_s=float(raw_timeout),
     )
 
@@ -310,7 +301,6 @@ def serialize_mcp_servers(
             if cfg.headers:
                 entry["headers"] = dict(cfg.headers)
         entry["enabled"] = cfg.enabled
-        entry["auto_approve"] = cfg.auto_approve
         if cfg.timeout_s != MCP_TIMEOUT_DEFAULT:
             entry["timeout"] = int(cfg.timeout_s) if cfg.timeout_s.is_integer() else cfg.timeout_s
         if cfg.connect_timeout_s != MCP_CONNECT_TIMEOUT_DEFAULT:
@@ -343,12 +333,6 @@ def load_mcp_config(
         return parse_mcp_config_mapping(data)
     except ValueError as exc:
         return (), (f"Invalid MCP config ({path.name}): {exc}",)
-
-
-def is_server_auto_approved(server: str, path: Path | None = None) -> bool:
-    """Whether ``server`` is configured with ``auto_approve=True``."""
-    configs, _warnings = load_mcp_config(_persistence.mcp_path() if path is None else path)
-    return any(cfg.name == server and cfg.auto_approve for cfg in configs)
 
 
 def save_mcp_config(path: Path, servers: Sequence[McpServerInternal]) -> None:
@@ -778,7 +762,6 @@ class McpManager:
                         else ()
                     ),
                     error=conn.error,
-                    auto_approve=conn.config.auto_approve,
                 )
                 for conn in self._connections.values()
             )
@@ -787,7 +770,6 @@ class McpManager:
                 name=cfg.name,
                 transport=cfg.transport,
                 state="disabled" if not cfg.enabled else "connecting",
-                auto_approve=cfg.auto_approve,
             )
             for cfg in self._configs
         )
@@ -795,14 +777,6 @@ class McpManager:
     def warnings(self) -> tuple[str, ...]:
         """Non-fatal config or startup warnings from the latest load/connect."""
         return self._warnings
-
-    def is_auto_approved(self, server: str) -> bool:
-        """Whether ``server`` is configured with ``auto_approve=True``."""
-        return any(cfg.name == server and cfg.auto_approve for cfg in self._configs)
-
-    def auto_approved_servers(self) -> tuple[str, ...]:
-        """Names of configured MCP servers with ``auto_approve=True``."""
-        return tuple(cfg.name for cfg in self._configs if cfg.auto_approve)
 
     def list_tools(
         self,

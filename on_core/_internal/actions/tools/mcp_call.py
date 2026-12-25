@@ -72,7 +72,7 @@ MCP_CALL_TOOL = Tool(
     },
     func=call_mcp_tool,
     needs_view=True,
-    capability=ToolCapability.MCP_CALL,
+    capability=ToolCapability.EXEC,
     schedule=ToolSchedule.SERIAL,
     parallel_arg="parallel",
 )

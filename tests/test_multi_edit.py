@@ -11,11 +11,7 @@ from conftest import FakeLLM
 from on_core import Engine, views
 from on_core._internal.actions.tools import PRIMARY_TOOLS, SUBAGENT_TOOLS
 from on_core._internal.actions.tools.multi_edit import MULTI_EDIT_TOOL, multi_edit_file
-from on_core._internal.guards import permissions_rules as _permission_rules
-from on_core._internal.guards.permissions_decision import (
-    build_tool_permission_request,
-    decide_tool_permission,
-)
+from on_core._internal.guards.permissions import decide_permission
 from on_core._internal.loop.tool_dispatch import validate_tool_args
 from on_core._internal.state.types import ApprovalMode, ToolCapability, ToolPermission
 from on_desktop.formatting import activity_headline, tool_summary
@@ -137,13 +133,10 @@ def test_validate_tool_args_checks_nested_multi_edit_entries(tmp_path: Path) -> 
     assert validate_tool_args(ASK_USER_TOOL, "ask_user", ask_args, ws) is None
 
 
-def test_multi_edit_tool_registration_and_permissions(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_multi_edit_tool_registration_and_permissions(tmp_path: Path) -> None:
     tools = {tool.name: tool for tool in PRIMARY_TOOLS}
     assert tools["multi_edit"] is MULTI_EDIT_TOOL
-    assert MULTI_EDIT_TOOL.capability is ToolCapability.WRITE_FILE
+    assert MULTI_EDIT_TOOL.capability is ToolCapability.WRITE
     assert MULTI_EDIT_TOOL.path_args == ("path",)
     assert any(tool.name == "multi_edit" for tool in SUBAGENT_TOOLS)
 
@@ -153,21 +146,33 @@ def test_multi_edit_tool_registration_and_permissions(
     inside.write_text("a\n", encoding="utf-8")
     outside = tmp_path / "outside.py"
     outside.write_text("a\n", encoding="utf-8")
-    monkeypatch.setattr(_permission_rules, "_default_allow_paths", lambda: ())
     edits = [{"oldString": "a", "newString": "b"}]
 
-    inside_req = build_tool_permission_request(
-        MULTI_EDIT_TOOL, {"path": str(inside), "edits": edits}, ws
-    )
     assert (
-        decide_tool_permission(inside_req, approval=ApprovalMode.PLAN).result
+        decide_permission(
+            MULTI_EDIT_TOOL,
+            {"path": str(inside), "edits": edits},
+            workspace=ws,
+            mode=ApprovalMode.PLAN,
+        ).result
         is ToolPermission.DENY
     )
-    outside_req = build_tool_permission_request(
-        MULTI_EDIT_TOOL, {"path": str(outside), "edits": edits}, ws
+    assert (
+        decide_permission(
+            MULTI_EDIT_TOOL,
+            {"path": str(inside), "edits": edits},
+            workspace=ws,
+            mode=ApprovalMode.EDIT,
+        ).result
+        is ToolPermission.ALLOW
     )
     assert (
-        decide_tool_permission(outside_req, approval=ApprovalMode.CONFIRM).result
+        decide_permission(
+            MULTI_EDIT_TOOL,
+            {"path": str(outside), "edits": edits},
+            workspace=ws,
+            mode=ApprovalMode.EDIT,
+        ).result
         is ToolPermission.CONFIRM
     )
 

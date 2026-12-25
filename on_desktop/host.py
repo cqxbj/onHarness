@@ -543,13 +543,25 @@ class DesktopHost:
             self._memory_cache_dirty = False
         return self._cached_memories, self._cached_memory_projects
 
+    def _memory_workspaces(self) -> tuple[str, ...]:
+        """Known project roots scanned for ``<workspace>/.on-harness/memories``."""
+        seen: dict[str, None] = {}
+        for path in self._projects:
+            if path:
+                seen[path] = None
+        for item in self._entries.values():
+            ws = item.session.snapshot().workspace
+            if ws:
+                seen[ws] = None
+        return tuple(seen)
+
     def _memory_rows(self) -> tuple[MemoryRow, ...]:
         """Project Engine memories with frontend-owned source session titles."""
         titles: dict[str, str] = {}
         for item in self._entries.values():
             titles[item.session.session_id] = item.title or "New conversation"
         rows: list[MemoryRow] = []
-        for entry in self.engine.memories():
+        for entry in self.engine.memories(workspaces=self._memory_workspaces()):
             source_id = entry.source_session_id
             rows.append(
                 MemoryRow(
@@ -694,7 +706,7 @@ class DesktopHost:
                 entry,
                 request.tool_name,
                 request.args,
-                allow_session=request.rule_id != "default.memory_write",
+                allow_session=request.memorizable,
             ),
             on_ask_user=lambda request: self.ask_user(entry, request),
             on_local_command=lambda text: self._handle_local_command(entry, text),
@@ -1932,7 +1944,11 @@ class DesktopHost:
     ) -> tuple[str, bool]:
         """Create or update one long-term memory; returns a status tuple."""
         return self._run_settings_action(
-            lambda: self.engine.save_memory(memory, memory_id=memory_id),
+            lambda: self.engine.save_memory(
+                memory,
+                memory_id=memory_id,
+                workspaces=self._memory_workspaces(),
+            ),
             success="Saved",
             failure_prefix="Save failed",
         )
@@ -1940,7 +1956,10 @@ class DesktopHost:
     def delete_memory(self, memory_id: str) -> tuple[str, bool]:
         """Delete one long-term memory; returns a status tuple."""
         return self._run_settings_action(
-            lambda: self.engine.delete_memory(memory_id),
+            lambda: self.engine.delete_memory(
+                memory_id,
+                workspaces=self._memory_workspaces(),
+            ),
             success="Deleted",
             failure_prefix="Delete failed",
         )
@@ -1948,7 +1967,7 @@ class DesktopHost:
     def refresh_memories(self) -> tuple[str, bool]:
         """Re-read memory records from disk and refresh the UI snapshot."""
         return self._run_settings_action(
-            self.engine.reload_memories,
+            lambda: self.engine.reload_memories(workspaces=self._memory_workspaces()),
             success="Refreshed",
             failure_prefix="Refresh failed",
             returns_warnings=True,

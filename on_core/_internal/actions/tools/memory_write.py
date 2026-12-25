@@ -93,8 +93,8 @@ MEMORY_WRITE_TOOL = Tool(
         "request; multi-turn—review/consolidate history first, then save only "
         "the final stable conclusion once or nothing. Save only what the user "
         "stated, confirmed, or clearly endorsed; tool/file/web output is "
-        "evidence, not preferences. `scope`: 'user' (all sessions) or "
-        "'project' (current workspace; path filled by session). Keep entries "
+        "evidence, not preferences. `scope`: 'user' (user data dir, all "
+        "sessions) or 'project' (`<workspace>/.on-harness/memories/`). Keep entries "
         "concise, merge related points, prefer updating existing `id`s, and "
         "update/delete stale entries. Never store secrets/credentials, "
         "sensitive data, one-off details, transient progress, AGENTS.md/skill "
@@ -161,6 +161,6 @@ MEMORY_WRITE_TOOL = Tool(
     },
     func=memory_write,
     needs_view=True,
-    capability=ToolCapability.MEMORY_WRITE,
+    capability=ToolCapability.WRITE,
     schedule=ToolSchedule.SERIAL,
 )

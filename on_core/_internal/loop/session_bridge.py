@@ -25,7 +25,7 @@ class SessionBridge:
     on_event: Callable[[SessionEvent], None] | None = None
     on_confirm: Callable[[str, dict[str, object]], Awaitable[bool | str]] = _deny_confirmation
     on_confirm_request: (
-        Callable[[str, dict[str, object], str, str, str], Awaitable[bool | str]] | None
+        Callable[[str, dict[str, object], str, str, str, bool], Awaitable[bool | str]] | None
     ) = None
     on_ask_user: Callable[[dict[str, object]], Awaitable[dict[str, object]]] | None = None
     on_local_command: Callable[[str], Awaitable[bool]] | None = None
@@ -47,10 +47,11 @@ class SessionBridge:
         reason: str = "",
         stage: str = "",
         rule_id: str = "",
+        memorizable: bool = True,
     ) -> bool | str:
         """Ask the host to approve one tool call, passing decision metadata when supported."""
         if self.on_confirm_request is not None:
-            return await self.on_confirm_request(name, args, reason, stage, rule_id)
+            return await self.on_confirm_request(name, args, reason, stage, rule_id, memorizable)
         return await self.on_confirm(name, args)
 
 
@@ -60,7 +61,7 @@ def make_session_bridge(
     on_event: Callable[[SessionEvent], None] | None = None,
     on_confirm: (Callable[[str, dict[str, object]], Awaitable[bool | str]] | None) = None,
     on_confirm_request: (
-        Callable[[str, dict[str, object], str, str, str], Awaitable[bool | str]] | None
+        Callable[[str, dict[str, object], str, str, str, bool], Awaitable[bool | str]] | None
     ) = None,
     on_ask_user: (Callable[[dict[str, object]], Awaitable[dict[str, object]]] | None) = None,
     on_local_command: Callable[[str], Awaitable[bool]] | None = None,

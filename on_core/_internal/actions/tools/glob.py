@@ -224,7 +224,7 @@ GLOB_TOOL = Tool(
         "required": ["pattern", "path"],
     },
     func=run_glob,
-    capability=ToolCapability.READ_TREE,
+    capability=ToolCapability.READ,
     schedule=ToolSchedule.PARALLEL,
     path_args=("path",),
     allow_in_subagent=True,

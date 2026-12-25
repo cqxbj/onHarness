@@ -105,7 +105,7 @@ SKILL_TOOL = Tool(
     },
     func=run_skill,
     needs_view=True,
-    capability=ToolCapability.SKILL,
+    capability=ToolCapability.READ,
     schedule=ToolSchedule.PARALLEL,
     allow_in_subagent=True,
 )

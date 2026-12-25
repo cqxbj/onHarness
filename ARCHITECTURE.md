@@ -121,7 +121,7 @@ on_core/
   events.py · views.py        # Public events & strongly typed data contracts
   _internal/                  # Private implementation (frontends must never import; strict downward-only DAG)
     loop/                     # [Rank 5] Orchestration & loop (session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge)
-    guards/                   # [Rank 4] Pure guardrails (permissions_decision / permissions_rules / permissions_store / hooks)
+    guards/                   # [Rank 4] Minimal guardrails (permissions / permissions_store / hooks)
     input/                    # [Rank 3] Input parsing & model context assembly (commands / messages / tool_schemas / prompt / agent)
     actions/                  # [Rank 2] Capabilities & actions (tools/ built-ins · mcp external tools; peer to model)
     model/                    # [Rank 2] Stateless provider adapter (llm; peer to actions)
@@ -144,7 +144,7 @@ on_core/
 Four structural invariants:
 
 1. **Strict one-way DAG**: Frontends import only from `on_core`; the seven layers depend strictly downward (`loop(5) → guards(4) → input(3) → actions(2) / model(2) → state(1) → primitives(0)`). `actions/` and `model/` are independent peers, and `input/tool_schemas.py` reads tool specs directly from `actions/tools` with zero split files and zero cycles.
-2. **Domain formats vs. low-level primitives**: Each domain module owns its own schema, validation, and store (`config`, `memory`, `skills`, `mcp`, `permissions_rules` / `permissions_store`, `session_store`), while every physical disk write routes through `primitives/persistence.py`.
+2. **Domain formats vs. low-level primitives**: Each domain module owns its own schema, validation, and store (`config`, `memory`, `skills`, `mcp`, `permissions` / `permissions_store`, `session_store`), while every physical disk write routes through `primitives/persistence.py`.
 3. **Defaults vs. live state**: `config.json` governs defaults for new sessions; `session.json` pins each chat's own state; per-session ephemeral connections never touch disk.
 4. **Pure policy vs. side effects**: Permission evaluation is pure; prompting, tool execution, and disk writes happen in upper layers.
 
@@ -210,7 +210,7 @@ same contract in Section 2 Stages 1–2.
 
 **Core idea: Implements Section 0's Tool Permission, Section 1's *side-effect safety* challenge, and the gate before `Act` in Section 2 Stage 4 — the more autonomous an agent is, the harder its permission gates, human approval, and pre-execution vetoes must hold as pure guardrails free of UI and command routing.**
 
-- **Human-in-the-Loop permission gates**: Round 1's location/weather lookups and Turn 2's read-only actions (searching cafes and checking exhibition hours) can run automatically, whereas writing `plan.md` on your Desktop (or running a shell command) mutates real files and requires graduated control rather than all-or-nothing access. Three modes (`plan` strictly read-only / `confirm` ask on writes / `auto` autonomous) combine with three policy outcomes (`ALLOW` / `CONFIRM` / `DENY`), governed by **`DENY` > `CONFIRM` > `ALLOW`**, with `plan` strictly read-only (blocking file writes, shell commands, and MCP calls).
+- **Human-in-the-Loop permission gates**: Round 1's location/weather lookups and Turn 2's read-only actions (searching cafes and checking exhibition hours) run automatically, whereas writing files outside the workspace, changing memory, running shell commands, or calling external MCP tools require graduated control. Three modes (`plan` read-only / `edit` default: reads + in-workspace file writes allowed, everything else asks / `build` allowed by default with shell `deny`/`confirm` rules) combine with three outcomes (`ALLOW` / `CONFIRM` / `DENY`) in a simple 5-step pipeline (`feature_gate` → `mode_gate` → `shell rules` → in-memory `session_allows` → `mode_default`).
 - **Pure decision vs. side effects**: Evaluating whether an action is permitted is a pure, side-effect-free function — no UI prompts, no state mutations — making rule previews and rigorous testing straightforward; triggering confirmation prompts and scoping any "allow for this session" grant to the active chat happen up in `loop/` via `session_bridge`, while `permissions.json` persists downward through `primitives/persistence.py`.
 - **Programmable pre-hooks (`hooks`)**: Beyond built-in rules, plugins can attach pre-execution checks before a tool runs (`pre_tool_use`) or before compaction (`pre_compact`) to audit or veto risky actions. Pre-hooks can veto execution cleanly, while handler failures stay strictly isolated so extensions never crash the core loop.
 
@@ -291,7 +291,7 @@ Messages
 **Core idea: Separate *what domain data looks like* from *how bytes reach disk and how OS subprocesses see the environment* — a single stdlib-only, domain-agnostic primitives layer at the very bottom of the stack.**
 
 - **Single physical write outlet (`persistence.py`)**: Defines the `.on-harness/` directory layout (`DataPaths`) and provides **crash-safe atomic write primitives** for JSON and text — writing a private temporary file (`0600` file / `0700` directory), flushing with `fsync`, and atomically swapping it into place with `os.replace` so crashes or power loss never leave half-written corrupted JSON.
-- **Shared primitives, domain-owned formats**: Every domain module above (`state/config`, `state/memory`, `state/skills`, `actions/mcp`, `guards/permissions_rules` / `guards/permissions_store`, `loop/session_store`) keeps its own schema, validation, and serialization right next to its business rules, and routes every physical write through `primitives/persistence.py` — preserving *one feature per file* while centralizing layout, permissions, and crash safety in one place.
+- **Shared primitives, domain-owned formats**: Every domain module above (`state/config`, `state/memory`, `state/skills`, `actions/mcp`, `guards/permissions` / `guards/permissions_store`, `loop/session_store`) keeps its own schema, validation, and serialization right next to its business rules, and routes every physical write through `primitives/persistence.py` — preserving *one feature per file* while centralizing layout, permissions, and crash safety in one place.
 - **Login-shell environment snapshot (`shell_env.py`)**: Packaged desktop launches often miss terminal `PATH` entries; this module probes and caches the user's login-shell environment once per process so `shell` tools and MCP subprocesses inherit a consistent environment safely.
 
 ## 5. Getting Started & Code Conventions

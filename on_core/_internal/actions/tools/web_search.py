@@ -73,7 +73,8 @@ WEB_SEARCH_TOOL = Tool(
         "required": ["query"],
     },
     func=run_web_search,
-    capability=ToolCapability.WEB,
+    capability=ToolCapability.READ,
+    requires_web=True,
     schedule=ToolSchedule.PARALLEL,
     allow_in_subagent=True,
 )

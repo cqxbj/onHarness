@@ -82,8 +82,10 @@ class Tool:
     func: ToolFunc | None = None
     # True when func takes a keyword-only ``view: SessionToolView`` parameter.
     needs_view: bool = False
-    # Capability class read by the permission decision engine.
-    capability: ToolCapability = ToolCapability.SHELL
+    # Risk class read by the permission decision engine (read / write / exec).
+    capability: ToolCapability = ToolCapability.EXEC
+    # True for tools gated by the session's web_search_enabled toggle.
+    requires_web: bool = False
     # Model-facing output cap applied by tool dispatch.
     max_output_chars: int = MAX_OUTPUT_CHARS
     # Argument names that must be absolute paths (checked by validation & policy).

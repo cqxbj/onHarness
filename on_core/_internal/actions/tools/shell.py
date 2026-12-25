@@ -157,7 +157,7 @@ SHELL_TOOL = Tool(
     },
     func=run_shell,
     needs_view=True,
-    capability=ToolCapability.SHELL,
+    capability=ToolCapability.EXEC,
     path_args=("workdir",),
     parallel_arg="parallel",
     allow_in_subagent=True,

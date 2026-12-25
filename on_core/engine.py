@@ -272,7 +272,8 @@ class Engine:
       * runtime config, connections, permissions, skills, and memories are live-safe;
         busy sessions apply config/connection changes at their operation
         boundary, permission files take effect on the next tool authorization,
-        and memory edits are visible to the next model turn
+        and memory edits take effect immediately via ``memory_search``
+        (existing sessions keep their session-start system prompt snapshot)
       * MCP server mutations require no active conversation (``service_idle``)
       * :meth:`settings_capabilities` reads the same scope gate used to enforce
         every write, so UI availability cannot drift from core policy
@@ -1273,9 +1274,10 @@ class Engine:
     ) -> tuple[str, ...]:
         """Re-read memory records from disk and return non-fatal load warnings.
 
-        Allowed while conversations run; reloaded records are visible to the
-        next model turn. Invalid or newer-schema files are skipped and
-        reported as warnings without modifying them.
+        Allowed while conversations run; existing sessions keep their
+        session-start system prompt snapshot for prompt caching and see
+        reloaded records via ``memory_search``. Invalid or newer-schema files
+        are skipped and reported as warnings without modifying them.
 
         Raises:
             RuntimeError: If the engine is not running or is terminated.
@@ -1355,9 +1357,10 @@ class Engine:
     ) -> None:
         """Delete one long-term memory permanently.
 
-        Allowed while conversations run; the memory disappears from the next
-        model turn. Already-recorded conversation history and archives are not
-        rewritten.
+        Allowed while conversations run; existing sessions keep their
+        session-start system prompt snapshot for prompt caching and stop seeing
+        deleted records in ``memory_search``. Already-recorded conversation
+        history and archives are not rewritten.
 
         Args:
             memory_id: Existing memory ID.

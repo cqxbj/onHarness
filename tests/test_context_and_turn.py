@@ -819,6 +819,10 @@ async def test_system_prompt_stays_frozen_after_start_and_agent_switch(
         created_prompt = copy.deepcopy(runtime._messages.messages[0]["content"])
         assert "cwd:" in created_prompt
         assert str(ws.resolve()) in created_prompt
+        # The frozen memory snapshot carries explicit guidance to query live
+        # memories via memory_search instead of refreshing the system prompt.
+        assert "session-start snapshot" in created_prompt
+        assert "memory_search" in created_prompt
         await session.start()
         started_prompt = runtime._messages.messages[0]["content"]
         assert started_prompt == created_prompt

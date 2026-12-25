@@ -179,36 +179,3 @@ def test_permission_decision_has_no_io_imports() -> None:
         elif isinstance(node, ast.ImportFrom):
             parts = set((node.module or "").split("."))
             assert not (forbidden & parts), node.module
-
-def test_browser_use_package_is_a_standalone_core_package() -> None:
-    """Browser Use lives in its own ``on_core/_internal_browser_use`` package.
-
-    No internal layer may import it upward; the package must stay Flet-free and
-    keep its backend logic out of the desktop frontend.
-    """
-    browser = ROOT / "on_core" / "_internal_browser_use"
-    assert (browser / "__init__.py").is_file()
-    assert not (ROOT / "on_core" / "_internal" / "browser_use").exists()
-    for path in sorted(browser.rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                assert all(
-                    not alias.name.startswith(("flet", "on_desktop"))
-                    for alias in node.names
-                ), path
-            elif isinstance(node, ast.ImportFrom):
-                mod = node.module or ""
-                assert not (mod == "flet" or mod.startswith("flet.")), path
-                assert not (mod == "on_desktop" or mod.startswith("on_desktop.")), path
-    for path in sorted((ROOT / "on_core" / "_internal").rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                assert all("_internal_browser_use" not in alias.name for alias in node.names), path
-            elif isinstance(node, ast.ImportFrom):
-                assert "_internal_browser_use" not in (node.module or ""), path

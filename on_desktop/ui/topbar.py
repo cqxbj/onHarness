@@ -97,7 +97,7 @@ def _TopBarMenu(palette: Palette, items: list[ft.Control]):
         padding=0,
         menu_position=ft.PopupMenuPosition.UNDER,
         shape=ft.RoundedRectangleBorder(radius=10),
-        tooltip="Menu · Browser Use & Settings",
+        tooltip="Menu · Settings",
         items=items,
     )
 
@@ -116,10 +116,8 @@ def TopBarView(
     sidebar_open: bool = True,
     on_toggle_sidebar: Callable[[], None] | None = None,
     on_open_settings: Callable[[], None] | None = None,
-    on_open_browser: Callable[[], None] | None = None,
     on_new_session: Callable[[], None] | None = None,
     macos_inset: bool = False,
-    full_width: bool = False,
 ):
     chat_mode = (not show_back) if is_chat is None else is_chat
     # Only show the expand button in the top bar while the sidebar is collapsed;
@@ -132,35 +130,9 @@ def TopBarView(
             on_click=on_toggle_sidebar,
         )
         if show_expand and on_toggle_sidebar is not None
-        else ft.Container(width=0 if full_width else 28)
+        else ft.Container(width=28)
     )
     menu_items: list[ft.Control] = []
-    if on_open_browser is not None:
-        menu_items.append(
-            ft.PopupMenuItem(
-                data="topbar-browser",
-                height=34,
-                on_click=lambda _e: on_open_browser(),
-                content=ft.Row(
-                    [
-                        ft.Icon(
-                            ft.Icons.AUTO_AWESOME_ROUNDED,
-                            size=15,
-                            color=palette.text_secondary,
-                        ),
-                        ft.Text(
-                            "Browser Use",
-                            size=palette.fs(12),
-                            weight=ft.FontWeight.W_500,
-                            color=palette.text,
-                        ),
-                    ],
-                    spacing=8,
-                    tight=True,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-            )
-        )
     if on_open_settings is not None:
         menu_items.append(
             ft.PopupMenuItem(
@@ -276,14 +248,14 @@ def TopBarView(
         )
 
     title_row = ft.Row(
-        width=None if full_width else content_width,
+        width=content_width,
         controls=row_items,
         spacing=10,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
     center_slot: ft.Control = ft.Container(
         content=title_row,
-        alignment=(ft.Alignment.CENTER_LEFT if full_width else ft.Alignment.CENTER),
+        alignment=ft.Alignment.CENTER,
         expand=True,
     )
     if macos_inset and not show_back:

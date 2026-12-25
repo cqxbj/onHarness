@@ -85,10 +85,15 @@ async def run_shell(
     command: str,
     workdir: str | None = None,
     timeout: int = SHELL_TIMEOUT_MS,
+    parallel: bool = False,
     *,
     view: SessionToolView,
 ) -> str:
-    """Run one shell command in the session workspace."""
+    """Run one shell command in the session workspace.
+
+    ``parallel`` is only a dispatch scheduling opt-in (the command always runs
+    in its own process group); it does not change execution behavior.
+    """
     _validate_shell_args(command, workdir)
     cwd = absolute_path(workdir) if workdir is not None else view.workspace
     if not cwd.is_dir():
@@ -108,7 +113,10 @@ SHELL_TOOL = Tool(
         "absolute paths. Prefer dedicated tools; use for tests, builds, git, "
         "package managers, etc. `workdir` (default workspace) avoids `cd`; "
         f"`timeout` is ms (default {SHELL_TIMEOUT_MS}, max "
-        f"{SHELL_TIMEOUT_MAX_MS})."
+        f"{SHELL_TIMEOUT_MAX_MS}). Set `parallel=true` only for independent "
+        "commands that can run concurrently with other parallel=true calls in "
+        "one reply; never for dependent steps or commands sharing files, "
+        "ports, or caches."
     ),
     parameters={
         "type": "object",
@@ -135,6 +143,15 @@ SHELL_TOOL = Tool(
                     f"Timeout in ms (default {SHELL_TIMEOUT_MS}, max {SHELL_TIMEOUT_MAX_MS})"
                 ),
             },
+            "parallel": {
+                "type": "boolean",
+                "description": (
+                    "Opt this command into concurrent execution with other "
+                    "parallel=true calls in the same reply (default false). "
+                    "Set true only for independent commands; leave false for "
+                    "dependent steps or commands sharing files, ports, or caches."
+                ),
+            },
         },
         "required": ["command"],
     },
@@ -142,5 +159,6 @@ SHELL_TOOL = Tool(
     needs_view=True,
     capability=ToolCapability.SHELL,
     path_args=("workdir",),
+    parallel_arg="parallel",
     allow_in_subagent=True,
 )

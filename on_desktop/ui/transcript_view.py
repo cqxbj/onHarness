@@ -14,7 +14,6 @@ import flet as ft
 
 from ..formatting import (
     activity_headline,
-    browser_display_name,
     format_elapsed,
     format_tool_args,
     preview,
@@ -61,12 +60,6 @@ def _tool_visual(name: str, palette: Palette) -> tuple[ft.IconData, str, str]:
     if name in ("write", "edit", "multi_edit"):
         return (
             ft.Icons.EDIT_NOTE_ROUNDED,
-            palette.accent,
-            palette.accent_soft,
-        )
-    if name == "browser":
-        return (
-            ft.Icons.WEB_ASSET_ROUNDED,
             palette.accent,
             palette.accent_soft,
         )
@@ -671,7 +664,7 @@ def ToolCallView(call: ToolCall, palette: Palette, preview_chars: int, divided: 
         header.extend(
             [
                 ft.Text(
-                    browser_display_name(call.name, call.args),
+                    call.name,
                     size=palette.fs(12.5),
                     weight=ft.FontWeight.W_600,
                     color=palette.text,
@@ -765,7 +758,7 @@ def _tool_detail_title(call: ToolCall, palette: Palette) -> ft.Row:
         title = str(call.args.get("description") or "Delegated task")
         subtitle = f"{call.args.get('agent') or 'explore'} · delegated task"
     else:
-        title = browser_display_name(call.name, call.args)
+        title = call.name
         subtitle = tool_summary(call.name, call.args)
     return ft.Row(
         [

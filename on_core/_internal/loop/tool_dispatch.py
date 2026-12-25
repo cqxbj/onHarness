@@ -33,7 +33,7 @@ from ..guards.permissions_rules import (
 )
 from ..input.messages import Messages, append_tool_result
 from ..state.constants import PARALLEL_TOOL_MAX, SUBAGENT_MAX_PARALLEL
-from ..state.types import ToolCall, ToolCapability, ToolPermission
+from ..state.types import ToolCall, ToolPermission
 from . import session_store as store
 from .session_bridge import SessionBridge
 
@@ -77,6 +77,21 @@ def _decide_current_permission(
     return decision, effective_rules
 
 
+def _call_opts_into_parallel(tool: Tool, call: ToolCall) -> bool:
+    """Whether one SERIAL call's arguments opt it into parallel scheduling."""
+    arg_name = tool.parallel_arg
+    if arg_name is None:
+        return False
+    raw_args = (call.get("function") or {}).get("arguments")
+    if not isinstance(raw_args, str) or not raw_args.strip():
+        return False
+    try:
+        parsed: object = json.loads(raw_args)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and parsed.get(arg_name) is True
+
+
 async def process_tool_calls(
     tool_calls: list[ToolCall],
     *,
@@ -88,9 +103,10 @@ async def process_tool_calls(
 ) -> None:
     """Execute one reply's calls in order, batching only where declared.
 
-    PARALLEL calls run concurrently in place, capped by PARALLEL_TOOL_MAX.
-    DEFERRED_BATCH calls run after ordinary tools, capped by
-    SUBAGENT_MAX_PARALLEL. Results retain the model's emitted order, and
+    PARALLEL calls and SERIAL calls that opt in through ``tool.parallel_arg``
+    (for example shell ``parallel=true``) run concurrently in place, capped by
+    PARALLEL_TOOL_MAX. DEFERRED_BATCH calls run after ordinary tools, capped
+    by SUBAGENT_MAX_PARALLEL. Results retain the model's emitted order, and
     cancellation leaves a matching tool result for every assistant call.
     """
     subagent_calls: list[tuple[int, ToolCall]] = []
@@ -102,23 +118,36 @@ async def process_tool_calls(
         answered.add(index)
         append_tool_result(messages, tool_call_id, result)
 
-    async def run_batch(batch: list[tuple[int, ToolCall]]) -> None:
+    async def run_batch(
+        batch: list[tuple[int, ToolCall]],
+        *,
+        max_concurrency: int | None = None,
+    ) -> None:
         # A failing task becomes Error text instead of aborting its batch.
         # `active_tasks` tracks the in-flight batch for cancellation salvage.
         nonlocal active_tasks
+        gate = asyncio.Semaphore(max_concurrency) if max_concurrency is not None else None
+
+        async def execute(call: ToolCall) -> tuple[str | None, str]:
+            if gate is None:
+                return await process_one_tool_call(
+                    call,
+                    tools=tools,
+                    session=session,
+                    hooks=hooks,
+                    bridge=bridge,
+                )
+            async with gate:
+                return await process_one_tool_call(
+                    call,
+                    tools=tools,
+                    session=session,
+                    hooks=hooks,
+                    bridge=bridge,
+                )
+
         active_tasks = [
-            (
-                index,
-                asyncio.create_task(
-                    process_one_tool_call(
-                        call,
-                        tools=tools,
-                        session=session,
-                        hooks=hooks,
-                        bridge=bridge,
-                    )
-                ),
-            )
+            (index, asyncio.create_task(execute(call)))
             for index, call in batch
         ]
         outcomes = await asyncio.gather(
@@ -136,10 +165,11 @@ async def process_tool_calls(
                 record(index, *outcome)
 
     async def flush_parallel() -> None:
-        while parallel_pending:
-            batch = parallel_pending[:PARALLEL_TOOL_MAX]
-            del parallel_pending[:PARALLEL_TOOL_MAX]
-            await run_batch(batch)
+        if not parallel_pending:
+            return
+        batch = list(parallel_pending)
+        parallel_pending.clear()
+        await run_batch(batch, max_concurrency=PARALLEL_TOOL_MAX)
 
     try:
         for index, call in enumerate(tool_calls):
@@ -147,7 +177,10 @@ async def process_tool_calls(
             if tool is not None and tool.schedule is ToolSchedule.DEFERRED_BATCH:
                 await flush_parallel()
                 subagent_calls.append((index, call))
-            elif tool is not None and tool.schedule is ToolSchedule.PARALLEL:
+            elif tool is not None and (
+                tool.schedule is ToolSchedule.PARALLEL
+                or _call_opts_into_parallel(tool, call)
+            ):
                 parallel_pending.append((index, call))
             else:
                 await flush_parallel()
@@ -285,10 +318,6 @@ async def authorize_tool_call(
     bridge: SessionBridge,
 ) -> str | None:
     """Evaluate permission and ask for confirmation; return denial text or None."""
-    # Browser Use sessions are fixed to auto approval and expose only the
-    # core browser tool; no coding permission rules apply.
-    if getattr(tool, "capability", None) is ToolCapability.BROWSER:
-        return None
     # 1. Normalize this tool call into one permission request.
     request = build_tool_permission_request(
         tool,

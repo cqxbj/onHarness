@@ -27,22 +27,15 @@ import flet as ft
 from flet.controls.page import KeyboardEvent, TaskFuture
 
 from on_core import (
-    BrowserSession,
     Engine,
     Session,
     events,
     views,
 )
 
-from .browser import (
-    build_clear_browser_dialog,
-    build_close_browser_dialog,
-)
 from .config import DesktopConfig, save_desktop_config
 from .formatting import (
-    format_bytes,
     format_workspace,
-    partial_tool_action,
     partial_tool_path,
     title_from_text,
     tool_target,
@@ -60,8 +53,6 @@ from .state.transcript import (
 from .state.transcript_codec import encode_transcript
 from .state.ui_state import (
     ActivitySnapshot,
-    BrowserSnapshot,
-    BrowserTab,
     MemoryRow,
     Page,
     ProjectItem,
@@ -190,33 +181,6 @@ class _SessionEntry:
     closing: bool = False
 
 
-@dataclass
-class _BrowserEntry:
-    """One standalone Browser Use conversation and its frontend run state."""
-
-    session: BrowserSession
-    transcript: Transcript
-    stream: TranscriptStream | None = None
-    busy: bool = False
-    closing: bool = False
-    activity_started: float | None = None
-    activity_last_seconds: int | None = None
-    work_finished_seconds: int | None = None
-    activity_phase: str = "Thinking"
-    activity_waiting: bool = False
-    activity_agents: set[str] = field(default_factory=set)
-    activity_tool_calls: int = 0
-    activity_agent_calls: int = 0
-    activity_model_calls: int = 0
-    activity_stream_tool: str = ""
-    activity_stream_path: str = ""
-    activity_stream_chars: int = 0
-    activity_running_tools: dict[str, tuple[str, str]] = field(default_factory=dict)
-
-
-_Entry = _SessionEntry | _BrowserEntry
-
-
 class DesktopHost:
     """Imperative lifecycle owner; one page owns several conversations."""
 
@@ -259,8 +223,6 @@ class DesktopHost:
         for entry in self._entries.values():
             self._track_project(entry.session.snapshot().workspace)
         self.composer_input: ft.TextField | None = None
-        self.browser_input: ft.TextField | None = None
-        self._browser_use_entry: _BrowserEntry | None = None
         self._persist = bool(persist)
         self._fallback_workspace = fallback_workspace
         self._startup_warnings: list[str] = [warning for warning in startup_warnings if warning]
@@ -286,8 +248,6 @@ class DesktopHost:
         self._set_desktop: Callable | None = None
         self._set_core: Callable | None = None
         self._set_seed: Callable | None = None
-        self._set_browser_transcript: Callable | None = None
-        self._set_browser_seed: Callable | None = None
         self._suggestions: Suggestions | None = None
         self._suggestions_open = False
         self._composer_text = ""
@@ -338,16 +298,12 @@ class DesktopHost:
 
     def _apply_transcript(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         mutator: Callable[[Transcript], Transcript],
     ) -> None:
         entry.transcript = mutator(entry.transcript)
-        if entry is self._browser_use_entry:
-            if self._set_browser_transcript is not None:
-                self._set_browser_transcript(lambda _t: entry.transcript)
-            return
         # Keep background turns updating stored transcript data without pushing
-        # high-frequency stream updates into Settings/Browser pages. Returning
+        # high-frequency stream updates into the Settings page. Returning
         # to chat resyncs the active transcript in close_page/switch_session.
         if (
             self._page == "chat"
@@ -396,7 +352,7 @@ class DesktopHost:
             f"Could not save session: {type(exc).__name__}: {exc}",
         )
 
-    async def _cancel_task(self, entry: _Entry) -> None:
+    async def _cancel_task(self, entry: _SessionEntry) -> None:
         """Stop queued work and wait briefly for core session idle."""
         try:
             entry.session.stop_current_turn(discard_pending=True)
@@ -404,7 +360,7 @@ class DesktopHost:
         except (Exception, asyncio.TimeoutError):  # noqa: BLE001 - shutdown continues
             return
 
-    async def _close_quietly(self, session: Session | BrowserSession) -> None:
+    async def _close_quietly(self, session: Session) -> None:
         """Close a session during cleanup without letting errors mask callers."""
         try:
             await session.close()
@@ -534,7 +490,6 @@ class DesktopHost:
             agent_name=view.agent_name,
             effort=view.reasoning_effort,
             web_search_enabled=view.web_search_enabled,
-            **self._browser_fields(),
             todos=view.todos,
             pending_inputs=entry.session.status().pending_inputs,
             # Hide usage until the conversation starts: before the first message
@@ -560,9 +515,6 @@ class DesktopHost:
     def _on_engine_change(self, domain: str) -> None:
         if domain == "memories":
             self._invalidate_memory_cache()
-        elif domain == "browser":
-            if not self._closing and self._set_ui is not None:
-                self._push(**self._browser_fields())
 
     def _invalidate_memory_cache(self) -> None:
         self._memory_cache_dirty = True
@@ -627,20 +579,13 @@ class DesktopHost:
         set_desktop: Callable,
         set_core: Callable,
         set_seed: Callable,
-        set_browser_transcript: Callable | None = None,
-        set_browser_seed: Callable | None = None,
     ) -> None:
         self._set_ui = set_ui
         self._set_transcript = set_transcript
         self._set_desktop = set_desktop
         self._set_core = set_core
         self._set_seed = set_seed
-        self._set_browser_transcript = set_browser_transcript
-        self._set_browser_seed = set_browser_seed
         self._set_transcript(lambda _t: self.active.transcript)
-        if self._browser_use_entry is not None and self._set_browser_transcript is not None:
-            entry = self._browser_use_entry
-            self._set_browser_transcript(lambda _t: entry.transcript)
 
     def after_bind(self) -> None:
         """First-render follow-up: focus the composer once a model is configured."""
@@ -660,7 +605,7 @@ class DesktopHost:
         if self._set_ui is not None:
             self._set_ui(lambda _s: self._snapshot())
 
-    def _activity_snapshot(self, entry: _Entry) -> ActivitySnapshot:
+    def _activity_snapshot(self, entry: _SessionEntry) -> ActivitySnapshot:
         if entry.activity_started is None:
             return ActivitySnapshot(
                 elapsed_seconds=entry.activity_last_seconds,
@@ -692,7 +637,7 @@ class DesktopHost:
 
     def _update_activity(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         *,
         phase: str | None = None,
         waiting: bool | None = None,
@@ -705,16 +650,12 @@ class DesktopHost:
             entry.activity_waiting = waiting
         self._push_activity_for(entry)
 
-    def _push_activity_for(self, entry: _Entry) -> None:
-        """Push live activity to the view showing this entry (chat or Browser Use)."""
-        if entry is self._browser_use_entry:
-            if self._page == "browser":
-                self._push(**self._browser_progress_fields())
-            return
+    def _push_activity_for(self, entry: _SessionEntry) -> None:
+        """Push live activity for the active conversation."""
         if entry.session.session_id == self._active_id:
             self._push_live_progress(activity=self._activity_snapshot(entry))
 
-    def _text(self, entry: _Entry, kind: str, delta: str) -> None:
+    def _text(self, entry: _SessionEntry, kind: str, delta: str) -> None:
         if entry.activity_started is not None:
             phase_changed = False
             if kind == "answer" and delta.strip():
@@ -741,7 +682,7 @@ class DesktopHost:
         if stream is not None:
             stream.emit_text(kind, delta)
 
-    def _event(self, entry: _Entry, fn: Callable[..., Transcript], *args: object) -> None:
+    def _event(self, entry: _SessionEntry, fn: Callable[..., Transcript], *args: object) -> None:
         stream = entry.stream
         if stream is not None:
             stream.emit_event(fn, *args)
@@ -759,12 +700,7 @@ class DesktopHost:
             on_local_command=lambda text: self._handle_local_command(entry, text),
         )
 
-    async def _start_browser_entry(self, entry: _Entry) -> None:
-        await entry.session.start(
-            on_event=lambda event: self._on_event(entry, event),
-        )
-
-    def _on_event(self, entry: _Entry, event: events.SessionEvent) -> None:
+    def _on_event(self, entry: _SessionEntry, event: events.SessionEvent) -> None:
         """Route one typed session event to the per-kind UI handlers."""
         match event:
             case events.TextDeltaSessionEvent(text=text):
@@ -790,32 +726,27 @@ class DesktopHost:
 
     def _on_todos(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         todos: tuple[views.TodoItemOutput, ...],
     ) -> None:
-        if entry is self._browser_use_entry:
-            self._push_activity_for(entry)
-            return
         if entry.session.session_id != self._active_id:
             return
         self._push_live_progress(todos=todos)
 
     def _on_usage(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         usage: views.ContextUsageOutput,
     ) -> None:
         if entry.activity_started is not None:
             entry.activity_model_calls += 1
-        if entry is self._browser_use_entry:
-            self._push_activity_for(entry)
-        elif entry.session.session_id == self._active_id:
+        if entry.session.session_id == self._active_id:
             self._push_live_progress(
                 usage=usage,
                 activity=self._activity_snapshot(entry),
             )
 
-    def _on_tool_stream(self, entry: _Entry, name: str, raw_args: str) -> None:
+    def _on_tool_stream(self, entry: _SessionEntry, name: str, raw_args: str) -> None:
         """Report throttled progress while a tool call's arguments stream."""
         if entry.activity_started is None:
             return
@@ -823,15 +754,13 @@ class DesktopHost:
         # a prose preamble had frozen it.
         entry.work_finished_seconds = None
         entry.activity_stream_tool = name
-        entry.activity_stream_path = (
-            partial_tool_action(raw_args) if name == "browser" else partial_tool_path(raw_args)
-        )
+        entry.activity_stream_path = partial_tool_path(raw_args)
         entry.activity_stream_chars = len(raw_args)
         self._push_activity_for(entry)
 
     def _on_tool(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         name: str,
         args: dict[str, object],
         tool_call_id: str | None,
@@ -860,7 +789,7 @@ class DesktopHost:
 
     def _on_tool_result(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         name: str,
         output: str,
         tool_call_id: str | None,
@@ -983,15 +912,10 @@ class DesktopHost:
 
     def _on_turn_started(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         user_messages: tuple[str, ...],
     ) -> None:
         if entry.closing:
-            return
-        if entry is self._browser_use_entry:
-            for text in user_messages:
-                self._event(entry, add_user, text)
-            self._set_busy(entry, True)
             return
         session = entry.session
         # Sending the first message promotes a blank draft into a real session
@@ -1009,7 +933,7 @@ class DesktopHost:
 
     def _on_turn_finished(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         cancelled: bool,
         error: str | None,
     ) -> None:
@@ -1026,9 +950,6 @@ class DesktopHost:
         if note is not None:
             self._event(entry, add_note, note)
         self._set_busy(entry, False)
-        if entry is self._browser_use_entry:
-            self._refresh()
-            return
         self._save_entry(entry)
         self._refresh()
         if entry.session.session_id == self._active_id and not self._closing:
@@ -1432,7 +1353,7 @@ class DesktopHost:
         if entry is None:
             return
         if session_id == self._active_id:
-            # Clicking the highlighted sidebar row from Browser/Settings should
+            # Clicking the highlighted sidebar row from Settings should
             # return to the conversation, not behave as a dead click.
             if self._page != "chat":
                 self.close_page()
@@ -1540,417 +1461,6 @@ class DesktopHost:
             self._push(web_search_enabled=bool(enabled))
         else:
             self._refresh()
-
-    # -- browser runtime & Browser Use -----------------------------------
-
-    def _browser_snapshot(self, *, refresh: bool = False) -> BrowserSnapshot:
-        """Project the Engine's browser status view into desktop UI state."""
-        if self._closing:
-            return BrowserSnapshot()
-        try:
-            status = (
-                self.engine.browser_refresh_status()
-                if refresh
-                else self.engine.browser_status()
-            )
-        except Exception as exc:  # noqa: BLE001 - surface failure in the panel
-            return BrowserSnapshot(error=str(exc), playwright_available=False)
-        return BrowserSnapshot(
-            installed=status.installed,
-            installing=status.installing,
-            launching=status.launching,
-            running=status.running,
-            navigating=status.navigating,
-            clearing=status.clearing,
-            chromium_version=status.chromium_version,
-            download_progress=status.download_progress,
-            download_detail=status.download_detail,
-            current_url=status.current_url,
-            current_title=status.current_title,
-            tabs=tuple(
-                BrowserTab(
-                    index=tab.index,
-                    url=tab.url,
-                    title=tab.title,
-                    active=tab.active,
-                )
-                for tab in status.tabs
-            ),
-            browsers_dir=status.browsers_dir,
-            browsers_bytes=status.browsers_bytes,
-            profile_dir=status.profile_dir,
-            profile_bytes=status.profile_bytes,
-            notice=status.notice,
-            notice_kind=status.notice_kind,
-            error=status.error,
-            playwright_available=status.playwright_available,
-        )
-
-    def _browser_fields(self) -> dict[str, object]:
-        """Snapshot fields for the Browser page and Browser Use subpage."""
-        entry = self._browser_use_entry
-        available = True
-        if entry is None:
-            return {
-                "browser": self._browser_snapshot(),
-                "browser_use_available": available,
-                "browser_use_busy": False,
-                "browser_use_configured": self.engine.status().model_configured,
-                "browser_use_connection_name": "",
-                "browser_use_model_name": "",
-                "browser_use_context_window": 300_000,
-                "browser_use_effort": "medium",
-                "browser_use_activity": ActivitySnapshot(),
-                "browser_use_usage": None,
-            }
-        view = entry.session.snapshot()
-        status = entry.session.status()
-        return {
-            "browser": self._browser_snapshot(),
-            "browser_use_available": available,
-            "browser_use_busy": entry.busy,
-            "browser_use_configured": status.model_configured,
-            "browser_use_connection_name": view.connection_name,
-            "browser_use_model_name": view.model,
-            "browser_use_context_window": entry.session.context_usage().context_window,
-            "browser_use_effort": view.reasoning_effort,
-            "browser_use_activity": self._activity_snapshot(entry),
-            "browser_use_usage": self._browser_usage(entry),
-        }
-
-    def _browser_usage(self, entry: _BrowserEntry):
-        if entry.activity_started is None and not entry.transcript.items:
-            return None
-        return entry.session.context_usage()
-
-    def _browser_progress_fields(self) -> dict[str, object]:
-        entry = self._browser_use_entry
-        if entry is None:
-            return {"browser_use_activity": ActivitySnapshot(), "browser_use_usage": None}
-        return {
-            "browser_use_activity": self._activity_snapshot(entry),
-            "browser_use_usage": self._browser_usage(entry),
-        }
-
-    def _run_browser_op(self, method_name: str, *args: object) -> None:
-        if self._closing:
-            return
-        self.page.run_task(getattr(self.engine, method_name), *args)
-
-    def browser_install(self) -> None:
-        self._run_browser_op("browser_install")
-
-    def browser_cancel_install(self) -> None:
-        self._run_browser_op("browser_cancel_install")
-
-    def browser_launch(self) -> None:
-        self._run_browser_op("browser_launch")
-
-    def browser_navigate(self, url: str) -> None:
-        self._run_browser_op("browser_navigate", url)
-
-    def browser_back(self) -> None:
-        self._run_browser_op("browser_go_back")
-
-    def browser_forward(self) -> None:
-        self._run_browser_op("browser_go_forward")
-
-    def browser_reload(self) -> None:
-        self._run_browser_op("browser_reload")
-
-    def browser_home(self) -> None:
-        self._run_browser_op("browser_navigate", "")
-
-    def browser_new_tab(self) -> None:
-        self._run_browser_op("browser_new_tab")
-
-    def browser_activate_tab(self, index: int) -> None:
-        self._run_browser_op("browser_activate_tab", index)
-
-    def browser_close_tab(self, index: int) -> None:
-        self._run_browser_op("browser_close_tab", index)
-
-    def browser_focus_window(self) -> None:
-        self._run_browser_op("browser_focus_window")
-
-    def browser_dismiss_message(self) -> None:
-        self.engine.browser_clear_messages()
-
-    async def _ensure_browser_entry(self) -> _BrowserEntry | None:
-        """Create and start the standalone in-memory Browser Use session once."""
-        if self._browser_use_entry is not None:
-            return self._browser_use_entry
-        session: BrowserSession | None = None
-        try:
-            session = self.engine.create_browser_session()
-            entry = _BrowserEntry(session=session, transcript=Transcript([]))
-            entry.stream = TranscriptStream(
-                lambda mutator, e=entry: self._apply_transcript(e, mutator)
-            )
-            await self._start_browser_entry(entry)
-        except Exception as exc:  # noqa: BLE001 - keep the app usable on failure
-            if session is not None:
-                await self._close_quietly(session)
-            if self._entries:
-                self._event(
-                    self.active,
-                    add_note,
-                    f"Could not start Browser Use: {type(exc).__name__}: {exc}",
-                )
-            return None
-        self._browser_use_entry = entry
-        if self._set_browser_transcript is not None:
-            self._set_browser_transcript(lambda _t: entry.transcript)
-        return entry
-
-    def _read_browser_input(self) -> str:
-        field = self.browser_input
-        if field is None:
-            return ""
-        return str(field.value or "").strip()
-
-    def submit_browser_use(self) -> None:
-        """Queue the Browser Use composer text on the standalone session."""
-        if self._closing:
-            return
-        entry = self._browser_use_entry
-        if entry is None:
-            return
-        text = self._read_browser_input()
-        if not text:
-            return
-        if not entry.session.status().model_configured:
-            self._event(
-                entry,
-                add_note,
-                "No model connection is configured; choose a model first.",
-            )
-            self._refresh()
-            return
-        if self._set_browser_seed is not None:
-            self._set_browser_seed(lambda s: (s[0] + 1, ""))
-        try:
-            entry.session.submit(text)
-        except Exception as exc:  # noqa: BLE001 - surface submit rejection
-            self._event(entry, add_note, f"{type(exc).__name__}: {exc}")
-        self._refresh()
-
-    def stop_browser_turn(self) -> None:
-        """Stop only the Browser Use session's current turn."""
-        entry = self._browser_use_entry
-        if entry is None or self._closing:
-            return
-        try:
-            entry.session.stop_current_turn()
-        except Exception as exc:  # noqa: BLE001 - surface stop failure
-            self._event(entry, add_note, f"Could not stop Browser Use: {exc}")
-        self._refresh()
-
-    async def new_browser_session(self) -> None:
-        """Start a fresh in-memory Browser Use session (old one is discarded)."""
-        if self._closing:
-            return
-        old = self._browser_use_entry
-        if old is not None and old.busy:
-            return
-        keep_connection = ""
-        keep_model = ""
-        keep_window: int | None = None
-        keep_effort = "medium"
-        if old is not None:
-            snap = old.session.snapshot()
-            keep_connection = snap.connection_name
-            keep_model = snap.model
-            keep_effort = snap.reasoning_effort
-            keep_window = old.session.context_usage().context_window
-            await self._close_quietly(old.session)
-            if self._browser_use_entry is old:
-                self._browser_use_entry = None
-        if self._set_browser_transcript is not None:
-            self._set_browser_transcript(lambda _t: Transcript([]))
-        if self._set_browser_seed is not None:
-            self._set_browser_seed(lambda s: (s[0] + 1, ""))
-        entry = await self._ensure_browser_entry()
-        if entry is not None:
-            if keep_connection:
-                try:
-                    entry.session.set_connection(
-                        keep_connection,
-                        model=keep_model or None,
-                        context_window=keep_window,
-                    )
-                except (RuntimeError, ValueError) as exc:
-                    self._event(
-                        entry,
-                        add_note,
-                        f"Could not restore previous model selection ({exc}); "
-                        "using the default connection.",
-                    )
-            try:
-                entry.session.set_reasoning_effort(keep_effort)
-            except ValueError as exc:
-                self._event(
-                    entry,
-                    add_note,
-                    f"Could not restore reasoning effort ({exc}); using default.",
-                )
-        self._refresh()
-
-    def set_browser_effort(self, effort: str) -> None:
-        entry = self._browser_use_entry
-        if entry is None or self._closing:
-            return
-        try:
-            entry.session.set_reasoning_effort(effort)
-        except ValueError:
-            return
-        self._refresh()
-
-    def open_browser_model_picker(self) -> None:
-        """Open the shared model picker for the standalone Browser Use session."""
-        if self._closing:
-            return
-        entry = self._browser_use_entry
-        if entry is None:
-            return
-        connections = self.engine.connections()
-        if not connections:
-            self.open_settings(panel="connection")
-            return
-        snap = entry.session.snapshot()
-        ctx_window = entry.session.context_usage().context_window
-
-        def close_picker() -> None:
-            self.page.pop_dialog()
-
-        def open_connections() -> None:
-            self.open_settings(panel="connection")
-
-        def apply_selection(
-            conn_name: str,
-            model_id: str,
-            window: int | None,
-        ) -> None:
-            try:
-                entry.session.set_connection(
-                    conn_name,
-                    model=model_id,
-                    context_window=window,
-                )
-            except (RuntimeError, ValueError) as exc:
-                self._event(entry, add_note, f"Could not switch model: {exc}")
-            self.page.pop_dialog()
-            self._refresh()
-
-        dialog = build_model_picker_dialog(
-            self._palette(),
-            page=self.page,
-            connections=connections,
-            initial_connection=snap.connection_name,
-            active_connection=snap.connection_name,
-            active_model=snap.model,
-            active_context_window=ctx_window,
-            context_window_max=self.engine.context_window_max,
-            on_list_models=lambda conn, force: self.engine.list_models(conn, force=force),
-            on_get_usage=lambda conn, force: self.engine.get_connection_usage(conn, force=force),
-            on_open_connections=open_connections,
-            on_apply=apply_selection,
-            on_close=close_picker,
-        )
-        self.page.show_dialog(dialog)
-
-    def request_close_browser(self) -> None:
-        """Close Chromium, confirming first if Browser Use is actively running."""
-        if self._closing:
-            return
-        snap = self._browser_snapshot()
-        if snap.installing or snap.clearing or snap.launching:
-            return
-        entry = self._browser_use_entry
-        if entry is None or not entry.busy:
-            self.page.run_task(self.engine.browser_close_browser)
-            return
-        closed = False
-
-        def close_dialog() -> None:
-            nonlocal closed
-            if not closed:
-                closed = True
-                self.page.pop_dialog()
-
-        def confirm() -> None:
-            close_dialog()
-            self.page.run_task(self.engine.browser_close_browser)
-
-        self.page.show_dialog(
-            build_close_browser_dialog(
-                self._palette(),
-                agent_label="Browser Use",
-                on_cancel=close_dialog,
-                on_confirm=confirm,
-            )
-        )
-
-    async def open_browser(self) -> None:
-        """Open the unified Browser Use workspace (management + conversation)."""
-        if self._closing:
-            return
-        if self._page == "browser":
-            self._refresh()
-            return
-        if self._suggestions is not None:
-            self._suggestions = None
-            self._render_dropdown()
-        await self._ensure_browser_entry()
-        self._page = "browser"
-        snap = self._browser_snapshot(refresh=True)
-        self._refresh()
-        if snap.running:
-            self.page.run_task(self.engine.browser_sync_tabs)
-
-    def open_browser_profile_folder(self) -> None:
-        """Open the managed Chromium profile directory in the OS file manager."""
-        snap = self._browser_snapshot()
-        if snap.profile_dir:
-            self._open_folder(Path(snap.profile_dir), ignore_errors=True)
-
-    def open_browser_binaries_folder(self) -> None:
-        """Open the managed Chromium binaries directory in the OS file manager."""
-        snap = self._browser_snapshot()
-        if snap.browsers_dir:
-            self._open_folder(Path(snap.browsers_dir), ignore_errors=True)
-
-    def request_clear_browser_data(self) -> None:
-        """Confirm before wiping all managed Chromium cookies, logins, and cache."""
-        if self._closing:
-            return
-        snap = self._browser_snapshot()
-        if snap.clearing or snap.installing or snap.launching:
-            return
-        entry = self._browser_use_entry
-        agent_active = bool(entry is not None and entry.busy)
-        closed = False
-
-        def close_dialog() -> None:
-            nonlocal closed
-            if not closed:
-                closed = True
-                self.page.pop_dialog()
-
-        def confirm() -> None:
-            close_dialog()
-            self.page.run_task(self.engine.browser_clear_data)
-
-        self.page.show_dialog(
-            build_clear_browser_dialog(
-                self._palette(),
-                profile_size=format_bytes(snap.profile_bytes) if snap.profile_bytes > 0 else "",
-                running=snap.running,
-                agent_active=agent_active,
-                on_cancel=close_dialog,
-                on_confirm=confirm,
-            )
-        )
 
     def set_session_connection(
         self,
@@ -2608,17 +2118,15 @@ class DesktopHost:
 
     def _set_busy(
         self,
-        entry: _Entry,
+        entry: _SessionEntry,
         busy: bool,
         *,
         phase: str = "Thinking",
     ) -> None:
         entry.busy = busy
-        if entry is not self._browser_use_entry:
-            entry.last_active_at = time.time()
+        entry.last_active_at = time.time()
         if busy:
-            if entry is not self._browser_use_entry:
-                entry.unseen = False
+            entry.unseen = False
             entry.activity_started = time.monotonic()
             entry.work_finished_seconds = None
             entry.activity_phase = phase
@@ -2643,18 +2151,13 @@ class DesktopHost:
             entry.activity_stream_chars = 0
             entry.activity_running_tools.clear()
             # A turn finishing in the background is the signal the row needs.
-            if (
-                entry is not self._browser_use_entry
-                and entry.session.session_id != self._active_id
-            ):
+            if entry.session.session_id != self._active_id:
                 entry.unseen = True
             if not self._any_entry_busy():
                 self._stop_activity_ticker()
         self._refresh()
 
     def _any_entry_busy(self) -> bool:
-        if self._browser_use_entry is not None and self._browser_use_entry.busy:
-            return True
         return any(item.busy for item in self._entries.values())
 
     def _start_activity_ticker(self) -> None:
@@ -2673,16 +2176,6 @@ class DesktopHost:
             await asyncio.sleep(1)
             if self._closing:
                 return
-            if (
-                self._browser_use_entry is not None
-                and self._browser_use_entry.busy
-                and self._page == "browser"
-            ):
-                self._push(
-                    browser_use_activity=self._activity_snapshot(
-                        self._browser_use_entry
-                    )
-                )
             if self._entries and self.active.busy:
                 self._push_live_progress(
                     activity=self._activity_snapshot(self.active)
@@ -2694,15 +2187,6 @@ class DesktopHost:
             return
         try:
             await self.composer_input.focus()
-        except Exception:  # noqa: BLE001 - focus is best-effort
-            pass
-
-    async def _focus_browser_input(self) -> None:
-        """Best-effort focus for the Browser Use composer."""
-        if self._closing or self.browser_input is None:
-            return
-        try:
-            await self.browser_input.focus()
         except Exception:  # noqa: BLE001 - focus is best-effort
             pass
 
@@ -2733,15 +2217,13 @@ class DesktopHost:
         try:
             for entry in list(self._entries.values()):
                 await self._cancel_task(entry)
-            if self._browser_use_entry is not None:
-                await self._cancel_task(self._browser_use_entry)
             # Every turn's finally already saved its entry; save once more so
             # a cancellation that raced the save still leaves stable state.
             for entry in list(self._entries.values()):
                 self._save_entry(entry)
         finally:
-            # Always release engine sessions, the browser runtime, provider
-            # clients, and MCP transports even if cancellation/save failed.
+            # Always release engine sessions, provider clients, and MCP
+            # transports even if cancellation/save failed.
             try:
                 await self.engine.shutdown()
             except BaseException:  # noqa: BLE001 - best-effort cleanup

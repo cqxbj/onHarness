@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ...state.types import ToolCapability
-from ._base import Tool, absolute_path
+from ._base import Tool, ToolSchedule, absolute_path
 from ._lines import BinaryFile, ScanCancelled, iter_file_lines
 
 GREP_DEFAULT_LIMIT = 100  # default max matching lines returned by grep
@@ -298,6 +298,7 @@ GREP_TOOL = Tool(
     },
     func=run_grep,
     capability=ToolCapability.READ_TREE,
+    schedule=ToolSchedule.PARALLEL,
     path_args=("path",),
     allow_in_subagent=True,
 )

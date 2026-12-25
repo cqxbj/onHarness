@@ -41,8 +41,8 @@ def default_agent_profiles(
             approval=ApprovalMode.AUTO,
             description=(
                 "Autonomous implementation: permitted tools, shell commands, "
-                "MCP calls, and outside-workspace targets run automatically "
-                "unless configured ask/deny shell rules apply."
+                "and external actions run automatically unless configured "
+                "ask/deny shell rules apply."
             ),
         ),
         "confirm": AgentProfile(
@@ -50,9 +50,11 @@ def default_agent_profiles(
             max_steps=max_steps,
             approval=ApprovalMode.CONFIRM,
             description=(
-                "Implementation: in-workspace file tools run automatically; "
-                "shell commands, MCP calls, and outside-workspace targets "
-                "require confirmation."
+                "Implementation with confirmation: read-only tools, "
+                "in-workspace file edits, and temp/cache files run "
+                "automatically; shell commands and external actions ask "
+                "before running (session allows and pre-approved external "
+                "calls can skip later asks)."
             ),
         ),
         "plan": AgentProfile(

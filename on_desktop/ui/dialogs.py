@@ -99,7 +99,7 @@ def _modal_dialog(
     )
 
 
-# Public modal primitives shared by feature subpackages (e.g. on_desktop.browser).
+# Public modal primitives shared by feature subpackages.
 outlined_button = _outlined_button
 filled_button = _filled_button
 modal_dialog = _modal_dialog

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-Page = Literal["chat", "browser", "settings"]
+Page = Literal["chat", "settings"]
 
 
 @dataclass(frozen=True)
@@ -56,42 +56,6 @@ class ProjectItem:
     raw_path: str = ""
     active: bool = False
     sessions: tuple[SessionTab, ...] = ()
-
-
-@dataclass(frozen=True)
-class BrowserTab:
-    """One open tab inside the managed Chromium browser."""
-
-    index: int
-    url: str
-    title: str = ""
-    active: bool = False
-
-
-@dataclass(frozen=True)
-class BrowserSnapshot:
-    """Immutable view state for the managed Chromium browser panel."""
-
-    installed: bool = False
-    installing: bool = False
-    launching: bool = False
-    running: bool = False
-    navigating: bool = False
-    clearing: bool = False
-    chromium_version: str = ""
-    download_progress: float | None = None
-    download_detail: str = ""
-    current_url: str = ""
-    current_title: str = ""
-    tabs: tuple[BrowserTab, ...] = ()
-    browsers_dir: str = ""
-    browsers_bytes: int = 0
-    profile_dir: str = ""
-    profile_bytes: int = 0
-    notice: str = ""
-    notice_kind: str = "success"  # "success" | "info" | "warning"
-    error: str = ""
-    playwright_available: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,17 +123,6 @@ class UiState:
     mcp_servers: tuple[Any, ...] = ()
     mcp_config_path: str = ""
     permissions: Any | None = None
-    browser: BrowserSnapshot = BrowserSnapshot()
-    # Standalone Browser Use page state.
-    browser_use_available: bool = True
-    browser_use_busy: bool = False
-    browser_use_configured: bool = False
-    browser_use_connection_name: str = ""
-    browser_use_model_name: str = ""
-    browser_use_context_window: int = 300_000
-    browser_use_effort: str = "medium"
-    browser_use_activity: ActivitySnapshot = ActivitySnapshot()
-    browser_use_usage: Any | None = None
 
 
 @dataclass(frozen=True)

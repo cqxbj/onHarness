@@ -7,7 +7,7 @@ import asyncio
 from ...state import skills as _skills
 from ...state.constants import READ_DEFAULT_LIMIT
 from ...state.types import ToolCapability
-from ._base import SessionToolView, Tool
+from ._base import SessionToolView, Tool, ToolSchedule
 
 SKILL_TOOL_NAME = "skill"
 
@@ -106,5 +106,6 @@ SKILL_TOOL = Tool(
     func=run_skill,
     needs_view=True,
     capability=ToolCapability.SKILL,
+    schedule=ToolSchedule.PARALLEL,
     allow_in_subagent=True,
 )

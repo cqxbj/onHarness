@@ -56,17 +56,16 @@ development.*
 +----------------------------------------------------------+
 ```
 
-`on_core` is UI-agnostic and exposes `Engine`, `Session`, `BrowserSession`,
-`events`, `views`, and `__version__` from its root package. It runs a local
-persisted engine (per-session ephemeral connections remain available for
-one-off API keys); internal code lives under `on_core/_internal` and
-`on_core/_internal_browser_use`. See [ARCHITECTURE.md](ARCHITECTURE.md) or
-[ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md) for details.
+`on_core` is UI-agnostic and exposes `Engine`, `Session`, `events`, `views`,
+and `__version__` from its root package. It runs a local persisted engine
+(per-session ephemeral connections remain available for one-off API keys);
+internal code lives under `on_core/_internal`. See [ARCHITECTURE.md](ARCHITECTURE.md)
+or [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md) for details.
 
 ## Features
 
 - **Agent loop & tools.** Streaming agent loop with file, shell, web, todo,
-  skill, memory, MCP, subagent, and browser tools.
+  skill, memory, MCP, and subagent tools.
 - **Modes & permissions.** Plan (read-only), confirm (asks before shell, MCP,
   and outside-workspace actions), and auto (runs unless an ask/deny shell rule
   applies).
@@ -76,8 +75,7 @@ one-off API keys); internal code lives under `on_core/_internal` and
   hooks.
 - **MCP & web access.** External MCP servers and opt-in web search/fetch.
 - **Desktop UI & persistence.** Multi-conversation desktop app with streaming
-  transcript, settings, atomic JSON session persistence, and a standalone
-  temporary Browser Use workspace.
+  transcript, settings, and atomic JSON session persistence.
 
 ## Getting started
 
@@ -95,7 +93,7 @@ in `permissions.json`.
 
 Runtime data lives in `.on-harness/` (or the platform user directory in
 packaged builds): `config.json`, `desktop.json`, `mcp.json`, `permissions.json`,
-`memories/`, `skills/`, `sessions/`, `browsers/`, and `browser-profile/`.
+`memories/`, `skills/`, and `sessions/`.
 
 ## License
 

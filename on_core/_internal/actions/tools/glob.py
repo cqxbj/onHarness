@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 from ...state.types import ToolCapability
-from ._base import Tool, absolute_path
+from ._base import Tool, ToolSchedule, absolute_path
 
 GLOB_DEFAULT_LIMIT = 100  # default max files returned by glob
 # A result page never needs more than this; larger requests are clamped so a
@@ -225,6 +225,7 @@ GLOB_TOOL = Tool(
     },
     func=run_glob,
     capability=ToolCapability.READ_TREE,
+    schedule=ToolSchedule.PARALLEL,
     path_args=("path",),
     allow_in_subagent=True,
 )

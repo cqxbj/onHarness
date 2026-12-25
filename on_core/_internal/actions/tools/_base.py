@@ -23,11 +23,15 @@ ToolFunc = Callable[..., Awaitable[str]]
 class ToolSchedule(str, Enum):
     """Scheduling policy for calls in one assistant reply."""
 
+    # Side-effectful or interactive tools run in emitted order, one at a time.
     SERIAL = "serial"
+    # Deferred until after ordinary tools, then run in bounded parallel batches.
     DEFERRED_BATCH = "deferred"
-    # Read-only calls that may run concurrently with each other. They execute
-    # in place (not deferred after serial tools) and their results are recorded
-    # in the model's emitted order. Only side-effect-free tools should use it.
+    # Side-effect-free read-only calls that may run concurrently with each
+    # other. They execute in place (not deferred after serial tools) and their
+    # results are recorded in the model's emitted order. Only read-only tools
+    # should use it; writes, shell, and stateful tools stay SERIAL so the
+    # model's emitted order remains a real ordering guarantee.
     PARALLEL = "parallel"
 
 
@@ -86,6 +90,10 @@ class Tool:
     path_args: tuple[str, ...] = ()
     # Turn-loop scheduling policy for one assistant reply's tool calls.
     schedule: ToolSchedule = ToolSchedule.SERIAL
+    # Optional boolean argument name that opts a SERIAL call into parallel
+    # scheduling for this reply (e.g. shell `parallel=true`). Only independent
+    # calls should set it; results still follow the model's emitted order.
+    parallel_arg: str | None = None
     # Whether child subagent sessions receive this tool automatically.
     allow_in_subagent: bool = False
     # Optional extra validator called after generic schema checks and before

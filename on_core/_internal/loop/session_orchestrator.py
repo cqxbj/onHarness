@@ -1066,6 +1066,7 @@ class SessionOrchestrator:
             self.startup_skill_index,
             self.project_instructions,
             memories=memories,
+            workspace=str(self.workspace),
         )
 
     def _render_agent_status(self) -> str:

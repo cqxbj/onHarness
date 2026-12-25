@@ -8,13 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
-from .browser.formatting import (
-    browser_action_label,
-    browser_action_summary,
-    browser_action_target,
-)
 from .state.ui_state import ActivitySnapshot
 
 
@@ -82,8 +76,6 @@ def tool_summary(name: str, args: dict[str, Any]) -> str:
     if name == "mcp_list":
         parts = [f"{k}={args[k]}" for k in ("server", "tool", "query") if args.get(k)]
         return " · ".join(parts) if parts else "all servers"
-    if name == "browser":
-        return browser_action_summary(args)
     path = args.get("path")
     path_text = _short_path(str(path)) if path else ""
     if name in ("read", "list"):
@@ -252,18 +244,8 @@ def format_tool_args(args: dict[str, Any]) -> str:
         return repr(args)
 
 
-def browser_display_name(name: str, args: dict[str, Any]) -> str:
-    """Human-readable card title for ``browser`` tool calls."""
-    if name == "browser":
-        action = str(args.get("action") or "").strip()
-        if action:
-            return f"browser · {browser_action_label(action)}"
-    return name
-
-
-# Partial JSON path/action extraction while a tool call's arguments stream in.
+# Partial JSON path extraction while a tool call's arguments stream in.
 _PARTIAL_PATH_RE = re.compile(r'"path"\s*:\s*"((?:[^"\\]|\\.)*)"')
-_PARTIAL_ACTION_RE = re.compile(r'"action"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
 def partial_tool_path(raw_args: str) -> str:
@@ -281,28 +263,12 @@ def partial_tool_path(raw_args: str) -> str:
     return _short_path(str(value), 34)
 
 
-def partial_tool_action(raw_args: str) -> str:
-    """Best-effort ``action`` from in-flight JSON browser tool arguments."""
-    match = _PARTIAL_ACTION_RE.search(raw_args[:1024])
-    if match is None:
-        return ""
-    raw = match.group(1)
-    try:
-        value = json.loads(f'"{raw}"')
-    except ValueError:
-        value = raw
-    return truncate(str(value).strip(), 24)
-
-
 def tool_target(name: str, args: dict[str, Any]) -> str:
     """Short human target for a running tool (path, command, task)."""
     if name == "subagent":
         return truncate(str(args.get("description") or "Delegated task"), 34)
     if name == "shell":
         return truncate(str(args.get("command") or ""), 34)
-    if name == "browser":
-        target = browser_action_target(args)
-        return truncate(target, 38) if target else ""
     if name in ("glob", "grep"):
         pattern = str(args.get("pattern") or "")
         path = args.get("path")
@@ -346,8 +312,6 @@ def activity_headline(activity: ActivitySnapshot) -> tuple[str, str]:
             label = f"Writing {path or 'file'}"
         elif tool in ("edit", "multi_edit"):
             label = f"Editing {path or 'file'}"
-        elif tool == "browser":
-            label = f"Browser · {browser_action_label(path)}" if path else "Using browser"
         else:
             label = f"Preparing {tool}" + (f" {path}" if path else "")
         detail = (
@@ -369,16 +333,6 @@ TITLE_MAX_CHARS = 52
 def title_from_text(text: str) -> str:
     """The one tab-title rule: flattened to a single line, bounded length."""
     return text.replace("\n", " ")[:TITLE_MAX_CHARS]
-
-
-def display_browser_host(url: str) -> str:
-    """Short host label for the browser top bar subtitle."""
-    parsed = urlparse(url or "")
-    if parsed.netloc:
-        return parsed.netloc.removeprefix("www.")
-    if parsed.scheme == "file" and parsed.path:
-        return parsed.path.rsplit("/", 1)[-1] or "local file"
-    return url or "Chromium"
 
 
 def format_workspace(workspace: Path | str) -> str:

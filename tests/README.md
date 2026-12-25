@@ -17,8 +17,7 @@ Focused, deterministic, offline tests covering `on_core` and `on_desktop`
 | `test_llm.py` | Streaming chunk assembly, DeepSeek reasoning replay, transient retry & `Retry-After`, retired HTTP client draining |
 | `test_tools_and_safety.py` | `read`/`write`/`edit`/`glob`/`grep`, CRLF, edit errors, output spill, shell timeout, `web_fetch` SSRF/redirect/downgrade guards |
 | `test_multi_edit.py` | `multi_edit` ordering/atomicity/CRLF, nested arg validation, plan/path permissions, desktop summary/transcript/approval adaptation |
-| `test_host_tools.py` | Removed host-tool API guard; standalone Browser Use session ownership, minimal surface, and browser-tool pipeline |
-| `test_browser_tools.py` | Unified `browser` tool over managed Chromium (fake Playwright page): action validation/dispatch, URL gates, snapshot paging, refs, interactions, tabs, history/reload, errors, UI summaries |
+| `test_host_tools.py` | Removed host-tool API guard |
 | `test_extensions.py` | Hooks (veto, prepend, error ring, remove), Memory (`user`/`project`, dedup, `subscribe()`), Skills (override, separate data dirs), MCP spec/meta-tools/permissions |
 | `test_desktop_host.py` | `DesktopHost` with `Engine()`, memory cache invalidation, `AskUser`/`Confirm` modal serialization, `transcript_codec` round-trip |
 

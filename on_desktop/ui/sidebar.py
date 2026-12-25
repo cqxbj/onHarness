@@ -8,7 +8,6 @@ sessions.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import flet as ft
 
@@ -629,136 +628,6 @@ def _macos_chrome_strip(
 
 
 @ft.component
-def _BrowserFooter(
-    palette: Palette,
-    *,
-    selected: bool,
-    on_click: Callable[[], None],
-    browser_snapshot: Any | None = None,
-):
-    """Independent Browser Use entry in the sidebar utility dock."""
-    hovered, hover = _use_hover()
-    active_bg = palette.surface_raised if palette.is_dark else palette.surface
-    installing = bool(getattr(browser_snapshot, "installing", False))
-    running = bool(getattr(browser_snapshot, "running", False))
-    installed = bool(getattr(browser_snapshot, "installed", True))
-    tabs = tuple(getattr(browser_snapshot, "tabs", ()) or ())
-    progress = getattr(browser_snapshot, "download_progress", None)
-
-    row_items: list[ft.Control] = [
-        ft.Icon(
-            ft.Icons.AUTO_AWESOME_ROUNDED,
-            size=15.5,
-            color=palette.accent if selected else palette.text_secondary,
-        ),
-        ft.Text(
-            "Browser Use",
-            size=palette.fs(12.5),
-            weight=ft.FontWeight.W_600 if selected else ft.FontWeight.W_500,
-            color=palette.text if selected else palette.text_secondary,
-            expand=True,
-        ),
-    ]
-    tooltip = "Open Browser Use"
-    if browser_snapshot is not None:
-        if installing:
-            pct = (
-                f"{int(round(progress * 100))}%"
-                if isinstance(progress, (int, float)) and progress > 0
-                else ""
-            )
-            row_items.append(
-                ft.Row(
-                    [
-                        ft.ProgressRing(
-                            width=11,
-                            height=11,
-                            stroke_width=1.6,
-                            color=palette.accent,
-                        ),
-                        *(
-                            [
-                                ft.Text(
-                                    pct,
-                                    size=palette.fs(10.5),
-                                    color=palette.accent,
-                                    weight=ft.FontWeight.W_600,
-                                )
-                            ]
-                            if pct
-                            else []
-                        ),
-                    ],
-                    spacing=5,
-                    tight=True,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                )
-            )
-            tooltip = f"Downloading Chromium… {pct}".strip()
-        elif running:
-            row_items.append(
-                ft.Row(
-                    [
-                        ft.Container(
-                            width=6,
-                            height=6,
-                            border_radius=3,
-                            bgcolor=palette.green,
-                        ),
-                        *(
-                            [
-                                ft.Text(
-                                    str(len(tabs)),
-                                    size=palette.fs(10.5),
-                                    color=palette.text_tertiary,
-                                    weight=ft.FontWeight.W_600,
-                                )
-                            ]
-                            if tabs
-                            else []
-                        ),
-                    ],
-                    spacing=5,
-                    tight=True,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                )
-            )
-            count = len(tabs)
-            tooltip = (
-                f"Browser Use · {count} open {'tab' if count == 1 else 'tabs'}"
-                if count
-                else "Browser Use · running"
-            )
-        elif not installed:
-            playwright_ok = bool(getattr(browser_snapshot, "playwright_available", True))
-            tooltip = (
-                "Open Browser Use (Playwright not installed)"
-                if not playwright_ok
-                else "Open Browser Use (download Chromium)"
-            )
-
-    return ft.Container(
-        data="open-browser-use",
-        content=ft.Row(
-            row_items,
-            spacing=9,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        bgcolor=(active_bg if selected else palette.surface_hover if hovered else "transparent"),
-        border=ft.Border.all(
-            1, palette.border_strong if selected else "transparent"
-        ),
-        border_radius=RADIUS_CONTROL,
-        padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-        animate=HOVER_ANIM,
-        tooltip=tooltip,
-        on_hover=hover,
-        on_click=lambda _e: on_click(),
-        ink=True,
-    )
-
-
-@ft.component
 def _SettingsFooter(
     palette: Palette,
     *,
@@ -821,8 +690,6 @@ def SidebarView(
     *,
     version: str = "",
     settings_selected: bool,
-    browser_selected: bool = False,
-    browser_snapshot: Any | None = None,
     projects: tuple[ProjectItem, ...] = (),
     sessions: tuple[SessionTab, ...] = (),
     active_workspace_path: str = "",
@@ -831,7 +698,6 @@ def SidebarView(
     on_create_project: Callable[[], None] | None = None,
     on_remove_project: Callable[[str], None] | None = None,
     on_reveal_project: Callable[[str], None] | None = None,
-    on_browser: Callable[[], None] | None = None,
     on_settings: Callable[[], None],
     on_select_session: Callable[[str], None],
     on_close_session: Callable[[str], None],
@@ -964,24 +830,14 @@ def SidebarView(
         if macos_inset
         else [_brand_header(palette, on_toggle_sidebar)]
     )
-    footer_items: list[ft.Control] = []
-    if on_browser is not None:
-        footer_items.append(
-            _BrowserFooter(
-                palette,
-                selected=browser_selected,
-                browser_snapshot=browser_snapshot,
-                on_click=on_browser,
-            )
-        )
-    footer_items.append(
+    footer_items: list[ft.Control] = [
         _SettingsFooter(
             palette,
             version=version,
             selected=settings_selected,
             on_click=on_settings,
         )
-    )
+    ]
     return ft.Container(
         width=SIDEBAR_WIDTH,
         bgcolor=palette.sidebar,

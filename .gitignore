@@ -14,7 +14,7 @@ __pycache__/
 # OS metadata
 .DS_Store
 
-# Local runtime data (config, sessions, Chromium, memories, skills, etc.)
+# Local runtime data (config, sessions, memories, skills, etc.)
 /.on-harness/
 
 # Build and packaging outputs

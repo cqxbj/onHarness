@@ -76,7 +76,6 @@ class ToolCapability(str, Enum):
     MEMORY_WRITE = "memory_write"
     MCP_READ = "mcp_read"
     MCP_CALL = "mcp_call"
-    BROWSER = "browser"
 
 
 class ToolPermission(str, Enum):

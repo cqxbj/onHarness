@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from ...state.constants import SUBAGENT_MAX_PARALLEL
 from ...state.types import DEFAULT_SUBAGENT_DESCRIPTIONS, ToolCapability
 from ._base import SessionToolView, Tool, ToolSchedule
 
@@ -53,10 +52,10 @@ SUBAGENT_TOOL = Tool(
     name=SUBAGENT_TOOL_NAME,
     description=(
         "Read-only. Delegate a focused, self-contained task to an independent "
-        "subagent. For independent tasks emit multiple calls in one response "
-        f"(up to {SUBAGENT_MAX_PARALLEL} concurrent); do not mix with ordinary "
-        f"tool calls. Agents: {_SUBAGENT_CHOICES}. Final report is returned as "
-        "the tool result."
+        "subagent. For independent tasks emit multiple calls in one response; "
+        "they run in concurrent batches after ordinary tools. Do not mix with "
+        f"ordinary tool calls. Agents: {_SUBAGENT_CHOICES}. Final report is "
+        "returned as the tool result."
     ),
     parameters={
         "type": "object",

@@ -170,8 +170,313 @@ async def test_multiple_none_id_tool_calls_each_get_matching_result(tmp_path: Pa
             await session.close()
 
     assert len(tool_results) == 2
-    assert "alpha" in tool_results[0].result
-    assert "beta" in tool_results[1].result
+    # Parallel read results may arrive as events in completion order; the
+    # history messages still follow the model's emitted order.
+    assert any("alpha" in result.result for result in tool_results)
+    assert any("beta" in result.result for result in tool_results)
+    tool_messages = [
+        m.get("content") for m in fake.requests[1] if m.get("role") == "tool"
+    ]
+    assert "alpha" in str(tool_messages[0])
+    assert "beta" in str(tool_messages[1])
+
+
+def test_read_only_tools_are_parallel_while_mutating_tools_stay_serial() -> None:
+    from on_core._internal.actions.tools import ToolSchedule
+
+    tools = {tool.name: tool for tool in PRIMARY_TOOLS}
+    parallel = {
+        "read",
+        "glob",
+        "grep",
+        "skill",
+        "mcp_list",
+        "web_search",
+        "web_fetch",
+        "memory_search",
+    }
+    serial = {
+        "edit",
+        "multi_edit",
+        "write",
+        "shell",
+        "todo",
+        "memory_write",
+        "mcp_call",
+        "ask_user",
+    }
+    assert {
+        name for name, tool in tools.items() if tool.schedule is ToolSchedule.PARALLEL
+    } == parallel
+    assert {
+        name for name, tool in tools.items() if tool.schedule is ToolSchedule.SERIAL
+    } == serial
+    assert tools["shell"].parallel_arg == "parallel"
+    assert tools["mcp_call"].parallel_arg == "parallel"
+    assert tools["subagent"].schedule is ToolSchedule.DEFERRED_BATCH
+
+
+async def test_read_only_calls_run_concurrently_and_keep_emitted_order(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from on_core._internal.actions.tools.read import READ_TOOL
+    from on_core._internal.state.constants import PARALLEL_TOOL_MAX
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    names = ("a", "b", "c", "d", "e", "f")
+    paths = []
+    for name in names:
+        path = ws / f"{name}.txt"
+        path.write_text(name, encoding="utf-8")
+        paths.append(path)
+
+    active = 0
+    peak = 0
+
+    async def slow_read(path: str) -> str:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.03)
+        finally:
+            active -= 1
+        return f"read:{Path(path).name}"
+
+    fake = FakeLLM(
+        [
+            (
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call-{name}",
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "arguments": json.dumps({"path": str(path)}),
+                            },
+                        }
+                        for name, path in zip(names, paths)
+                    ],
+                },
+                {"prompt_tokens": 50, "completion_tokens": 10},
+                "tool_calls",
+            ),
+            (
+                {"role": "assistant", "content": "read all"},
+                {"prompt_tokens": 80, "completion_tokens": 5},
+                "stop",
+            ),
+        ]
+    )
+
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
+        )
+        session = engine.create_session(ws)
+        runtime = session._session_orchestrator
+        runtime.tools["read"] = replace(READ_TOOL, func=slow_read)
+        runtime.llm_client = fake
+        await session.start()
+        try:
+            assert await session.submit("read all") == "read all"
+        finally:
+            await session.close()
+
+    assert peak == PARALLEL_TOOL_MAX
+    tool_contents = [
+        m.get("content") for m in fake.requests[1] if m.get("role") == "tool"
+    ]
+    assert tool_contents == [f"read:{name}.txt" for name in names]
+
+
+async def test_mutating_tools_stay_serial_when_emitted_together(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from on_core._internal.actions.tools.edit import WRITE_TOOL
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    names = ("a", "b")
+    paths = [ws / f"{name}.txt" for name in names]
+
+    active = 0
+    peak = 0
+
+    async def slow_write(path: str, content: str) -> str:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.02)
+        finally:
+            active -= 1
+        return f"wrote:{Path(path).name}:{content}"
+
+    fake = FakeLLM(
+        [
+            (
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call-{name}",
+                            "type": "function",
+                            "function": {
+                                "name": "write",
+                                "arguments": json.dumps(
+                                    {"path": str(path), "content": name}
+                                ),
+                            },
+                        }
+                        for name, path in zip(names, paths)
+                    ],
+                },
+                {"prompt_tokens": 50, "completion_tokens": 10},
+                "tool_calls",
+            ),
+            (
+                {"role": "assistant", "content": "wrote all"},
+                {"prompt_tokens": 80, "completion_tokens": 5},
+                "stop",
+            ),
+        ]
+    )
+
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
+        )
+        session = engine.create_session(ws)
+        runtime = session._session_orchestrator
+        runtime.tools["write"] = replace(WRITE_TOOL, func=slow_write)
+        runtime.llm_client = fake
+        await session.start()
+        try:
+            assert await session.submit("write both") == "wrote all"
+        finally:
+            await session.close()
+
+    assert peak == 1
+    tool_contents = [
+        m.get("content") for m in fake.requests[1] if m.get("role") == "tool"
+    ]
+    assert tool_contents == [f"wrote:{name}.txt:{name}" for name in names]
+
+
+async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from on_core._internal.actions.tools.shell import SHELL_TOOL
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    active = 0
+    peak = 0
+
+    async def slow_shell(
+        command: str,
+        workdir: str | None = None,
+        timeout: int = 120000,
+        parallel: bool = False,
+        *,
+        view,
+    ) -> str:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.03)
+        finally:
+            active -= 1
+        return f"shell:{command}:{parallel}"
+
+    def shell_call(call_id: str, command: str, parallel: bool | None) -> dict[str, object]:
+        args: dict[str, object] = {"command": command}
+        if parallel is not None:
+            args["parallel"] = parallel
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "shell", "arguments": json.dumps(args)},
+        }
+
+    fake = FakeLLM(
+        [
+            (
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        shell_call("c1", "first", True),
+                        shell_call("c2", "second", True),
+                    ],
+                },
+                {"prompt_tokens": 50, "completion_tokens": 10},
+                "tool_calls",
+            ),
+            (
+                {"role": "assistant", "content": "parallel done"},
+                {"prompt_tokens": 80, "completion_tokens": 5},
+                "stop",
+            ),
+            (
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        shell_call("c3", "third", None),
+                        shell_call("c4", "fourth", None),
+                    ],
+                },
+                {"prompt_tokens": 50, "completion_tokens": 10},
+                "tool_calls",
+            ),
+            (
+                {"role": "assistant", "content": "serial done"},
+                {"prompt_tokens": 80, "completion_tokens": 5},
+                "stop",
+            ),
+        ]
+    )
+
+    async with Engine() as engine:
+        engine.save_connection(
+            views.ConnectionInput(name="c", api_key="k", default_model="m")
+        )
+        session = engine.create_session(ws)
+        runtime = session._session_orchestrator
+        runtime.tools["shell"] = replace(SHELL_TOOL, func=slow_shell)
+        runtime.llm_client = fake
+        await session.start()
+        session.switch_agent("auto")
+        try:
+            assert await session.submit("parallel") == "parallel done"
+            assert peak == 2
+            peak = 0
+            assert await session.submit("serial") == "serial done"
+        finally:
+            await session.close()
+
+    assert peak == 1
+    first_results = [
+        m.get("content") for m in fake.requests[1] if m.get("role") == "tool"
+    ]
+    assert first_results == ["shell:first:True", "shell:second:True"]
+    all_results = [
+        m.get("content") for m in fake.requests[3] if m.get("role") == "tool"
+    ]
+    assert all_results[-2:] == ["shell:third:False", "shell:fourth:False"]
 
 
 async def test_completed_todos_clear_at_next_turn_and_emit_typed_event(tmp_path: Path) -> None:
@@ -512,6 +817,8 @@ async def test_system_prompt_stays_frozen_after_start_and_agent_switch(
         session = engine.create_session(ws)
         runtime = session._session_orchestrator
         created_prompt = copy.deepcopy(runtime._messages.messages[0]["content"])
+        assert "cwd:" in created_prompt
+        assert str(ws.resolve()) in created_prompt
         await session.start()
         started_prompt = runtime._messages.messages[0]["content"]
         assert started_prompt == created_prompt

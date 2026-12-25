@@ -38,7 +38,6 @@ SettingsDomain = Literal[
     "skills",
     "memories",
     "mcp",
-    "browser",
 ]
 
 
@@ -119,42 +118,6 @@ class SettingsCapabilitiesOutput:
     skills: bool
     mcp_servers: bool
     memories: bool
-
-
-@dataclass(frozen=True, slots=True)
-class BrowserTabOutput:
-    """One open tab inside the managed Chromium browser."""
-
-    index: int
-    url: str
-    title: str = ""
-    active: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class BrowserStatusOutput:
-    """Read-only state of the Engine-owned managed Chromium browser."""
-
-    installed: bool = False
-    installing: bool = False
-    launching: bool = False
-    running: bool = False
-    navigating: bool = False
-    clearing: bool = False
-    chromium_version: str = ""
-    download_progress: float | None = None
-    download_detail: str = ""
-    current_url: str = ""
-    current_title: str = ""
-    tabs: tuple[BrowserTabOutput, ...] = ()
-    browsers_dir: str = ""
-    browsers_bytes: int = 0
-    profile_dir: str = ""
-    profile_bytes: int = 0
-    notice: str = ""
-    notice_kind: str = "success"
-    error: str = ""
-    playwright_available: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,15 +277,6 @@ class SessionSnapshotOutput:
     web_search_enabled: bool
     approval_mode: ApprovalMode
     todos: tuple[TodoItemOutput, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class BrowserSessionSnapshotOutput:
-    """Read-only live settings of a standalone Browser Use session."""
-
-    connection_name: str
-    model: str
-    reasoning_effort: ReasoningEffort
 
 
 @dataclass(frozen=True, slots=True)

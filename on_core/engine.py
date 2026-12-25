@@ -12,12 +12,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
 
 from . import _internal, events, views
-from . import _internal_browser_use as _browser_pkg
 from . import version as _version
-from .browser_session import BrowserSession
 from .session import Session
 
 # Internal modules used by this public facade (see on_core/_internal/__init__.py).
@@ -176,48 +173,6 @@ def _permission_decision_view(
         stage=decision.stage,
         reason=decision.reason,
         rule_id=decision.rule_id,
-    )
-
-
-def _browser_tab_view(tab: _browser_pkg.BrowserTabState) -> views.BrowserTabOutput:
-    """Project one internal browser tab to the public view."""
-    return views.BrowserTabOutput(
-        index=tab.index,
-        url=tab.url,
-        title=tab.title,
-        active=tab.active,
-    )
-
-
-def _browser_status_view(
-    status: _browser_pkg.BrowserStatusState | None,
-    *,
-    error: str = "",
-) -> views.BrowserStatusOutput:
-    """Project the internal browser snapshot to the public view."""
-    if status is None:
-        return views.BrowserStatusOutput(error=error, playwright_available=False)
-    return views.BrowserStatusOutput(
-        installed=status.installed,
-        installing=status.installing,
-        launching=status.launching,
-        running=status.running,
-        navigating=status.navigating,
-        clearing=status.clearing,
-        chromium_version=status.chromium_version,
-        download_progress=status.download_progress,
-        download_detail=status.download_detail,
-        current_url=status.current_url,
-        current_title=status.current_title,
-        tabs=tuple(_browser_tab_view(tab) for tab in status.tabs),
-        browsers_dir=status.browsers_dir,
-        browsers_bytes=status.browsers_bytes,
-        profile_dir=status.profile_dir,
-        profile_bytes=status.profile_bytes,
-        notice=status.notice,
-        notice_kind=status.notice_kind,
-        error=status.error,
-        playwright_available=status.playwright_available,
     )
 
 
@@ -380,12 +335,6 @@ class Engine:
         )
         self._mcp = _mcp.McpManager(config_path=paths.mcp_path)
         self._hooks = _HookDispatcher()
-        self._browser = _browser_pkg.BrowserManager(
-            paths.root,
-            on_change=lambda _snapshot: self._emit_change("browser"),
-        )
-        self._browser_tool = _browser_pkg.BrowserToolRuntime(self._browser)
-        self._browser_sessions: dict[str, _browser_pkg.BrowserSession] = {}
         self._environment = _session.SessionEnvironment(
             paths=paths,
             config_store=self._config_store,
@@ -557,27 +506,13 @@ class Engine:
                 await session.close()
             except Exception:  # noqa: BLE001 - best-effort cleanup across sessions
                 pass
-        for browser_session in list(self._browser_sessions.values()):
-            try:
-                await browser_session.close()
-            except Exception:  # noqa: BLE001 - best-effort cleanup across sessions
-                pass
         self._sessions.clear()
-        self._browser_sessions.clear()
         self._unsubscribe_config_store()
         self._unsubscribe_memory_changes()
         self._change_listeners.clear()
         try:
             await self._mcp.close()
         finally:
-            browser = self._browser
-            self._browser = None
-            self._browser_tool = None
-            if browser is not None:
-                try:
-                    await browser.close()
-                except Exception:  # noqa: BLE001 - best-effort cleanup
-                    pass
             await _internal.drain_retired_clients()
 
     async def __aenter__(self) -> Engine:
@@ -1004,125 +939,6 @@ class Engine:
         if live is None:
             raise ValueError(f"Unknown session: {session!r}")
         return live
-
-    # -- browser ---------------------------------------------------------
-
-    def _require_browser(self) -> _browser_pkg.BrowserManager:
-        self._require_running()
-        return self._browser
-
-    def browser_status(self) -> views.BrowserStatusOutput:
-        """Return the managed Chromium browser's current state snapshot.
-
-        Requires a running Engine.
-        """
-        self._require_running()
-        return _browser_status_view(self._browser.snapshot)
-
-    def browser_refresh_status(self) -> views.BrowserStatusOutput:
-        """Refresh the runtime's installed/running status and return it."""
-        self._require_running()
-        return _browser_status_view(self._browser.refresh_status())
-
-    async def browser_sync_tabs(self) -> None:
-        """Reconcile the runtime snapshot with Chromium's live tabs."""
-        await self._require_browser().sync_tabs()
-
-    async def browser_install(self) -> bool:
-        """Download the managed Chromium binary into the data directory."""
-        return await self._require_browser().install_chromium()
-
-    async def browser_cancel_install(self) -> None:
-        """Cancel an in-progress managed Chromium download."""
-        await self._require_browser().cancel_install()
-
-    async def browser_launch(self, url: str | None = None) -> None:
-        """Launch the managed Chromium window (or focus the running one)."""
-        await self._require_browser().launch(url)
-
-    async def browser_navigate(self, url: str) -> None:
-        """Open a URL or search query in the active managed Chromium tab."""
-        await self._require_browser().navigate(url)
-
-    async def browser_go_back(self) -> None:
-        """Navigate the active managed Chromium tab back in history."""
-        await self._require_browser().go_back()
-
-    async def browser_go_forward(self) -> None:
-        """Navigate the active managed Chromium tab forward in history."""
-        await self._require_browser().go_forward()
-
-    async def browser_reload(self) -> None:
-        """Reload the active managed Chromium tab."""
-        await self._require_browser().reload()
-
-    async def browser_focus_window(self) -> None:
-        """Bring the managed Chromium window to front (launching if needed)."""
-        await self._require_browser().focus_window()
-
-    async def browser_new_tab(self, url: str = "") -> None:
-        """Open a new managed Chromium tab (default browser home page)."""
-        await self._require_browser().new_tab(url or _browser_pkg.DEFAULT_BROWSER_URL)
-
-    async def browser_activate_tab(self, index: int) -> bool:
-        """Focus one open managed Chromium tab by zero-based index."""
-        return await self._require_browser().activate_tab(index)
-
-    async def browser_close_tab(self, index: int) -> bool:
-        """Close one open managed Chromium tab by zero-based index."""
-        return await self._require_browser().close_tab(index)
-
-    async def browser_close_browser(self) -> None:
-        """Close the managed Chromium window/process, keeping its profile."""
-        await self._require_browser().close_browser()
-
-    async def browser_clear_data(self) -> None:
-        """Wipe the isolated Chromium profile (cookies, logins, cache)."""
-        await self._require_browser().clear_data()
-
-    def browser_clear_messages(self) -> None:
-        """Dismiss the browser runtime's transient notice/error banner."""
-        self._browser.clear_messages()
-
-    def create_browser_session(
-        self,
-        *,
-        connection: views.ConnectionInput | Mapping[str, object] | None = None,
-        model: str | None = None,
-        context_window: int | None = None,
-    ) -> BrowserSession:
-        """Create a standalone in-memory Browser Use session owned by this Engine.
-
-        Browser Use sessions are separate from normal conversations: they
-        expose only the ``browser`` tool, have no workspace, and are never
-        persisted or listed in the normal session store. The returned handle is
-        created; call ``await session.start(on_event=...)`` before submitting
-        prompts, and use ``set_connection`` / ``set_reasoning_effort`` to change
-        model settings.
-        """
-        self._require_running()
-        ephemeral = (
-            _config.validate_connection_spec(_spec_mapping(connection))
-            if connection is not None
-            else None
-        )
-
-        def _detach(closed: _browser_pkg.BrowserSession) -> None:
-            if self._browser_sessions.get(closed.session_id) is closed:
-                self._browser_sessions.pop(closed.session_id, None)
-
-        runtime = _browser_pkg.BrowserSession(
-            self._config_store,
-            session_id=uuid4().hex,
-            browser_tool=self._browser_tool,
-            hooks=self._hooks,
-            ephemeral_connection=ephemeral,
-            model=model,
-            context_window=context_window,
-            detach=_detach,
-        )
-        self._browser_sessions[runtime.session_id] = runtime
-        return BrowserSession(runtime)
 
     # -- permissions -----------------------------------------------------
 

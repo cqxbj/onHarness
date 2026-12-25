@@ -30,7 +30,6 @@ def test_public_exports_are_minimal_and_resolve() -> None:
     assert set(on_core.__all__) == {
         "Engine",
         "Session",
-        "BrowserSession",
         "events",
         "views",
         "__version__",
@@ -100,16 +99,3 @@ def test_permissions_and_skills_stay_decoupled() -> None:
     skills_path = ROOT / "on_core" / "_internal" / "state" / "skills.py"
     for mod in _imported_modules(skills_path):
         assert "tools" not in mod.split("."), mod
-
-
-async def test_browser_session_is_returned_through_public_facade(tmp_path: Path) -> None:
-    from on_core import BrowserSession, Engine
-    from on_core._internal_browser_use import BrowserSession as InternalBrowserSession
-
-    async with Engine(tmp_path / "data") as engine:
-        session = engine.create_browser_session()
-        assert isinstance(session, BrowserSession)
-        assert not isinstance(session, InternalBrowserSession)
-        assert type(session).__module__ == "on_core.browser_session"
-        assert not hasattr(session, "workspace")
-        await session.close()

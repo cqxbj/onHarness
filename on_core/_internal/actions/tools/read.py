@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ...state.constants import READ_DEFAULT_LIMIT
 from ...state.types import ToolCapability
-from ._base import MAX_OUTPUT_CHARS, Tool, absolute_path
+from ._base import MAX_OUTPUT_CHARS, Tool, ToolSchedule, absolute_path
 from ._lines import READ_MAX_LINE_CHARS, BinaryFile, ScanCancelled, iter_file_lines
 
 # Shared by `read` and the skill tool's file mode: one page of lines/entries.
@@ -207,6 +207,7 @@ READ_TOOL = Tool(
     },
     func=run_read,
     capability=ToolCapability.READ_FILE,
+    schedule=ToolSchedule.PARALLEL,
     path_args=("path",),
     allow_in_subagent=True,
 )

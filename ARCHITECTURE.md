@@ -112,18 +112,13 @@ The repository has three main parts: `on_core/` (the headless agent core),
 Focusing on `on_core/`, it draws one hard line between its **public surface**
 and its **internal implementation**: frontends import exclusively from the root
 package, while the core layers live inside `_internal/` across **seven layers
-arranged in a strict six-rank downward-only DAG**. A self-contained
-`_internal_browser_use/` package beside `_internal/` owns Browser Use (managed
-Chromium runtime, `browser` tool, prompts, and the standalone in-memory
-`BrowserSession` runtime):
+arranged in a strict six-rank downward-only DAG**:
 
 ```text
 on_core/
-  __init__.py                 # Only public entry: Engine / Session / BrowserSession / events / views / __version__
+  __init__.py                 # Only public entry: Engine / Session / events / views / __version__
   engine.py · session.py      # App control plane & per-conversation handle
-  browser_session.py          # Public Browser Use session facade
   events.py · views.py        # Public events & strongly typed data contracts
-  _internal_browser_use/      # Standalone Browser Use package (runtime + browser tool + session)
   _internal/                  # Private implementation (frontends must never import; strict downward-only DAG)
     loop/                     # [Rank 5] Orchestration & loop (session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge)
     guards/                   # [Rank 4] Pure guardrails (permissions_decision / permissions_rules / permissions_store / hooks)
@@ -298,17 +293,6 @@ Messages
 - **Single physical write outlet (`persistence.py`)**: Defines the `.on-harness/` directory layout (`DataPaths`) and provides **crash-safe atomic write primitives** for JSON and text — writing a private temporary file (`0600` file / `0700` directory), flushing with `fsync`, and atomically swapping it into place with `os.replace` so crashes or power loss never leave half-written corrupted JSON.
 - **Shared primitives, domain-owned formats**: Every domain module above (`state/config`, `state/memory`, `state/skills`, `actions/mcp`, `guards/permissions_rules` / `guards/permissions_store`, `loop/session_store`) keeps its own schema, validation, and serialization right next to its business rules, and routes every physical write through `primitives/persistence.py` — preserving *one feature per file* while centralizing layout, permissions, and crash safety in one place.
 - **Login-shell environment snapshot (`shell_env.py`)**: Packaged desktop launches often miss terminal `PATH` entries; this module probes and caches the user's login-shell environment once per process so `shell` tools and MCP subprocesses inherit a consistent environment safely.
-
-### 4.9 Browser Use Package (`on_core/_internal_browser_use/`)
-
-Browser Use is a standalone subsystem behind the public `BrowserSession` facade (`on_core/browser_session.py`) and is owned/constructed by `Engine`:
-
-- `browser` is the only model-facing tool, dispatching 17 actions through an `action` argument; normal coding sessions never receive it.
-- `actions/` holds one file per action, each with its `PARAMS_SCHEMA`, `SPEC`, `parse`, and `handle`; `actions/__init__.py` aggregates the schema/description, validation, and handler map.
-- `tool.py` (`BrowserToolRuntime`) owns the tool entry, action dispatch, locking, page settle/new-tab watcher orchestration, result formatting, and `make_browser_tool`; `manager.py` (`BrowserManager`) owns Playwright/Chromium lifecycle, tabs/profile, and context page events (`NewPageWatcher`); `support.py` holds shared snapshot/locator helpers; `settle.py` holds in-page settle JS; `session.py` is the standalone in-memory Browser Use conversation runtime; `prompt.py` owns browser prompts.
-- Tool authorization uses the `ToolCapability.BROWSER` auto-allow path; Browser Use has no workspace, persistence, skills, memories, MCP, todos, subagents, or slash commands.
-- Token controls: `snapshot` defaults to `interactive_only=true` (pass `false` for full text), default snapshot pages are 4,000 chars and action previews 1,500 chars, and prompt/tool guidance encourages serial multiple `browser` calls per reply with `include_snapshot=false` on intermediate calls.
-- Chromium is downloaded on demand by Playwright's installer into the data directory's `browsers/` folder; the repository/app bundle does not redistribute the binary.
 
 ## 5. Getting Started & Code Conventions
 

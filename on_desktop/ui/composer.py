@@ -30,18 +30,12 @@ from .theme import (
 from .todo_panel import TodoTrigger
 from .widgets import kbd_badge, provider_logo
 
-# Agent menu icons and one-line selection hints. Full mode semantics stay
-# model-facing in <agent status>; unknown names fall back cleanly.
+# Agent menu icons; mode behavior stays model-facing in <agent status> rather
+# than being explained in the UI. Unknown names fall back cleanly.
 _AGENT_ICONS: dict[str, ft.IconData] = {
     "auto": ft.Icons.AUTO_AWESOME_ROUNDED,
     "confirm": ft.Icons.HOW_TO_REG_ROUNDED,
     "plan": ft.Icons.LOCK_OUTLINE_ROUNDED,
-}
-
-_AGENT_DESCRIPTIONS: dict[str, str] = {
-    "plan": "Read-only · no edits/shell/MCP",
-    "confirm": "Edits run · shell/MCP/outside ask",
-    "auto": "Auto-run unless an ask/deny shell rule",
 }
 
 
@@ -645,8 +639,7 @@ def ComposerView(
     input_disabled = not configured
     compact = content_width < 760
     popup_bg = palette.surface_raised if palette.is_dark else palette.surface
-    agent_menu_width = 356
-    agent_item_height = 58
+    agent_menu_width = 224
 
     def chip(
         icon: ft.IconData | ft.Control,
@@ -746,49 +739,20 @@ def ComposerView(
                     color=palette.accent,
                 )
             )
-        item_controls: list[ft.Control] = [
-            ft.Row(
-                row_controls,
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            )
-        ]
-        description = _AGENT_DESCRIPTIONS.get(name, "")
-        if description:
-            item_controls.append(
-                ft.Container(
-                    padding=ft.Padding.only(left=27),
-                    content=ft.Text(
-                        description,
-                        size=palette.fs(10.5),
-                        color=(
-                            palette.text_secondary
-                            if active or row_hovered
-                            else palette.text_tertiary
-                        ),
-                        weight=ft.FontWeight.W_400,
-                        max_lines=1,
-                        overflow=ft.TextOverflow.ELLIPSIS,
-                    ),
-                )
-            )
-        item_height = agent_item_height if description else 38
         return ft.PopupMenuItem(
-            height=item_height,
+            height=38,
             padding=0,
             content=ft.Container(
                 width=agent_menu_width,
-                height=item_height,
+                height=38,
                 padding=ft.Padding.symmetric(horizontal=14),
                 bgcolor=row_bg,
                 animate=HOVER_ANIM,
                 on_hover=agent_hover,
-                content=ft.Column(
-                    item_controls,
-                    alignment=ft.MainAxisAlignment.CENTER,
-                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-                    spacing=2,
-                    tight=True,
+                content=ft.Row(
+                    row_controls,
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             ),
             on_click=lambda _e, n=name: on_agent(n),
@@ -796,7 +760,7 @@ def ComposerView(
 
     agent_items = [agent_item(name) for name in agent_names]
     # Web search/fetch is a per-session icon-only toggle; globe-search marks
-    # online lookup, distinct from the Browser automation window toggle.
+    # online lookup.
     def toggle_icon(
         *,
         icon: ft.IconData,
@@ -1028,10 +992,6 @@ def ComposerView(
         size_constraints=ft.BoxConstraints(min_width=menu_width, max_width=menu_width),
     )
     chips: list[ft.Control] = []
-    agent_desc = _AGENT_DESCRIPTIONS.get(agent_name, "")
-    agent_tooltip = f"Mode: {agent_name.title()}"
-    if agent_desc:
-        agent_tooltip = f"{agent_tooltip} — {agent_desc}"
     chips.append(
         ft.PopupMenuButton(
             content=chip(
@@ -1040,7 +1000,7 @@ def ComposerView(
                 palette.accent,
                 bgcolor=palette.accent_soft,
                 label_color=palette.accent,
-                tooltip=agent_tooltip,
+                tooltip=f"Mode: {agent_name.title()}",
             ),
             items=agent_items,
             disabled=locked,

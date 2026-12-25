@@ -437,12 +437,12 @@ class Session:
           run automatically; outside-workspace file writes, user memories,
           shell commands, and MCP calls ask via ``on_confirm`` (denied when
           unbound).
-        - ``"build"``: allowed by default; ``permissions.json`` shell
+        - ``"auto"``: allowed by default; ``permissions.json`` shell
           ``deny``/``confirm`` rules still apply.
 
         Args:
             agent_name: Mode name (built-ins: ``"plan"``, ``"edit"``,
-                ``"build"``; full list in ``snapshot().agent_names``).
+                ``"auto"``; full list in ``snapshot().agent_names``).
 
         Raises:
             RuntimeError: If the session is closed.
@@ -582,7 +582,7 @@ class Session:
             ``views.SessionSnapshotOutput`` with ``agent_names``, ``agent_name``,
             ``model``, ``connection_name``, ``reasoning_effort``, ``workspace``,
             ``web_search_enabled``, ``approval_mode``
-            ("plan" | "edit" | "build"), and ``todos`` (tuple of
+            ("plan" | "edit" | "auto"), and ``todos`` (tuple of
             ``views.TodoItemOutput``).
         """
         snapshot = self._session_orchestrator.snapshot()

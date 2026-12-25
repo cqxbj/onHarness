@@ -178,11 +178,11 @@ def _permission_decision_view(
 def _shell_preview_view(
     raw: Mapping[str, _permissions.PermissionDecision],
 ) -> views.ShellPermissionPreviewOutput:
-    """Project plan/edit/build shell preview decisions to the public view."""
+    """Project plan/edit/auto shell preview decisions to the public view."""
     return views.ShellPermissionPreviewOutput(
         plan=_permission_decision_view(raw["plan"]),
         edit=_permission_decision_view(raw["edit"]),
-        build=_permission_decision_view(raw["build"]),
+        auto=_permission_decision_view(raw["auto"]),
     )
 
 
@@ -1032,7 +1032,7 @@ class Engine:
         *,
         shell_rules: views.ShellRules | Mapping[str, Sequence[str]] | None = None,
     ) -> views.ShellPermissionPreviewOutput:
-        """Evaluate one shell command across ``plan``, ``edit``, and ``build``.
+        """Evaluate one shell command across ``plan``, ``edit``, and ``auto``.
 
         Args:
             shell_command: Shell command text to evaluate.
@@ -1042,7 +1042,7 @@ class Engine:
 
         Returns:
             ``views.ShellPermissionPreviewOutput`` with ``plan``, ``edit``, and
-            ``build`` fields, each a ``views.PermissionDecisionOutput`` carrying
+            ``auto`` fields, each a ``views.PermissionDecisionOutput`` carrying
             ``action`` ("allow" | "confirm" | "deny"), ``stage`` (decision
             branch), ``reason``, and ``rule_id``.
 

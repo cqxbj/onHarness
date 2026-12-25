@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 EngineState = Literal["created", "running", "terminated"]
 SessionState = Literal["created", "started", "closed"]
-ApprovalMode = Literal["plan", "edit", "build"]
+ApprovalMode = Literal["plan", "edit", "auto"]
 ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 PermissionAction = Literal["allow", "confirm", "deny"]
 SkillScope = Literal["user", "project"]
@@ -156,7 +156,7 @@ class ShellPermissionPreviewOutput:
 
     plan: PermissionDecisionOutput
     edit: PermissionDecisionOutput
-    build: PermissionDecisionOutput
+    auto: PermissionDecisionOutput
 
 
 @dataclass(frozen=True, slots=True)

@@ -93,7 +93,7 @@ declined, adapt; do not bypass permissions or assume it ran.
 - Keep project changes inside cwd; temporary or cache files in OS temp/cache
   directories are fine when needed. Do not proactively modify, create, or
   delete user files or configuration outside cwd unless the user explicitly
-  requests that specific outside target—even if permissions or build mode would
+  requests that specific outside target—even if permissions or auto mode would
   allow it. Never modify or delete harness-owned config/data, system or user
   configs, startup files, or dotfiles unless the user explicitly requests that
   specific change. Never read, expose, copy, or forward secrets or credentials;

@@ -1,4 +1,4 @@
-"""Tests for the simplified plan / edit / build permission model."""
+"""Tests for the simplified plan / edit / auto permission model."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
     outside.write_text("print(2)\n", encoding="utf-8")
 
     # Read tools run freely in all modes, including outside the workspace.
-    for mode in (ApprovalMode.PLAN, ApprovalMode.EDIT, ApprovalMode.BUILD):
+    for mode in (ApprovalMode.PLAN, ApprovalMode.EDIT, ApprovalMode.AUTO):
         for tool, args in (
             (READ_TOOL, {"path": str(outside)}),
             (GLOB_TOOL, {"path": str(tmp_path), "pattern": "*.py"}),
@@ -62,7 +62,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
             assert decision.result is ToolPermission.ALLOW
 
     # Web toggle blocks web tools in every mode.
-    for mode in (ApprovalMode.PLAN, ApprovalMode.EDIT, ApprovalMode.BUILD):
+    for mode in (ApprovalMode.PLAN, ApprovalMode.EDIT, ApprovalMode.AUTO):
         decision = decide_permission(
             WEB_SEARCH_TOOL,
             {"query": "python"},
@@ -88,7 +88,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
     )
     assert (
         decide_permission(
-            WRITE_TOOL, {"path": str(inside), "content": "x"}, workspace=ws, mode=ApprovalMode.BUILD
+            WRITE_TOOL, {"path": str(inside), "content": "x"}, workspace=ws, mode=ApprovalMode.AUTO
         ).result
         is ToolPermission.ALLOW
     )
@@ -134,7 +134,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
             MEMORY_WRITE_TOOL,
             {"action": "create", "scope": "user"},
             workspace=ws,
-            mode=ApprovalMode.BUILD,
+            mode=ApprovalMode.AUTO,
             memory_scope="user",
         ).result
         is ToolPermission.ALLOW
@@ -157,7 +157,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
     )
     assert (
         decide_permission(
-            SHELL_TOOL, {"command": "pytest -q"}, workspace=ws, mode=ApprovalMode.BUILD
+            SHELL_TOOL, {"command": "pytest -q"}, workspace=ws, mode=ApprovalMode.AUTO
         ).result
         is ToolPermission.ALLOW
     )
@@ -195,7 +195,7 @@ def test_wildcard_shell_rules_accuracy_and_precedence(tmp_path: Path) -> None:
     ws.mkdir()
     rules = default_shell_rules()
 
-    def shell_dec(cmd: str, mode: ApprovalMode = ApprovalMode.BUILD):
+    def shell_dec(cmd: str, mode: ApprovalMode = ApprovalMode.AUTO):
         return decide_permission(
             SHELL_TOOL,
             {"command": cmd},
@@ -218,7 +218,7 @@ def test_wildcard_shell_rules_accuracy_and_precedence(tmp_path: Path) -> None:
         SHELL_TOOL,
         {"command": "rm -rf /"},
         workspace=ws,
-        mode=ApprovalMode.BUILD,
+        mode=ApprovalMode.AUTO,
         shell_rules=overlap,
     )
     assert hit.result is ToolPermission.DENY
@@ -226,7 +226,7 @@ def test_wildcard_shell_rules_accuracy_and_precedence(tmp_path: Path) -> None:
 
     # Missing shell command fails closed and is not memorizable.
     missing = decide_permission(
-        SHELL_TOOL, {"command": "   "}, workspace=ws, mode=ApprovalMode.BUILD, shell_rules=rules
+        SHELL_TOOL, {"command": "   "}, workspace=ws, mode=ApprovalMode.AUTO, shell_rules=rules
     )
     assert missing.result is ToolPermission.CONFIRM
     assert missing.memorizable is False
@@ -331,8 +331,8 @@ def test_permissions_store_round_trip_and_preview(tmp_path: Path) -> None:
     preview = preview_shell_permissions(path, "git push --force")
     assert preview["plan"].result is ToolPermission.DENY
     assert preview["edit"].result is ToolPermission.CONFIRM
-    assert preview["build"].result is ToolPermission.CONFIRM
-    assert preview["build"].memorizable is False
+    assert preview["auto"].result is ToolPermission.CONFIRM
+    assert preview["auto"].memorizable is False
 
     reset_permissions_shell(path)
     _exists, is_default_after, _raw, _defaults, warnings_after = read_permissions_shell(path)
@@ -357,8 +357,8 @@ def test_archive_maps_legacy_modes_and_ignores_legacy_session_allows(tmp_path: P
     restored = decode_archive(payload)
     assert restored.agent == "edit"
 
-    payload["agent"] = "auto"
-    assert decode_archive(payload).agent == "build"
+    payload["agent"] = "build"
+    assert decode_archive(payload).agent == "auto"
 
 
 async def test_engine_preview_and_mcp_ignores_legacy_auto_approve(
@@ -384,7 +384,7 @@ async def test_engine_preview_and_mcp_ignores_legacy_auto_approve(
         preview = engine.preview_shell_permission("pytest -q")
         assert preview.plan.action == "deny"
         assert preview.edit.action == "confirm"
-        assert preview.build.action == "allow"
+        assert preview.auto.action == "allow"
         servers = engine.mcp_servers()
         assert len(servers) == 1
         assert servers[0].name == "srv"

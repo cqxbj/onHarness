@@ -10,7 +10,7 @@ Modes (``ApprovalMode``):
              (``<workspace>/.on-harness/memories/``) run automatically;
              outside-workspace file writes, user memories, ``shell``,
              and ``mcp_call`` ask for confirmation.
-- ``build``: allowed by default; ``permissions.json`` shell ``deny`` /
+- ``auto``:  allowed by default; ``permissions.json`` shell ``deny`` /
              ``confirm`` rules still apply.
 
 Decision pipeline (``decide_permission``):
@@ -490,11 +490,11 @@ def decide_permission(
             memorizable=False,
         )
 
-    if mode is ApprovalMode.BUILD:
+    if mode is ApprovalMode.AUTO:
         return PermissionDecision(
             ToolPermission.ALLOW,
-            "allowed in build mode",
-            "mode.build_allow",
+            "allowed in auto mode",
+            "mode.auto_allow",
             stage="mode_default",
             memorizable=False,
         )

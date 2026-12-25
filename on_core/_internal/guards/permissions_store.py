@@ -216,7 +216,7 @@ def preview_shell_permissions(
     *,
     shell_rules: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, PermissionDecision]:
-    """Preview one shell command across ``plan``, ``edit``, and ``build``."""
+    """Preview one shell command across ``plan``, ``edit``, and ``auto``."""
     if shell_rules is not None:
         normalized = _normalize_shell_rules_mapping(shell_rules)
         rules = compile_shell_rules(normalized)
@@ -233,5 +233,5 @@ def preview_shell_permissions(
             shell_rules=rules,
             workspace_is_resolved=True,
         )
-        for mode in (ApprovalMode.PLAN, ApprovalMode.EDIT, ApprovalMode.BUILD)
+        for mode in (ApprovalMode.PLAN, ApprovalMode.EDIT, ApprovalMode.AUTO)
     }

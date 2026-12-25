@@ -133,8 +133,8 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
     # Normalize legacy mode names at the persistence boundary.
     if agent in ("confirm", "ask"):
         agent = "edit"
-    elif agent == "auto":
-        agent = "build"
+    elif agent == "build":
+        agent = "auto"
 
     raw_messages = raw.get("messages")
     if not isinstance(raw_messages, list) or not raw_messages:

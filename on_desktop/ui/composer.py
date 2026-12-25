@@ -33,13 +33,13 @@ from .widgets import kbd_badge, provider_logo
 # Agent menu icons; mode behavior stays model-facing in <agent status> rather
 # than being explained in the UI. Unknown names fall back cleanly.
 _AGENT_ICONS: dict[str, ft.IconData] = {
-    "build": ft.Icons.AUTO_AWESOME_ROUNDED,
+    "auto": ft.Icons.AUTO_AWESOME_ROUNDED,
     "edit": ft.Icons.EDIT_NOTE_ROUNDED,
     "plan": ft.Icons.LOCK_OUTLINE_ROUNDED,
 }
 
 _AGENT_HINTS: dict[str, str] = {
-    "build": "Auto-run · deny/ask rules apply",
+    "auto": "Auto-run · deny/ask rules apply",
     "edit": "Auto-edit project · ask for the rest",
     "plan": "Read-only",
 }

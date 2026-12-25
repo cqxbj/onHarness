@@ -24,12 +24,12 @@ _BUCKETS: tuple[str, ...] = ("deny", "confirm")
 _BUCKET_META: dict[str, tuple[str, str, str]] = {
     "deny": (
         "Deny",
-        "Blocked immediately in Edit and Build (wildcard phrase; * matches args on the same line).",
+        "Blocked immediately in Edit and Auto (wildcard phrase; * matches args on the same line).",
         "e.g. terraform destroy or rm -rf /",
     ),
     "confirm": (
         "Confirm",
-        "Always asks in Edit and Build (never remembered by 'Allow for session').",
+        "Always asks in Edit and Auto (never remembered by 'Allow for session').",
         "e.g. git push * --force* or npm publish",
     ),
 }
@@ -37,7 +37,7 @@ _BUCKET_META: dict[str, tuple[str, str, str]] = {
 _MODE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("plan", "Plan"),
     ("edit", "Edit"),
-    ("build", "Build"),
+    ("auto", "Auto"),
 )
 
 # Clear 4x3 overview matching guards/permissions.py verbatim.
@@ -153,7 +153,7 @@ def _ProbeField(palette: Palette, on_change: Callable[[str], None]):
             palette,
             key="perm-probe",
             data="perm-probe",
-            hint_text="Test a shell command across Plan / Edit / Build (e.g. git push --force)…",
+            hint_text="Test a shell command across Plan / Edit / Auto (e.g. git push --force)…",
             on_change=lambda e: on_change(str(e.control.value or "")),
         )
     )
@@ -267,7 +267,7 @@ def _matrix_card(palette: Palette, *, is_default: bool, dirty: bool) -> ft.Conta
                             ft.Text(
                                 (
                                     "Mode defaults (no OS sandbox). "
-                                    "Shell deny/ask rules apply in Edit and Build."
+                                    "Shell deny/ask rules apply in Edit and Auto."
                                 ),
                                 size=palette.fs(12),
                                 color=palette.text_secondary,

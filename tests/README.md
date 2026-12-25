@@ -11,7 +11,7 @@ Focused, deterministic, offline tests covering `on_core` and `on_desktop`
 | `test_boundaries.py` | Minimal public API (`Engine`, `Session`, `events`, `views`, `__version__`), frontend boundaries |
 | `test_engine_modes.py` | `Engine(data_dir)`, local persistence, lifecycle, `subscribe()`, `SettingsDomain` |
 | `test_connections.py` | Provider presets, CRUD, duplicate-name errors, blank-key edit preservation, `set_connection` / `set_ephemeral_connection` / `reset_connection`, busy deferral, subagent inheritance |
-| `test_permissions.py` | `plan`/`edit`/`build` matrix, shell wildcard rules and precedence, symlink escape, exact `session_allow_key` scoping, serialized parallel `CONFIRM` + `allow_session` re-evaluation, store/preview, legacy archive/MCP compatibility, `memory_write` scope resolution |
+| `test_permissions.py` | `plan`/`edit`/`auto` matrix, shell wildcard rules and precedence, symlink escape, exact `session_allow_key` scoping, serialized parallel `CONFIRM` + `allow_session` re-evaluation, store/preview, legacy archive/MCP compatibility, `memory_write` scope resolution |
 | `test_session_persistence.py` | `SessionArchive` round-trip, atomic save/delete order, corrupt skipping, fallback workspace, `TurnQueue` wakeup/cancel/`local_command`, closed tombstone |
 | `test_context_and_turn.py` | Full turn streaming events, `tool_args` deep copy, `id=None` index tracking, cancel salvage, prompt-cache `<harness-notice>`, compaction, todo lifecycle |
 | `test_llm.py` | Streaming chunk assembly, DeepSeek reasoning replay, transient retry & `Retry-After`, retired HTTP client draining |

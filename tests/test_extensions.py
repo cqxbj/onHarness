@@ -187,7 +187,7 @@ async def test_mcp_meta_tools_dispatch_and_permission_matrix(tmp_path: Path) -> 
         is ToolPermission.CONFIRM
     )
     assert (
-        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.BUILD).result
+        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.AUTO).result
         is ToolPermission.ALLOW
     )
 

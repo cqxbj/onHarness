@@ -33,12 +33,12 @@ def default_agent_profiles(
     prompt_template: str,
     max_steps: int,
 ) -> dict[str, AgentProfile]:
-    """Build the built-in build/edit/plan roster from caller-supplied inputs."""
+    """Build the built-in auto/edit/plan roster from caller-supplied inputs."""
     return {
-        "build": AgentProfile(
+        "auto": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
-            approval=ApprovalMode.BUILD,
+            approval=ApprovalMode.AUTO,
             description=(
                 "Autonomous mode: reads, file writes, shell commands, and MCP "
                 "calls run automatically unless a shell deny/confirm rule applies."

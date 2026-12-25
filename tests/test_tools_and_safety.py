@@ -163,6 +163,79 @@ async def test_web_fetch_revalidates_redirects_and_refuses_downgrade() -> None:
         )
 
 
+async def test_web_fetch_renders_html_off_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import threading
+    import time
+
+    from on_core._internal.actions.tools._web import fetch as fetch_mod
+
+    loop_thread = threading.get_ident()
+    render_threads: list[int] = []
+    closed_before_render: list[bool] = []
+    closed_flags: dict[str, bool] = {}
+
+    class TrackedStream(httpx.AsyncByteStream):
+        def __init__(self, key: str, body: bytes) -> None:
+            self._key = key
+            self._body = body
+
+        async def __aiter__(self):
+            yield self._body
+
+        async def aclose(self) -> None:
+            closed_flags[self._key] = True
+
+    def fake_extract(html: str, url: str) -> str:
+        render_threads.append(threading.get_ident())
+        closed_before_render.append(closed_flags.get(url, False))
+        time.sleep(0.15)
+        return f"md:{url}:{len(html)}"
+
+    monkeypatch.setattr(fetch_mod, "html_to_markdown", fake_extract)
+
+    async def resolver(_host: str, _port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = str(request.url)
+        closed_flags[key] = False
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            stream=TrackedStream(key, b"<html><body><p>hello</p></body></html>"),
+        )
+
+    transport = httpx.MockTransport(handler)
+    ticks = 0
+    done = False
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while not done:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    tick_task = asyncio.create_task(ticker())
+    try:
+        r1, r2 = await asyncio.gather(
+            fetch_page("https://public.example/a", transport=transport, resolver=resolver),
+            fetch_page("https://public.example/b", transport=transport, resolver=resolver),
+        )
+    finally:
+        done = True
+        await tick_task
+
+    assert r1.text.startswith("md:https://public.example/a:")
+    assert r2.text.startswith("md:https://public.example/b:")
+    assert len(render_threads) == 2
+    assert all(tid != loop_thread for tid in render_threads)
+    assert closed_before_render == [True, True]
+    assert ticks >= 5
+
+
 def test_edit_file_rejects_missing_and_ambiguous_matches(tmp_path: Path) -> None:
     target = tmp_path / "dup.txt"
     target.write_text("foo bar foo\n", encoding="utf-8")

@@ -143,10 +143,9 @@ async def _read_capped(response: httpx.Response) -> bytes:
     return b"".join(chunks)
 
 
-def _render(response: httpx.Response, data: bytes, url: str) -> str:
-    content_type = response.headers.get("content-type", "")
+def _render(content_type: str, charset: str, data: bytes, url: str) -> str:
     mime = content_type.split(";", 1)[0].strip().lower()
-    decoded = data.decode(response.charset_encoding or "utf-8", errors="replace")
+    decoded = data.decode(charset, errors="replace")
     if mime in HTML_TYPES:
         return html_to_markdown(decoded, url)
     if (
@@ -204,14 +203,18 @@ async def _fetch(
                     continue
                 if response.status_code >= 400:
                     raise RuntimeError(f"HTTP {response.status_code} fetching {current}")
+                content_type = response.headers.get("content-type", "")
+                charset = response.charset_encoding or "utf-8"
                 data = await _read_capped(response)
-                text = _render(response, data, current)
-                return FetchResult(
-                    final_url=current,
-                    content_type=response.headers.get("content-type", ""),
-                    text=text,
-                    total_chars=len(text),
-                )
+                break
+    # Release the stream/client before CPU-bound extraction and run off-loop.
+    text = await asyncio.to_thread(_render, content_type, charset, data, current)
+    return FetchResult(
+        final_url=current,
+        content_type=content_type,
+        text=text,
+        total_chars=len(text),
+    )
 
 
 async def fetch_page(

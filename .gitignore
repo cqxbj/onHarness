@@ -24,6 +24,6 @@ __pycache__/
 # Local-only development areas
 demo/
 on_tui/
-docs/
+notes/
 bugs/
 plan/

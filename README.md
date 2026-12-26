@@ -17,7 +17,7 @@ model and let the agent work alongside you.
 development.*
 
 <p align="center">
-  <img src="doc_assets/home.png" alt="onHarness desktop app" width="860">
+  <img src="docs/assets/home.png" alt="onHarness desktop app" width="860">
 </p>
 
 ## Architecture
@@ -61,7 +61,7 @@ and `__version__` from its root package. It runs a local persisted engine
 (per-session ephemeral connections remain available for one-off API keys);
 runtime source lives under `src/` (`src/on_core`, `src/on_desktop`, `src/assets`,
 `src/main.py`) with core internals under `src/on_core/_internal`. See
-[ARCHITECTURE.md](ARCHITECTURE.md) or [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md)
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) or [ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)
 for details.
 
 ## Features

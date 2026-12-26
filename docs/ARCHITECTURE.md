@@ -38,7 +38,7 @@ Turning that text predictor into a capable **Agent** comes down to three buildin
 With `Model + Context + Tool` in place, the core execution pattern that coordinates them is **ReAct (Reasoning + Acting)**: instead of guessing in one shot, the model repeats three steps:
 
 <p align="center">
-  <img src="doc_assets/react-loop.svg" alt="ReAct loop: Reason → Act → Observe" width="560">
+  <img src="assets/react-loop.svg" alt="ReAct loop: Reason → Act → Observe" width="560">
 </p>
 
 - **Reason**: Inspect what is known so far and decide whether to gather/change something or reply.
@@ -306,7 +306,7 @@ Messages
 **First time opening the repo? Start in 3 steps:**
 
 1. **Run the app**: Launch `python src/main.py` and send one message to see streaming replies, confirmation dialogs, and model switching in action.
-2. **Read 3 key files alongside Section 2**: Start with [src/on_core/engine.py](src/on_core/engine.py), then [src/on_core/session.py](src/on_core/session.py), and then the ReAct loop in [src/on_core/_internal/loop/turn.py](src/on_core/_internal/loop/turn.py).
+2. **Read 3 key files alongside Section 2**: Start with [src/on_core/engine.py](../src/on_core/engine.py), then [src/on_core/session.py](../src/on_core/session.py), and then the ReAct loop in [src/on_core/_internal/loop/turn.py](../src/on_core/_internal/loop/turn.py).
 3. **Verify any edit**: Run `bash tests/run.sh all` (the seven-layer downward-only boundaries in Section 3 are checked automatically by `tests/test_architecture.py` and `tests/test_boundaries.py`).
 
 Code conventions:

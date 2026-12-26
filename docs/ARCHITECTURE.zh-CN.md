@@ -37,7 +37,7 @@
 有了 `Model + Context + Tool` 三大部件，让它们真正配合干活的核心运行方式叫 **ReAct（Reasoning + Acting，推理与行动交替）**：不让模型一口气猜答案，而是反复走三步：
 
 <p align="center">
-  <img src="doc_assets/react-loop.zh-CN.svg" alt="ReAct 循环：Reason → Act → Observe" width="560">
+  <img src="assets/react-loop.zh-CN.svg" alt="ReAct 循环：Reason → Act → Observe" width="560">
 </p>
 
 - **Reason（推理）**：看当前已知信息，决定下一步是“再查点什么”还是“已经可以回答”。
@@ -291,7 +291,7 @@ Messages
 **第一次打开仓库，按这 3 步上手最省力：**
 
 1. **先跑起来体验**：运行 `python src/main.py` 发一句话，直观感受流式输出、确认弹窗和模型切换。
-2. **顺着第 2 章看 3 个核心文件**：先看应用入口 [src/on_core/engine.py](src/on_core/engine.py)，再看单会话入口 [src/on_core/session.py](src/on_core/session.py)，最后看 ReAct 主循环 [src/on_core/_internal/loop/turn.py](src/on_core/_internal/loop/turn.py)。
+2. **顺着第 2 章看 3 个核心文件**：先看应用入口 [src/on_core/engine.py](../src/on_core/engine.py)，再看单会话入口 [src/on_core/session.py](../src/on_core/session.py)，最后看 ReAct 主循环 [src/on_core/_internal/loop/turn.py](../src/on_core/_internal/loop/turn.py)。
 3. **改完跑一次检查**：`bash tests/run.sh all`（第 3 章的 7 层单向依赖边界由 `tests/test_architecture.py` 和 `tests/test_boundaries.py` 自动守护）。
 
 代码约定：

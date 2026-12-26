@@ -78,6 +78,7 @@ async def test_desktop_host_respects_persist_flag(tmp_path: Path) -> None:
         try:
             assert host._persist is False
             await host.mount()
+            await host._open_session(ws)
             host._save_entry(host.active)
             assert not (fallback_root / "sessions").exists()
         finally:
@@ -137,6 +138,7 @@ async def test_desktop_host_ask_user_returns_typed_response(
         )
         try:
             await host.mount()
+            await host._open_session(ws)
             request = views.AskUserRequest(
                 question="Proceed?",
                 options=(views.AskUserOption(label="Yes", detail="Run it"),),
@@ -191,6 +193,7 @@ async def test_desktop_host_confirm_tool_serializes_with_ask_user(
         )
         try:
             await host.mount()
+            await host._open_session(ws)
             t_confirm = asyncio.create_task(
                 host.confirm_tool(host.active, "shell", {"command": "ls"})
             )
@@ -317,6 +320,7 @@ async def test_desktop_host_open_model_picker_works_imperatively(
         )
         try:
             await host.mount()
+            await host._open_session(ws)
             host.open_model_picker()
             await asyncio.sleep(0.02)
             assert len(page.dialogs) == 1
@@ -497,6 +501,7 @@ async def test_delete_session_lands_on_blank_draft_and_ignores_draft(tmp_path: P
         )
         try:
             await host.mount()
+            await host._open_session(ws)
             other_id = host._active_id
             host.active.draft = False
             host.active.persisted = False
@@ -562,10 +567,75 @@ async def test_clicking_active_sidebar_row_returns_to_chat_from_settings(
         )
         try:
             await host.mount()
+            await host._open_session(ws)
             active_id = host.active.session.session_id
             host.open_settings()
             assert host._page == "settings"  # noqa: SLF001
             host.switch_session(active_id)
             assert host._page == "chat"  # noqa: SLF001
+        finally:
+            await host._shutdown()
+
+
+async def test_desktop_host_starts_without_default_project_and_clears_on_last_remove(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    root = tmp_path / "desktop"
+    desktop_path = root / "desktop.json"
+
+    async with Engine(root) as engine:
+        host = DesktopHost(
+            FakePage(),  # type: ignore[arg-type]
+            engine,
+            DesktopConfig(),
+            desktop_path,
+            fallback_workspace=ws,
+        )
+        try:
+            await host.mount()
+            assert host._active_id == ""  # noqa: SLF001
+            assert host.snapshot is not None
+            assert host.snapshot.workspace_path == ""
+            assert host.snapshot.workspace_name == ""
+            assert host.snapshot.projects == ()
+            assert host.configured is False
+            assert not desktop_path.exists()
+
+            # Setting up a connection must not select a default project.
+            engine.save_connection(
+                views.ConnectionInput(
+                    name="Test",
+                    provider="custom",
+                    base_url="https://example.com/v1",
+                    api_key="k",
+                    default_model="m",
+                )
+            )
+            host._refresh()  # noqa: SLF001
+            assert host.configured is True
+            assert host.snapshot.workspace_path == ""
+            assert host.snapshot.projects == ()
+
+            # Picking a project tracks it; generic new_chat(None) returns to
+            # an unselected project picker when saved projects exist.
+            await host.new_chat(ws)
+            assert host._active_id != ""  # noqa: SLF001
+            assert len(host._snapshot().projects) == 1  # noqa: SLF001
+
+            await host.new_chat(None)
+            assert host._active_id == ""  # noqa: SLF001
+            unselected = host._snapshot()  # noqa: SLF001
+            assert unselected.workspace_name == ""
+            assert len(unselected.projects) == 1
+            assert unselected.is_draft is True
+            assert unselected.model_name == "m"
+
+            await host.remove_project(ws)
+            assert host._active_id == ""  # noqa: SLF001
+            snap = host._snapshot()  # noqa: SLF001
+            assert snap.workspace_path == ""
+            assert snap.projects == ()
         finally:
             await host._shutdown()

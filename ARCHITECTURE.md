@@ -38,7 +38,7 @@ Turning that text predictor into a capable **Agent** comes down to three buildin
 With `Model + Context + Tool` in place, the core execution pattern that coordinates them is **ReAct (Reasoning + Acting)**: instead of guessing in one shot, the model repeats three steps:
 
 <p align="center">
-  <img src="assets/react-loop.svg" alt="ReAct loop: Reason → Act → Observe" width="560">
+  <img src="doc_assets/react-loop.svg" alt="ReAct loop: Reason → Act → Observe" width="560">
 </p>
 
 - **Reason**: Inspect what is known so far and decide whether to gather/change something or reply.
@@ -123,10 +123,10 @@ on_core/
     loop/                     # [Rank 5] Orchestration & loop (session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge)
     guards/                   # [Rank 4] Minimal guardrails (permissions / permissions_store / hooks)
     input/                    # [Rank 3] Input parsing & model context assembly (commands / messages / tool_schemas / prompt / agent)
-    actions/                  # [Rank 2] Capabilities & actions (tools/ built-ins · mcp external tools; peer to model)
+    actions/                  # [Rank 2] Capabilities & actions (tools/controlled · tools/uncontrolled · mcp; peer to model)
     model/                    # [Rank 2] Stateless provider adapter (llm; peer to actions)
-    state/                    # [Rank 1] Business state & shared contracts (config / memory / skills / todo / constants / types)
-    primitives/               # [Rank 0] Domain-agnostic OS/disk primitives (persistence / shell_env; stdlib-only)
+    state/                    # [Rank 1] Business state & shared contracts (config / memory / skills / checklist / constants / types)
+    primitives/               # [Rank 0] Domain-agnostic OS/disk/async primitives (persistence / shell_env / sandbox / tasks; stdlib-only)
 ```
 
 **How the 7 internal layers map to Section 2's stages:**
@@ -138,8 +138,8 @@ on_core/
 | `input/` | Rank 3 | 2 / 3 / 4 | User input parsing (`/` commands & `@file`) + model input assembly (`Messages`, direct `tool_schemas`, prompts, profiles) |
 | `actions/` | Rank 2 | 4 | Built-in tools (schema & handler together in one file) and MCP runtime; independent peer to `model/` |
 | `model/` | Rank 2 | 4 | Stateless provider requests, streaming parse, model discovery, quota; independent peer to `actions/` |
-| `state/` | Rank 1 | 1 / 2 / 4 | Business state & cross-session assets (config, memory, skills, todos) plus shared leaf types |
-| `primitives/` | Rank 0 | 1 / 5 | Domain-agnostic primitives: `.on-harness/` paths & atomic writes (single disk outlet) + login-shell env snapshot |
+| `state/` | Rank 1 | 1 / 2 / 4 | Business state & cross-session assets (config, memory, skills, checklist) plus shared leaf types |
+| `primitives/` | Rank 0 | 1 / 5 | Domain-agnostic primitives: data paths & atomic writes, login-shell env snapshot, OS shell sandboxes (macOS Seatbelt / Linux Bubblewrap / Windows MXC), and background `TaskRegistry` |
 
 Four structural invariants:
 
@@ -171,7 +171,7 @@ same contract in Section 2 Stages 1–2.
 | **Local** | `Engine(data_dir=None)` | Yes | Daily desktop use; config, extensions, and sessions persist |
 | **Per-session ephemeral connection** | `create_session(ws, connection=...)` / `set_ephemeral_connection(...)` | No | Try a temporary API key for a Saturday Shanghai weather-and-outing chat without ever writing secrets to config or archives |
 
-- **Resource ownership boundary**: `SessionEnvironment` is the single Engine-scoped handoff to a session (`paths`, `config_store`, `hooks`, `mcp_manager`; child sessions drop MCP). Everything session-local — archive state, selection/LLM client, messages, tools, todo, queue/bridge, derived outputs/skills/memory paths — is owned by the session. Regular files (skills, memory records, permission rules, MCP config parsing) are stateless modules called with explicit paths; Engine owns their change listeners/caches.
+- **Resource ownership boundary**: `SessionEnvironment` is the single Engine-scoped handoff to a session (`paths`, `config_store`, `hooks`, `mcp_manager`; child sessions drop MCP). Everything session-local — archive state, selection/LLM client, messages, tools, checklist, tasks, queue/bridge, derived outputs/skills/memory paths — is owned by the session. Regular files (skills, memory records, permission rules, MCP config parsing) are stateless modules called with explicit paths; Engine owns their change listeners/caches.
 
 - **Contract isolation, session bridge & domain subscriptions**: Public read views, input specs, typed events, and host interaction handlers (`on_event` / `on_confirm` / `on_ask_user` passed to `Session.start`) are all exposed cleanly at the root so internals never leak into frontends. When app-global domains change, `Engine.subscribe` sends only the changed domain name so UI panels re-fetch cleanly, with subscriber errors isolated from core writes.
 
@@ -210,7 +210,7 @@ same contract in Section 2 Stages 1–2.
 
 **Core idea: Implements Section 0's Tool Permission, Section 1's *side-effect safety* challenge, and the gate before `Act` in Section 2 Stage 4 — the more autonomous an agent is, the harder its permission gates, human approval, and pre-execution vetoes must hold as pure guardrails free of UI and command routing.**
 
-- **Human-in-the-Loop permission gates**: Round 1's location/weather lookups and Turn 2's read-only actions (searching cafes and checking exhibition hours) run automatically, whereas writing files outside the workspace, changing memory, running shell commands, or calling external MCP tools require graduated control. Three modes (`plan` read-only / `edit` default: reads + in-workspace file writes allowed, everything else asks / `auto` allowed by default with shell `deny`/`confirm` rules) combine with three outcomes (`ALLOW` / `CONFIRM` / `DENY`) in a simple 5-step pipeline (`feature_gate` → `mode_gate` → `shell rules` → in-memory `session_allows` → `mode_default`).
+- **Human-in-the-Loop permission gates**: Round 1's location/weather lookups and Turn 2's read-only actions (searching cafes and checking exhibition hours) run automatically, whereas writing files outside the workspace, changing memory, running shell commands, or calling external MCP tools require graduated control. Three modes (`plan` read-only / `confirm` default: built-in tools + enabled MCP allowed, shell asks / `trust` allowed without asking, with static shell `deny`/`confirm` rules) combine with three outcomes (`ALLOW` / `CONFIRM` / `DENY`) in a simple linear pipeline (`feature_gate` → `mode_gate` → `workspace_gate` → `shell rules` → in-memory `session_allows` → `mode_default`).
 - **Pure decision vs. side effects**: Evaluating whether an action is permitted is a pure, side-effect-free function — no UI prompts, no state mutations — making rule previews and rigorous testing straightforward; triggering confirmation prompts and scoping any "allow for this session" grant to the active chat happen up in `loop/` via `session_bridge`, while `permissions.json` persists downward through `primitives/persistence.py`.
 - **Programmable pre-hooks (`hooks`)**: Beyond built-in rules, plugins can attach pre-execution checks before a tool runs (`pre_tool_use`) or before compaction (`pre_compact`) to audit or veto risky actions. Pre-hooks can veto execution cleanly, while handler failures stay strictly isolated so extensions never crash the core loop.
 
@@ -228,7 +228,7 @@ Messages
         │
         ├── ── Turn 1: Locate + check weather (2 internal ReAct iterations) ──
         ├── [user]      "Should I bring an umbrella today?"
-        ├── [status]    dynamic state (mode / web toggle / todos / remaining budget)
+        ├── [status]    dynamic state (mode / web toggle / shell sandbox / checklist / remaining budget)
         ├── [assistant] reasoning + action intent: check current location       ← Loop 1
         ├── [tool]      result: Shanghai
         ├── [assistant] reasoning + action intent: check Shanghai forecast today ← Loop 2
@@ -258,7 +258,7 @@ Messages
 **Core idea: Implements Section 0's `Tool` building block and the `Act → Observe` leg of ReAct (Section 2 Stage 4) — giving a text-only model safe hands to interact with the real world, completely decoupled from `input/` and `model/`.**
 
 - **How Tool Use works (two halves in one file)**: The model does not know where you are, whether it will rain in Shanghai today, or how to create a file on its own. Every built-in tool keeps both its **context-facing schema** (description + JSON Schema parameters) and its **local runtime handler** together in the same `actions/tools/*.py` file: `input/tool_schemas.py` projects the schema for the model; the model emits a structured **`tool call`** (e.g. `weather(city="Shanghai")` or `write_file(path="plan.md")`); `loop/tool_dispatch.py` authorizes and runs the local handler, then appends the observation back into `Messages`.
-- **Built-in capabilities**: Beyond workspace/execution tools (files, `shell`, opt-in web search/fetch) and asset tools (`memory_search`, `memory_write`, `skill`, which depend strictly downward on `state/` with zero `input/` coupling), an agent relies on two collaborative tools — **clarifying questions (`ask_user`)** (e.g. pausing when shifting indoors for rain to ask *"Quiet indie shop + independent bookstore, or a Metro-linked mall cafe + art gallery so you stay completely dry?"* with clickable choices instead of guessing) and **explicit task tracking (`todo`)** to keep multi-step plans (*locate & check rain → pick Jing'an cafe → pair nearby exhibit/bookstore & sequence times → save `plan.md`*) on track.
+- **Built-in capabilities**: Beyond workspace/execution tools (files, `shell`, opt-in web search/fetch) and asset tools (`memory_search`, `memory_write`, `skill`, which depend strictly downward on `state/` with zero `input/` coupling), an agent relies on two collaborative tools — **clarifying questions (`ask_user`)** (e.g. pausing when shifting indoors for rain to ask *"Quiet indie shop + independent bookstore, or a Metro-linked mall cafe + art gallery so you stay completely dry?"* with clickable choices instead of guessing) and **explicit step tracking (`checklist`)** to keep multi-step plans (*locate & check rain → pick Jing'an cafe → pair nearby exhibit/bookstore & sequence times → save `plan.md`*) on track. Background work (`shell` / `subagent` with `mode="background"`) runs through `primitives/tasks.py` and is inspected or cancelled via `tasks`.
 - **Least-privilege tool view**: Tools never receive the full session runtime — only a narrow view of the workspace, outputs, and request handlers — structurally preventing any lookup or file tool from mutating private session internals.
 - **MCP (Model Context Protocol) & stable schemas**: City location, live weather feeds, maps, cafe reviews, and exhibition schedules typically live in external integrations, which MCP plugs in cleanly without modifying core code (persisting `mcp.json` via `primitives/persistence.py`). Because external tool lists can be huge and change often—and as noted above, tool schemas become part of the model's underlying prompt context prefix, meaning any tool churn invalidates **Prompt Caching** even when `Messages` stay untouched—the model always sees only two fixed meta-tools: `mcp_list` (discover available location/weather/map/event tools) and `mcp_call` (invoke by name), disabled in read-only plan mode.
 
@@ -284,15 +284,17 @@ Messages
   - **Why cross-session memory exists**: In Turn 2, `ask_user` collected your weekend habits (*lives in Shanghai, prefers Jing'an, avoids walking in rain, likes quiet cafes + indoor exhibits*). Once Saturday's `plan.md` is saved, this chat ends; yet on the **next rainy weekend**, opening a brand-new session shouldn't force the model to ask your district and tastes all over again. Long-term memory persists those cross-session habits cleanly across separate `user` global and `project` workspace scopes.
   - **Two independent consumers + preserving Prompt Caching**: Placing memory in `state/` cleanly feeds both upper consumers — next weekend when you open a **new session** asking *"Umbrella today? And if it rains, put together a weekend plan"*, startup snapshots a bounded memory summary into `[system]` so it already knows Shanghai, Jing'an, and your quiet-cafe + exhibit tastes (skipping Turn 1's location lookup and Turn 2's `ask_user` prompt). Conversely, if you add a note **mid-session** (*"traveling to Hangzhou next week, don't default to Shanghai for a few days"*), the running `[system]` stays untouched so KV prefix caching stays intact; live sessions query newly added memories downward via `actions/` memory tools.
 - **Skills (`skills.py`) & progressive disclosure**: Stuffing dozens of workflow guides into the prompt wastes tokens and dilutes attention. Keeping skills in `state/` enables **progressive disclosure** across two decoupled paths — Turn 1's quick umbrella check sees only a lightweight index (name + one-line description) in `[system]`; only when Turn 2 moves into building a rainy-weekend itinerary tailored to your `ask_user` preferences and saving `plan.md` does `actions/`'s `skill` tool lazily load the full *Shanghai Weekend Roaming Planner* skill downward (with project skills overriding user skills on name collisions).
-- **Shared leaf contracts & primitives (`types.py` · `constants.py` · `todo.py`)**: Wire-level message TypedDicts, tool capability & approval enums, common limits/timeouts, and todo models live here so upper modules share one source of truth without cycles.
+- **Shared leaf contracts & primitives (`types.py` · `constants.py` · `checklist.py`)**: Wire-level message TypedDicts, tool capability & approval enums, common limits/timeouts, and checklist models live here so upper modules share one source of truth without cycles.
 
 ### 4.8 OS & Disk Primitives (`_internal/primitives/`)
 
 **Core idea: Separate *what domain data looks like* from *how bytes reach disk and how OS subprocesses see the environment* — a single stdlib-only, domain-agnostic primitives layer at the very bottom of the stack.**
 
-- **Single physical write outlet (`persistence.py`)**: Defines the `.on-harness/` directory layout (`DataPaths`) and provides **crash-safe atomic write primitives** for JSON and text — writing a private temporary file (`0600` file / `0700` directory), flushing with `fsync`, and atomically swapping it into place with `os.replace` so crashes or power loss never leave half-written corrupted JSON.
+- **Single physical write outlet (`persistence.py`)**: Defines the application data directory layout (`DataPaths`, `.on-harness/` in development or OS-standard per-user data dirs when packaged) and provides **crash-safe atomic write primitives** for JSON and text — writing a private temporary file (`0600` file / `0700` directory), flushing with `fsync`, and atomically swapping it into place with `os.replace` so crashes or power loss never leave half-written corrupted JSON.
 - **Shared primitives, domain-owned formats**: Every domain module above (`state/config`, `state/memory`, `state/skills`, `actions/mcp`, `guards/permissions` / `guards/permissions_store`, `loop/session_store`) keeps its own schema, validation, and serialization right next to its business rules, and routes every physical write through `primitives/persistence.py` — preserving *one feature per file* while centralizing layout, permissions, and crash safety in one place.
 - **Login-shell environment snapshot (`shell_env.py`)**: Packaged desktop launches often miss terminal `PATH` entries; this module probes and caches the user's login-shell environment once per process so `shell` tools and MCP subprocesses inherit a consistent environment safely.
+- **OS shell sandboxes (`sandbox.py` · `_sandbox_{macos,linux,windows}.py`)**: A thin platform-dispatch facade over three isolated, stdlib-only backends — macOS Seatbelt (`sandbox-exec`), Linux Bubblewrap (`bwrap`), and Windows MXC ProcessContainer (`wxc-exec.exe`, with on-demand standalone download). All three enforce one contract: reads and network stay allowed while shell writes are restricted to the session workspace and temp dirs (explicit fallback elsewhere).
+- **Background task registry (`tasks.py`)**: Session-owned lifecycle registry (`TaskRegistry`) capping concurrent background `shell` and `subagent` tasks, delivering one-shot completion notices (`<task-result>`), and cancelling tasks cleanly on clear/close.
 
 ## 5. Getting Started & Code Conventions
 
@@ -319,4 +321,4 @@ python -m pip install -r requirements.txt
 bash tests/run.sh all
 ```
 
-By default, data lives in `.on-harness/` at the repo root (or in the user home directory for packaged desktop builds).
+By default, data lives in `.on-harness/` at the repo root during development, or in the OS-standard per-user data directory for packaged desktop builds (`~/Library/Application Support/onHarness` on macOS, `%APPDATA%\onHarness` on Windows, `$XDG_DATA_HOME/on-harness` on Linux).

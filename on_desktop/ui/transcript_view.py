@@ -29,8 +29,10 @@ from ..state.transcript import (
     UserItem,
 )
 from ..state.ui_state import ActivitySnapshot
+from .checklist_panel import ChecklistPanel
 from .dialogs import build_tool_detail_dialog
 from .sidebar import _hover_on, _use_hover
+from .tasks_panel import TasksPanel
 from .theme import (
     DEFAULT_CONTENT_WIDTH,
     HOVER_ANIM,
@@ -41,7 +43,6 @@ from .theme import (
     Palette,
     mono_style,
 )
-from .todo_panel import TodoPanel
 from .widgets import BRAND_TAGLINE, brand_mark
 
 # Transcript rhythm: turns breathe. A tool run lives inside the merged
@@ -99,7 +100,7 @@ def _tool_visual(name: str, palette: Palette) -> tuple[ft.IconData, str, str]:
             palette.accent,
             palette.accent_soft,
         )
-    if name == "todo":
+    if name == "checklist":
         return (
             ft.Icons.CHECKLIST_ROUNDED,
             palette.accent,
@@ -1539,7 +1540,7 @@ def AssistantTurnView(
         )
     return ft.Row(
         [
-            brand_mark(palette, size=26, variant="soft"),
+            brand_mark(palette, size=26, variant="solid"),
             ft.Column(
                 [
                     ft.Text(
@@ -1690,11 +1691,13 @@ def EmptyStateView(
     configured: bool = True,
     on_connect: Callable[[], None] | None = None,
     content_width: int = DEFAULT_CONTENT_WIDTH,
+    on_open_project: Callable[[], None] | None = None,
+    on_create_project: Callable[[], None] | None = None,
+    has_projects: bool = False,
 ):
     # The workspace name already lives in the top bar and composer strip.
-    _ = workspace_name
     _ = on_prompt
-    hero = brand_mark(palette, size=34, variant="soft")
+    hero = brand_mark(palette, size=34, variant="solid")
 
     if not configured:
         connect = None
@@ -1744,25 +1747,94 @@ def EmptyStateView(
             ),
         )
 
+    if not workspace_name and not has_projects:
+        actions: list[ft.Control] = []
+        if on_open_project is not None:
+            actions.append(
+                ft.FilledButton(
+                    "Open project",
+                    icon=ft.Icons.FOLDER_OPEN_ROUNDED,
+                    bgcolor=palette.accent,
+                    color=palette.accent_text,
+                    style=ft.ButtonStyle(
+                        elevation=0,
+                        overlay_color=ft.Colors.TRANSPARENT,
+                        shape=ft.RoundedRectangleBorder(radius=RADIUS_CONTROL),
+                        padding=ft.Padding.symmetric(horizontal=20, vertical=12),
+                        text_style=ft.TextStyle(size=palette.fs(13), weight=ft.FontWeight.W_600),
+                    ),
+                    on_click=lambda _e, open_proj=on_open_project: open_proj(),
+                )
+            )
+        if on_create_project is not None:
+            actions.append(
+                ft.OutlinedButton(
+                    "New project",
+                    icon=ft.Icons.CREATE_NEW_FOLDER_OUTLINED,
+                    style=ft.ButtonStyle(
+                        color=palette.text,
+                        side=ft.BorderSide(1, palette.border_strong),
+                        overlay_color=palette.surface_hover,
+                        shape=ft.RoundedRectangleBorder(radius=RADIUS_CONTROL),
+                        padding=ft.Padding.symmetric(horizontal=18, vertical=12),
+                        text_style=ft.TextStyle(size=palette.fs(13), weight=ft.FontWeight.W_500),
+                    ),
+                    on_click=lambda _e, create_proj=on_create_project: create_proj(),
+                )
+            )
+        return ft.Container(
+            expand=True,
+            alignment=ft.Alignment.CENTER,
+            padding=ft.Padding.symmetric(horizontal=24, vertical=32),
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            hero,
+                            ft.Text(
+                                "Choose a project to get started",
+                                size=palette.fs(22),
+                                weight=ft.FontWeight.W_600,
+                                color=palette.text,
+                                style=ft.TextStyle(letter_spacing=-0.35, height=1.2),
+                            ),
+                        ],
+                        spacing=12,
+                        tight=True,
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    *(
+                        [
+                            ft.Row(
+                                actions,
+                                spacing=10,
+                                tight=True,
+                                alignment=ft.MainAxisAlignment.CENTER,
+                            )
+                        ]
+                        if actions
+                        else []
+                    ),
+                ],
+                width=content_width,
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=22,
+            ),
+        )
+
     return ft.Container(
         expand=True,
         alignment=ft.Alignment.CENTER,
         padding=ft.Padding.symmetric(horizontal=24, vertical=32),
-        content=ft.Row(
-            [
-                hero,
-                ft.Text(
-                    BRAND_TAGLINE,
-                    size=palette.fs(23),
-                    weight=ft.FontWeight.W_600,
-                    color=palette.text,
-                    style=ft.TextStyle(letter_spacing=-0.35, height=1.2),
-                ),
-            ],
-            spacing=12,
-            tight=True,
-            alignment=ft.MainAxisAlignment.CENTER,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        content=ft.Text(
+            BRAND_TAGLINE,
+            size=palette.fs(23),
+            weight=ft.FontWeight.W_600,
+            color=palette.text,
+            text_align=ft.TextAlign.CENTER,
+            style=ft.TextStyle(letter_spacing=-0.35, height=1.2),
         ),
     )
 
@@ -1779,12 +1851,19 @@ def TranscriptView(
     on_prompt: Callable[[str], None],
     configured: bool = True,
     on_connect: Callable[[], None] | None = None,
+    on_open_project: Callable[[], None] | None = None,
+    on_create_project: Callable[[], None] | None = None,
+    has_projects: bool = False,
     busy: bool = False,
     activity: ActivitySnapshot | None = None,
-    todos: tuple[Any, ...] = (),
+    checklist: tuple[Any, ...] = (),
     pending_inputs: tuple[str, ...] = (),
-    todo_expanded: bool = False,
-    on_close_todo: Callable[[], None] | None = None,
+    checklist_expanded: bool = False,
+    on_close_checklist: Callable[[], None] | None = None,
+    tasks: tuple[Any, ...] = (),
+    tasks_now: int = 0,
+    tasks_expanded: bool = False,
+    on_close_tasks: Callable[[], None] | None = None,
     show_work: bool = True,
 ):
     # Per-turn manual overrides relative to the `show_work` default:
@@ -1809,8 +1888,11 @@ def TranscriptView(
             configured,
             on_connect,
             content_width,
+            on_open_project,
+            on_create_project,
+            has_projects,
         )
-        if not (todos and todo_expanded):
+        if not ((checklist and checklist_expanded) or (tasks and tasks_expanded)):
             return empty_view
         main_view: ft.Control = empty_view
     else:
@@ -1933,14 +2015,14 @@ def TranscriptView(
         )
 
     stack_controls: list[ft.Control] = [main_view]
-    if todos and todo_expanded:
-        if on_close_todo is not None:
+    if checklist and checklist_expanded:
+        if on_close_checklist is not None:
             stack_controls.append(
                 ft.Container(
-                    data="todo-backdrop",
+                    data="checklist-backdrop",
                     expand=True,
                     bgcolor="transparent",
-                    on_click=lambda _e: on_close_todo(),
+                    on_click=lambda _e: on_close_checklist(),
                 )
             )
         # Expanded checklist floats above the composer, overlaid on the
@@ -1952,11 +2034,46 @@ def TranscriptView(
                         width=content_width,
                         content=ft.Row(
                             [
-                                TodoPanel(
+                                ChecklistPanel(
                                     palette,
-                                    todos=todos,
+                                    checklist=checklist,
                                     content_width=content_width,
-                                    on_close=on_close_todo,
+                                    on_close=on_close_checklist,
+                                )
+                            ],
+                            alignment=ft.MainAxisAlignment.END,
+                        ),
+                    )
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                left=0,
+                right=0,
+                bottom=12,
+            )
+        )
+    elif tasks and tasks_expanded:
+        if on_close_tasks is not None:
+            stack_controls.append(
+                ft.Container(
+                    data="tasks-backdrop",
+                    expand=True,
+                    bgcolor="transparent",
+                    on_click=lambda _e: on_close_tasks(),
+                )
+            )
+        stack_controls.append(
+            ft.Row(
+                [
+                    ft.Container(
+                        width=content_width,
+                        content=ft.Row(
+                            [
+                                TasksPanel(
+                                    palette,
+                                    tasks=tasks,
+                                    now=tasks_now,
+                                    content_width=content_width,
+                                    on_close=on_close_tasks,
                                 )
                             ],
                             alignment=ft.MainAxisAlignment.END,

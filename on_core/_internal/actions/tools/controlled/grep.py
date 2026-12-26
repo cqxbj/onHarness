@@ -10,8 +10,8 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 
-from ...state.types import ToolCapability
-from ._base import Tool, ToolSchedule, absolute_path
+from ....state.types import ToolCapability
+from .._base import Tool, ToolMode, absolute_path
 from ._lines import BinaryFile, ScanCancelled, iter_file_lines
 
 GREP_DEFAULT_LIMIT = 100  # default max matching lines returned by grep
@@ -257,8 +257,9 @@ async def run_grep(
 GREP_TOOL = Tool(
     name="grep",
     description=(
-        "Read-only. Search file contents, returning `Line N: text` grouped by "
-        "file. `pattern` is regex unless `literal=true`; `include` filters names, "
+        "Read-only. Use to search text or code patterns inside files (use glob "
+        "to find filenames). Returns `Line N: text` grouped by file. `pattern` "
+        "is regex unless `literal=true`; `include` filters names, "
         "`caseSensitive` controls case, `limit` caps matches. Binary/unreadable "
         "files and lines over the cap are reported. Prefer over shell grep/rg."
     ),
@@ -297,8 +298,9 @@ GREP_TOOL = Tool(
         "required": ["pattern", "path"],
     },
     func=run_grep,
+    controlled=True,
     capability=ToolCapability.READ,
-    schedule=ToolSchedule.PARALLEL,
+    modes=(ToolMode.PARALLEL,),
     path_args=("path",),
     allow_in_subagent=True,
 )

@@ -11,9 +11,11 @@ Focused, deterministic, offline tests covering `on_core` and `on_desktop`
 | `test_boundaries.py` | Minimal public API (`Engine`, `Session`, `events`, `views`, `__version__`), frontend boundaries |
 | `test_engine_modes.py` | `Engine(data_dir)`, local persistence, lifecycle, `subscribe()`, `SettingsDomain` |
 | `test_connections.py` | Provider presets, CRUD, duplicate-name errors, blank-key edit preservation, `set_connection` / `set_ephemeral_connection` / `reset_connection`, busy deferral, subagent inheritance |
-| `test_permissions.py` | `plan`/`edit`/`auto` matrix, shell wildcard rules and precedence, symlink escape, exact `session_allow_key` scoping, serialized parallel `CONFIRM` + `allow_session` re-evaluation, store/preview, legacy archive/MCP compatibility, `memory_write` scope resolution |
+| `test_permissions.py` | `trust`/`confirm`/`plan` matrix, shell wildcard rules and precedence, symlink escape, exact `session_allow_key` scoping, serialized parallel `CONFIRM` + `allow_session` re-evaluation, store/preview, legacy archive/MCP compatibility, `memory_write` scope resolution |
+| `test_sandbox.py` | Cross-platform shell sandbox facade (`ON_HARNESS_SANDBOX=off`), macOS Seatbelt / Linux Bubblewrap / Windows MXC probing, wrapping, HTTP Range installer, and real-host isolation tests |
 | `test_session_persistence.py` | `SessionArchive` round-trip, atomic save/delete order, corrupt skipping, fallback workspace, `TurnQueue` wakeup/cancel/`local_command`, closed tombstone |
-| `test_context_and_turn.py` | Full turn streaming events, `tool_args` deep copy, `id=None` index tracking, cancel salvage, prompt-cache `<harness-notice>`, compaction, todo lifecycle |
+| `test_tasks.py` | Background `TaskRegistry` lifecycle, concurrency caps, `<task-result>` delivery, `tasks` tool inspect/cancel, and turn/compaction integration |
+| `test_context_and_turn.py` | Full turn streaming events, `tool_args` deep copy, `id=None` index tracking, cancel salvage, prompt-cache `<harness-notice>`, compaction, checklist lifecycle |
 | `test_llm.py` | Streaming chunk assembly, DeepSeek reasoning replay, transient retry & `Retry-After`, retired HTTP client draining |
 | `test_tools_and_safety.py` | `read`/`write`/`edit`/`glob`/`grep`, CRLF, edit errors, output spill, shell timeout, `web_fetch` SSRF/redirect/downgrade guards |
 | `test_multi_edit.py` | `multi_edit` ordering/atomicity/CRLF, nested arg validation, plan/path permissions, desktop summary/transcript/approval adaptation |

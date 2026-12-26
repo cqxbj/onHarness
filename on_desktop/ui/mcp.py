@@ -104,7 +104,7 @@ def McpPanel(
     editing_target, set_editing_target = ft.use_state(None)  # None | "" (new) | server name
     form_nonce, set_form_nonce = ft.use_state(0)
     transport, set_transport = ft.use_state("stdio")
-    enabled_val, set_enabled_val = ft.use_state(True)
+    enabled_val, set_enabled_val = ft.use_state(False)
     working, set_working = ft.use_state(False)
     status, set_status = ft.use_state(empty_status)
 
@@ -118,7 +118,7 @@ def McpPanel(
     def open_new(_e: object = None) -> None:
         set_editing_target("")
         set_transport("stdio")
-        set_enabled_val(True)
+        set_enabled_val(False)
         set_form_nonce(lambda n: n + 1)
         set_status(empty_status())
 
@@ -279,7 +279,11 @@ def McpPanel(
             icon=ft.Icons.HUB_ROUNDED,
             title="MCP Servers",
             meta=(f"{len(servers)} configured" if servers else ""),
-            description="External tools, available outside plan mode.",
+            description=(
+                "Enabling a server trusts it to run tool calls automatically in "
+                "Confirm and Trust modes (no per-call prompt; not OS-sandboxed). "
+                "MCP calls are denied in Plan mode."
+            ),
             actions=top_actions,
             notice=notice,
             children=[
@@ -484,6 +488,11 @@ def McpPanel(
                                     "Enabled",
                                     enabled_val,
                                     set_enabled_val,
+                                ),
+                                ft.Text(
+                                    "Auto-runs in Confirm & Trust (not sandboxed)",
+                                    size=palette.fs(11),
+                                    color=palette.text_tertiary,
                                 ),
                             ],
                             spacing=14,

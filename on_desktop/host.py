@@ -22,6 +22,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 import flet as ft
 from flet.controls.page import KeyboardEvent, TaskFuture
@@ -72,7 +73,6 @@ from .ui.model_picker import build_model_picker_dialog
 from .ui.theme import (
     Palette,
     build_flet_theme,
-    normalize_accent,
     normalize_font_size,
     resolve_palette,
 )
@@ -254,8 +254,7 @@ class DesktopHost:
         self._dropdown: ft.Control | None = None
         self._highlight = 0
 
-        # None only before mount(): with no restored entries the first
-        # conversation is created there, and App renders after mount.
+        # None only before mount(); App renders after mount().
         self.snapshot: UiState | None = None
         if self._entries:
             self.snapshot = self._snapshot()
@@ -292,8 +291,6 @@ class DesktopHost:
         )
         entry.stream = TranscriptStream(lambda mutator: self._apply_transcript(entry, mutator))
         self._entries[session.session_id] = entry
-        if not self._active_id:
-            self._active_id = session.session_id
         return entry
 
     def _apply_transcript(
@@ -369,7 +366,7 @@ class DesktopHost:
 
     def _note_active_failure(self, label: str, exc: Exception) -> None:
         """Surface a background failure on the active tab, if one exists."""
-        if self._entries:
+        if self._active_id in self._entries:
             self._event(
                 self.active,
                 add_note,
@@ -378,18 +375,17 @@ class DesktopHost:
 
     @property
     def configured(self) -> bool:
-        """Whether the active session's effective connection can run turns."""
-        if self._active_id not in self._entries:
-            return False
-        return bool(self.active.session.status().model_configured)
+        """Whether the active session (or default connection) can run turns."""
+        if self._active_id in self._entries:
+            return bool(self.active.session.status().model_configured)
+        return bool(self.engine.status().model_configured)
 
     def _any_session_busy(self) -> bool:
         return any(item.busy for item in self._entries.values())
 
     def _palette(self) -> Palette:
         return resolve_palette(
-            normalize_accent(self.desktop_config.accent),
-            normalize_font_size(self.desktop_config.font_size),
+            font_size=normalize_font_size(self.desktop_config.font_size),
         )
 
     def _track_project(self, path: str | Path) -> str:
@@ -422,10 +418,10 @@ class DesktopHost:
             self._set_desktop(self.desktop_config)
 
     def _snapshot(self) -> UiState:
-        entry = self.active
-        view = entry.session.snapshot()
-        workspace = Path(view.workspace)
-        active_ws_key = _normalize_project_path(workspace)
+        entry = self._entries.get(self._active_id)
+        view = entry.session.snapshot() if entry is not None else None
+        workspace = Path(view.workspace) if view is not None else None
+        active_ws_key = _normalize_project_path(workspace) if workspace is not None else ""
         tabs: list[SessionTab] = []
         sessions_by_key: dict[str, list[SessionTab]] = {}
         for item in self._entries.values():
@@ -461,36 +457,79 @@ class DesktopHost:
                     name=ws_path.name or key,
                     path=format_workspace(ws_path),
                     raw_path=key,
-                    active=any(t.active for t in proj_tabs) or key == active_ws_key,
+                    active=(
+                        any(t.active for t in proj_tabs)
+                        or (bool(active_ws_key) and key == active_ws_key)
+                    ),
                     sessions=proj_tabs,
                 )
             )
         perms = self.engine.permissions()
         perms = replace(perms, path=format_workspace(perms.path))
         memories, memory_projects = self._memories_snapshot(active_ws_key, projects)
+        connections = self.engine.connections()
+        shared: dict[str, Any] = {
+            "page": self._page,
+            "settings_panel": self._settings_panel,
+            "sidebar_open": self._sidebar_open,
+            "window_fullscreen": self._fullscreen,
+            "configured": self.configured,
+            "viewport_width": float(getattr(self.page, "width", 0) or 0),
+            "viewport_height": float(getattr(self.page, "height", 0) or 0),
+            "connections": connections,
+            "projects": tuple(projects),
+            "sessions": tuple(tabs),
+            "memories": memories,
+            "memory_projects": memory_projects,
+            "user_skills_path": format_workspace(self.engine.skills_dir),
+            "config_dir": format_workspace(self.engine.config_dir),
+            "sessions_busy": self._any_session_busy(),
+            "capabilities": self.engine.settings_capabilities(),
+            "mcp_servers": self.engine.mcp_servers(),
+            "mcp_config_path": format_workspace(self.engine.mcp_config_path),
+            "permissions": perms,
+            "sandbox": self.engine.status().sandbox,
+        }
+        if entry is None or view is None or workspace is None:
+            default_conn = next(
+                (item for item in connections if item.is_default),
+                connections[0] if connections else None,
+            )
+            return UiState(
+                **shared,
+                busy=False,
+                active_session_id="",
+                is_draft=bool(projects),
+                suggestions_open=False,
+                workspace_name="",
+                workspace_path="",
+                connection_name=default_conn.name if default_conn is not None else "",
+                model_name=default_conn.default_model if default_conn is not None else "",
+                context_window=(
+                    default_conn.default_context_window if default_conn is not None else 300_000
+                ),
+                title="onHarness" if not projects else "New conversation",
+                skills=(),
+                sandbox_enabled=True,
+            )
         return UiState(
+            **shared,
             busy=entry.busy,
-            page=self._page,
-            settings_panel=self._settings_panel,
-            sidebar_open=self._sidebar_open,
-            window_fullscreen=self._fullscreen,
-            configured=self.configured,
             active_session_id=self._active_id,
             is_draft=entry.draft,
             suggestions_open=self._suggestions_open,
-            viewport_width=float(getattr(self.page, "width", 0) or 0),
-            viewport_height=float(getattr(self.page, "height", 0) or 0),
             workspace_name=workspace.name or str(workspace),
             workspace_path=format_workspace(workspace),
             connection_name=view.connection_name,
             model_name=view.model,
             context_window=entry.session.context_usage().context_window,
-            connections=self.engine.connections(),
             agent_names=view.agent_names,
             agent_name=view.agent_name,
             effort=view.reasoning_effort,
             web_search_enabled=view.web_search_enabled,
-            todos=view.todos,
+            checklist=view.checklist,
+            tasks=view.tasks,
+            tasks_now=int(time.time()),
             pending_inputs=entry.session.status().pending_inputs,
             # Hide usage until the conversation starts: before the first message
             # there is no real usage, only the system-prompt estimate, which would
@@ -498,18 +537,8 @@ class DesktopHost:
             usage=(entry.session.context_usage() if entry.title is not None else None),
             activity=self._activity_snapshot(entry),
             title=entry.title or "New conversation",
-            projects=tuple(projects),
-            sessions=tuple(tabs),
             skills=self.engine.skills(workspace),
-            memories=memories,
-            memory_projects=memory_projects,
-            user_skills_path=format_workspace(self.engine.skills_dir),
-            config_dir=format_workspace(self.engine.config_dir),
-            sessions_busy=self._any_session_busy(),
-            capabilities=self.engine.settings_capabilities(),
-            mcp_servers=self.engine.mcp_servers(),
-            mcp_config_path=format_workspace(self.engine.mcp_config_path),
-            permissions=perms,
+            sandbox_enabled=view.sandbox_enabled,
         )
 
     def _on_engine_change(self, domain: str) -> None:
@@ -597,11 +626,12 @@ class DesktopHost:
         self._set_desktop = set_desktop
         self._set_core = set_core
         self._set_seed = set_seed
-        self._set_transcript(lambda _t: self.active.transcript)
+        if self._active_id in self._entries:
+            self._set_transcript(lambda _t: self.active.transcript)
 
     def after_bind(self) -> None:
-        """First-render follow-up: focus the composer once a model is configured."""
-        if self.configured:
+        """First-render follow-up: focus the composer when a project is open."""
+        if self.configured and self._active_id in self._entries:
             self.page.run_task(self._focus_composer)
 
     def _push(self, **changes: object) -> None:
@@ -729,21 +759,36 @@ class DesktopHost:
                 self._event(entry, add_note, text)
             case events.UsageUpdatedSessionEvent(usage=usage):
                 self._on_usage(entry, usage)
-            case events.TodosUpdatedSessionEvent(todos=todos):
-                self._on_todos(entry, todos)
+            case events.ChecklistUpdatedSessionEvent(checklist=checklist):
+                self._on_checklist(entry, checklist)
+            case events.TasksUpdatedSessionEvent(tasks=tasks):
+                self._on_tasks(entry, tasks)
             case events.TurnStartedSessionEvent(user_messages=messages):
                 self._on_turn_started(entry, messages)
             case events.TurnFinishedSessionEvent(cancelled=cancelled, error=error):
                 self._on_turn_finished(entry, cancelled, error)
 
-    def _on_todos(
+    def _on_checklist(
         self,
         entry: _SessionEntry,
-        todos: tuple[views.TodoItemOutput, ...],
+        checklist: tuple[views.ChecklistItemOutput, ...],
     ) -> None:
         if entry.session.session_id != self._active_id:
             return
-        self._push_live_progress(todos=todos)
+        self._push_live_progress(checklist=checklist)
+
+    def _on_tasks(
+        self,
+        entry: _SessionEntry,
+        tasks: tuple[views.TaskOutput, ...],
+    ) -> None:
+        if tasks:
+            self._start_activity_ticker()
+        elif not self._any_entry_busy() and not self._any_entry_has_tasks():
+            self._stop_activity_ticker()
+        if entry.session.session_id != self._active_id:
+            return
+        self._push_live_progress(tasks=tasks, tasks_now=int(time.time()))
 
     def _on_usage(
         self,
@@ -858,18 +903,9 @@ class DesktopHost:
                 self._entries.pop(session_id, None)
                 await self._close_quietly(entry.session)
 
-        # Always open a fresh in-memory blank conversation on launch; restored
-        # entries remain in the sidebar and are never rewritten on mount, and
-        # the blank draft is not persisted until the user sends a message.
-        await self._open_session(self._fallback_workspace)
-        if not self._entries:
-            raise RuntimeError("could not open any session")
-        if not self._projects:
-            self._track_project(self._fallback_workspace)
-        if self._startup_warnings:
-            self._event(self.active, add_note, "\n".join(self._startup_warnings))
-            self._startup_warnings.clear()
-
+        # Stay project-less on every launch: restored conversations remain in
+        # the sidebar, and no default project or draft session is created until
+        # the user picks one.
         self._picker = ft.FilePicker()
         self.page.services.append(self._picker)
         self.snapshot = self._snapshot()
@@ -981,7 +1017,7 @@ class DesktopHost:
 
     def submit_current(self) -> None:
         """Queue the composer text with core; rendering follows core callbacks."""
-        if self._closing:
+        if self._closing or self._active_id not in self._entries:
             return
         if self._suggestions is not None and self._suggestions.items:
             self.pick_suggestion(self._suggestions.items[self._highlight].value)
@@ -1002,7 +1038,7 @@ class DesktopHost:
 
     async def send_current(self) -> None:
         """Compatibility helper: enqueue composer text and wait until idle."""
-        if self._closing:
+        if self._closing or self._active_id not in self._entries:
             return
         if self._suggestions is not None and self._suggestions.items:
             self.pick_suggestion(self._suggestions.items[self._highlight].value)
@@ -1025,14 +1061,15 @@ class DesktopHost:
             pass
 
     async def _clear_conversation(self, entry: _SessionEntry) -> None:
-        """Clear core conversation state and reset desktop-side state."""
+        """Cancel background tasks, then clear core and desktop conversation state."""
         try:
+            await entry.session.cancel_background_tasks()
             entry.session.clear_conversation()
         except Exception as exc:  # noqa: BLE001 - report in the transcript
             self._event(entry, add_note, f"{type(exc).__name__}: {exc}")
             self._refresh()
             return
-        # Core already emptied its context, todos, and spill outputs; session
+        # Core already emptied its context, checklist, and spill outputs; session
         # allow rules stay with the session. The transcript, title, usage
         # readout, and run counters here follow so the tab reads as a fresh
         # conversation again.
@@ -1055,8 +1092,10 @@ class DesktopHost:
         await self._focus_composer()
 
     async def compact_current(self) -> None:
+        if self._closing or self._active_id not in self._entries:
+            return
         entry = self.active
-        if entry.busy or self._closing:
+        if entry.busy:
             return
         session = entry.session
         self._set_busy(entry, True, phase="Compacting context")
@@ -1084,19 +1123,29 @@ class DesktopHost:
     async def new_chat(self, workspace: str | Path | None = None) -> None:
         if self._closing:
             return
+        if workspace is None:
+            if not self._projects:
+                await self.pick_workspace()
+                return
+            if self._page != "chat":
+                self.close_page()
+            await self._discard_drafts()
+            self._active_id = ""
+            self._suggestions = None
+            self._render_dropdown()
+            self._seed_composer("")
+            if self._set_transcript is not None:
+                self._set_transcript(lambda _t: Transcript([]))
+            self._refresh()
+            return
         if self._page != "chat":
             self.close_page()
-        target = (
-            Path(workspace).expanduser()
-            if workspace is not None
-            else Path(self.active.session.snapshot().workspace)
-        )
+        target = Path(workspace).expanduser()
         await self._open_session(target)
-        if workspace is not None:
-            key = self._track_project(target)
-            if self.desktop_config.workspace != key or key not in self.desktop_config.projects:
-                self._save_projects_config(workspace=key)
-            self._refresh()
+        key = self._track_project(target)
+        if self.desktop_config.workspace != key or key not in self.desktop_config.projects:
+            self._save_projects_config(workspace=key)
+        self._refresh()
 
     async def _activate_workspace(self, workspace: Path) -> None:
         """Open a fresh draft session in ``workspace`` and remember it."""
@@ -1133,11 +1182,12 @@ class DesktopHost:
         target = _normalize_project_path(path)
         matching = self._entries_for_project(target)
         if any(item.busy for _, item in matching):
-            self._event(
-                self.active,
-                add_note,
-                "Stop running conversations in this project before removing it.",
-            )
+            if self._active_id in self._entries:
+                self._event(
+                    self.active,
+                    add_note,
+                    "Stop running conversations in this project before removing it.",
+                )
             return
         committed = [item for _, item in matching if not item.draft]
         if not committed:
@@ -1185,16 +1235,22 @@ class DesktopHost:
         need_replacement = self._active_id in matching_ids or len(matching_ids) >= len(
             self._entries
         )
-        next_workspace = Path(self._projects[0]) if self._projects else self._fallback_workspace
+        next_workspace = Path(self._projects[0]) if self._projects else None
         if need_replacement:
-            # Open a replacement draft before dropping the removed project's
-            # sessions so the host always keeps one live active session.
-            await self._open_session(next_workspace)
+            if next_workspace is not None:
+                await self._open_session(next_workspace)
+            else:
+                self._active_id = ""
+                if self._set_transcript is not None:
+                    self._set_transcript(lambda _t: Transcript([]))
+                self._seed_composer("")
 
         for sid, item in matching:
             if sid not in self._entries:
                 continue
-            del self._entries[sid]
+            item.closing = True
+            await self._close_quietly(item.session)
+            self._entries.pop(sid, None)
             if self._persist and item.persisted:
                 try:
                     self.engine.delete_session(sid)
@@ -1211,7 +1267,7 @@ class DesktopHost:
             else saved_ws
         )
         self._save_projects_config(workspace=next_saved_ws)
-        if need_replacement and self._entries:
+        if need_replacement and self._active_id in self._entries:
             if self._set_transcript is not None:
                 self._set_transcript(lambda _t: self.active.transcript)
             self._seed_composer("")
@@ -1220,24 +1276,31 @@ class DesktopHost:
     async def pick_workspace(self) -> None:
         if self._closing or self._picker is None:
             return
-        entry = self.active
+        active_entry = self._entries.get(self._active_id)
+        initial_dir = (
+            active_entry.session.snapshot().workspace
+            if active_entry is not None
+            else str(Path.home())
+        )
         try:
             path = await self._picker.get_directory_path(
                 dialog_title="Choose a workspace",
-                initial_directory=entry.session.snapshot().workspace,
+                initial_directory=initial_dir,
             )
         except Exception as exc:  # noqa: BLE001 - platform picker failures
-            self._event(
-                entry,
-                add_note,
-                f"Workspace picker failed: {type(exc).__name__}: {exc}",
-            )
+            if active_entry is not None:
+                self._event(
+                    active_entry,
+                    add_note,
+                    f"Workspace picker failed: {type(exc).__name__}: {exc}",
+                )
             return
         if not path:
             return
         workspace = Path(path).expanduser()
         if not workspace.is_dir():
-            self._event(entry, add_note, f"Not a directory: {workspace}")
+            if active_entry is not None:
+                self._event(active_entry, add_note, f"Not a directory: {workspace}")
             return
         await self._activate_workspace(workspace)
 
@@ -1252,12 +1315,16 @@ class DesktopHost:
         """Open a modal dialog to create a new project folder and open it."""
         if self._closing:
             return
-        current_ws = Path(self.active.session.snapshot().workspace).expanduser()
-        parent_dir = (
-            current_ws.parent
-            if current_ws.parent != current_ws and current_ws.parent.is_dir()
-            else Path.home()
-        )
+        active_entry = self._entries.get(self._active_id)
+        if active_entry is not None:
+            current_ws = Path(active_entry.session.snapshot().workspace).expanduser()
+            parent_dir = (
+                current_ws.parent
+                if current_ws.parent != current_ws and current_ws.parent.is_dir()
+                else Path.home()
+            )
+        else:
+            parent_dir = Path.home()
         closed = False
 
         def close_dialog() -> None:
@@ -1332,6 +1399,9 @@ class DesktopHost:
             entry = self._register_entry(session, draft=True)
             self._active_id = session.session_id
             await self._start_session(entry)
+            if self._startup_warnings:
+                self._event(entry, add_note, "\n".join(self._startup_warnings))
+                self._startup_warnings.clear()
             await self._discard_drafts(keep=session.session_id)
             if self._set_transcript is not None:
                 self._set_transcript(lambda _t: entry.transcript)
@@ -1353,7 +1423,7 @@ class DesktopHost:
             else:
                 self._startup_warnings.append(message)
         finally:
-            if self._entries:
+            if self._active_id in self._entries:
                 self._refresh()
                 await self._focus_composer()
 
@@ -1442,7 +1512,7 @@ class DesktopHost:
             self._save_entry(entry)
 
     def set_agent(self, name: str) -> None:
-        if self._closing:
+        if self._closing or self._active_id not in self._entries:
             return
         view = self.session.snapshot()
         if name not in view.agent_names:
@@ -1452,7 +1522,7 @@ class DesktopHost:
         self._refresh()
 
     def set_reasoning_effort(self, effort: str) -> None:
-        if self._closing:
+        if self._closing or self._active_id not in self._entries:
             return
         try:
             self.session.set_reasoning_effort(effort)
@@ -1462,17 +1532,51 @@ class DesktopHost:
         self._refresh()
 
     def set_web_search(self, enabled: bool) -> None:
-        if self._closing:
+        if self._closing or self._active_id not in self._entries:
             return
         try:
             self.session.set_web_search_enabled(bool(enabled))
         except ValueError:
             return
         self._save_setting_change(self.active)
-        if self._entries:
-            self._push(web_search_enabled=bool(enabled))
-        else:
-            self._refresh()
+        self._push(web_search_enabled=bool(enabled))
+
+    def set_sandbox(self, enabled: bool) -> None:
+        if self._closing or self._active_id not in self._entries:
+            return
+        try:
+            self.session.set_sandbox_enabled(bool(enabled))
+        except ValueError:
+            return
+        self._push(sandbox_enabled=bool(enabled))
+
+    async def install_sandbox(
+        self,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> tuple[str, bool]:
+        """Download and install Windows MXC (wxc-exec.exe) and refresh status."""
+        if self._closing:
+            return ("Window is closing", True)
+        loop = asyncio.get_running_loop()
+        last_pct = -1
+
+        def _report(done: int, total: int) -> None:
+            nonlocal last_pct
+            if on_progress is None or self._closing or total <= 0:
+                return
+            pct = max(0, min(100, int(done * 100 / total)))
+            if pct >= last_pct + 5 or done >= total:
+                last_pct = pct
+                loop.call_soon_threadsafe(on_progress, f"Installing… {pct}%")
+
+        try:
+            status = await self.engine.install_shell_sandbox(on_progress=_report)
+        except Exception as exc:  # noqa: BLE001 - surface network/disk error inline
+            return (f"Install failed: {exc}", True)
+        self._refresh()
+        if status.enabled:
+            return ("MXC installed and ready", False)
+        return (status.reason or "Installed, but MXC is unavailable on this host", True)
 
     def set_session_connection(
         self,
@@ -1482,7 +1586,7 @@ class DesktopHost:
         context_window: int | None = None,
     ) -> None:
         """Switch the active conversation's connection, model, and context window."""
-        if self._closing:
+        if self._closing or self._active_id not in self._entries:
             return
         try:
             self.session.set_connection(name, model=model, context_window=context_window)
@@ -1498,7 +1602,7 @@ class DesktopHost:
 
     def open_model_picker(self) -> None:
         """Open the modal model picker dialog for the active conversation."""
-        if self._closing:
+        if self._closing or self._active_id not in self._entries:
             return
         connections = self.engine.connections()
         if not connections:
@@ -1565,11 +1669,7 @@ class DesktopHost:
                     context_window=window,
                 )
             except (RuntimeError, ValueError) as exc:
-                self._event(
-                    self.active,
-                    add_note,
-                    f"Could not save default model: {exc}",
-                )
+                self._note_active_failure("Could not save default model", exc)
             self._refresh()
             self.page.pop_dialog()
 
@@ -1605,10 +1705,10 @@ class DesktopHost:
         self._page = "chat"
         self._settings_panel = ""
         self._refresh()
-        if self._entries and self._set_transcript is not None:
+        if self._active_id in self._entries and self._set_transcript is not None:
             target = self.active
             self._set_transcript(lambda _t: target.transcript)
-        if not self.configured:
+        if not self.configured or self._active_id not in self._entries:
             return
         self.page.run_task(self._focus_composer)
 
@@ -1631,7 +1731,7 @@ class DesktopHost:
         self._render_dropdown()
 
     def _compute_suggestions(self, text: str) -> Suggestions | None:
-        if not text or text[-1].isspace():
+        if not text or text[-1].isspace() or self._active_id not in self._entries:
             return None
         token = text.rsplit(maxsplit=1)[-1]
         if token.startswith("/") and text.strip() == token:
@@ -2030,14 +2130,19 @@ class DesktopHost:
         self._open_folder(Path(self.engine.config_dir))
 
     def open_skills_folder(self) -> None:
-        """Open the user skills folder (~/.on-harness/skills)."""
+        """Open the user skills folder."""
         if not self.engine.skills_dir:
             return
         self._open_folder(Path(self.engine.skills_dir))
 
     def refresh_skills(self) -> tuple[str, bool]:
         """Re-scan skill files from disk and refresh the UI snapshot."""
-        workspace = Path(self.active.session.snapshot().workspace)
+        active_entry = self._entries.get(self._active_id)
+        workspace = (
+            Path(active_entry.session.snapshot().workspace)
+            if active_entry is not None
+            else None
+        )
         return self._run_settings_action(
             lambda: self.engine.reload_skills(workspace),
             success="Refreshed",
@@ -2132,6 +2237,8 @@ class DesktopHost:
 
     def _cancel_current(self) -> None:
         """Stop only the current turn; queued pending inputs stay queued."""
+        if self._active_id not in self._entries:
+            return
         entry = self.active
         entry.session.stop_current_turn()
 
@@ -2172,12 +2279,15 @@ class DesktopHost:
             # A turn finishing in the background is the signal the row needs.
             if entry.session.session_id != self._active_id:
                 entry.unseen = True
-            if not self._any_entry_busy():
+            if not self._any_entry_busy() and not self._any_entry_has_tasks():
                 self._stop_activity_ticker()
         self._refresh()
 
     def _any_entry_busy(self) -> bool:
         return any(item.busy for item in self._entries.values())
+
+    def _any_entry_has_tasks(self) -> bool:
+        return any(bool(item.session.snapshot().tasks) for item in self._entries.values())
 
     def _start_activity_ticker(self) -> None:
         task = self._activity_ticker
@@ -2191,14 +2301,21 @@ class DesktopHost:
             task.cancel()
 
     async def _tick_activity(self) -> None:
-        while not self._closing and self._any_entry_busy():
+        while not self._closing and (self._any_entry_busy() or self._any_entry_has_tasks()):
             await asyncio.sleep(1)
             if self._closing:
                 return
-            if self._entries and self.active.busy:
-                self._push_live_progress(
-                    activity=self._activity_snapshot(self.active)
-                )
+            if self._active_id not in self._entries:
+                continue
+            changes: dict[str, object] = {}
+            if self.active.busy:
+                changes["activity"] = self._activity_snapshot(self.active)
+            active_tasks = self.active.session.snapshot().tasks
+            if active_tasks:
+                changes["tasks"] = active_tasks
+                changes["tasks_now"] = int(time.time())
+            if changes:
+                self._push_live_progress(**changes)
 
     async def _focus_composer(self) -> None:
         """Best-effort focus; the client may already be gone."""

@@ -37,7 +37,7 @@
 有了 `Model + Context + Tool` 三大部件，让它们真正配合干活的核心运行方式叫 **ReAct（Reasoning + Acting，推理与行动交替）**：不让模型一口气猜答案，而是反复走三步：
 
 <p align="center">
-  <img src="assets/react-loop.zh-CN.svg" alt="ReAct 循环：Reason → Act → Observe" width="560">
+  <img src="doc_assets/react-loop.zh-CN.svg" alt="ReAct 循环：Reason → Act → Observe" width="560">
 </p>
 
 - **Reason（推理）**：看当前已知信息，决定下一步是“再查点什么”还是“已经可以回答”。
@@ -114,10 +114,10 @@ on_core/
     loop/                     # [Rank 5] 流程与编排（session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge）
     guards/                   # [Rank 4] 极简安全护栏（permissions / permissions_store / hooks）
     input/                    # [Rank 3] 输入解析与模型上下文组装（commands / messages / tool_schemas / prompt / agent）
-    actions/                  # [Rank 2] 能力与动作（tools/ 内置工具 · mcp 外部工具，与 model 平级独立）
+    actions/                  # [Rank 2] 能力与动作（tools/controlled · tools/uncontrolled · mcp 外部工具，与 model 平级独立）
     model/                    # [Rank 2] 无状态模型适配（llm，与 actions 平级独立）
-    state/                    # [Rank 1] 业务状态与共享契约（config / memory / skills / todo / constants / types）
-    primitives/               # [Rank 0] 无业务底层原语（persistence / shell_env，只依赖标准库）
+    state/                    # [Rank 1] 业务状态与共享契约（config / memory / skills / checklist / constants / types）
+    primitives/               # [Rank 0] 无业务底层原语（persistence / shell_env / sandbox / tasks，只依赖标准库）
 ```
 
 **内部 7 层与第 2 章流程的对应关系：**
@@ -130,7 +130,7 @@ on_core/
 | `actions/` | Rank 2 | 4 | 内置工具（schema 与实现同文件不分家）与 MCP 外部工具，与 `model/` 平级独立 |
 | `model/` | Rank 2 | 4 | 无状态大模型请求、流式解析、模型发现与额度查询，与 `actions/` 平级独立 |
 | `state/` | Rank 1 | 1 / 2 / 4 | 业务状态与跨会话资源（全局配置、长期记忆、技能、任务清单）及公共类型契约 |
-| `primitives/` | Rank 0 | 1 / 5 | 无业务底层原语：`.on-harness/` 目录布局与原子读写（所有落盘唯一出口）+ 登录 shell 环境快照 |
+| `primitives/` | Rank 0 | 1 / 5 | 无业务底层原语：数据目录与原子读写、登录 shell 环境快照、三端 shell 沙箱（macOS Seatbelt / Linux Bubblewrap / Windows MXC）与后台 `TaskRegistry` |
 
 四条结构约束：
 
@@ -157,7 +157,7 @@ on_core/
 | **本地模式** | `Engine(data_dir=None)` | 是 | 桌面端等日常使用，配置、扩展与对话状态全部持久化 |
 | **单会话临时连接** | `create_session(ws, connection=...)` / `set_ephemeral_connection(...)` | 否 | 临时换一个 API key 试跑一次上海周末安排对话，绝不把密钥写进配置或存档 |
 
-- **资源归属边界**：`SessionEnvironment` 是 Engine 交给会话的唯一共享入口（`paths`、`config_store`、`hooks`、`mcp_manager`，子会话去掉 MCP）；归档状态、连接选择/LLM 客户端、消息、工具、todo、队列/bridge、推导出的 outputs/skills/memory 路径全部由会话自己持有；技能、记忆文件、权限规则、MCP 配置解析等是显式传路径的无状态模块函数，Engine 负责变更监听/缓存与生命周期。
+- **资源归属边界**：`SessionEnvironment` 是 Engine 交给会话的唯一共享入口（`paths`、`config_store`、`hooks`、`mcp_manager`，子会话去掉 MCP）；归档状态、连接选择/LLM 客户端、消息、工具、checklist、后台任务、队列/bridge、推导出的 outputs/skills/memory 路径全部由会话自己持有；技能、记忆文件、权限规则、MCP 配置解析等是显式传路径的无状态模块函数，Engine 负责变更监听/缓存与生命周期。
 
 - **契约隔离、UI 回调与域订阅**：对外的数据视图、输入规格、事件流和 UI 交互回调（`Session.start` 注册的 `on_event` / `on_confirm` / `on_ask_user`）都在根层统一对外暴露，内部结构不泄漏给前端；当全局设置域变化时，`Engine.subscribe` 只轻量通知“哪个域变了”让界面按需重新拉取，且订阅者异常与核心写入隔离。
 
@@ -196,7 +196,7 @@ on_core/
 
 **核心理念：直接落地第 0 章的 Tool Permission、第 1 章的“动作有副作用”与第 2 章第 4 步 `Act` 前的安检关——自主性越强的 Agent，越需要把权限门禁、人类确认和前置拦截做成与 UI 和命令路由完全解耦的纯硬护栏。**
 
-- **Human-in-the-Loop（人机协同安全门禁）**：第 1 轮“查定位、查上海天气”和第 2 轮“搜附近咖啡店、查展馆时间”全是不改环境的只读操作，可以直接放行；但写项目外文件、改记忆、跑命令或调用外部 MCP 工具会改动真实环境。系统通过三种模式（`plan` 纯只读 / `edit` 默认：放行读取和项目内改文件，其余确认 / `auto` 默认放行，`shell` 的 `deny`/`confirm` 规则仍生效）配合一条 5 步线性流水线（功能开关 → `plan` 硬门 → `shell` 规则 → 内存 `session_allows` → 模式默认）建立清晰护栏。
+- **Human-in-the-Loop（人机协同安全门禁）**：第 1 轮“查定位、查上海天气”和第 2 轮“搜附近咖啡店、查展馆时间”全是不改环境的只读操作，可以直接放行；但写项目外文件、改记忆、跑命令或调用外部 MCP 工具会改动真实环境。系统通过三种模式（`plan` 纯只读 / `confirm` 默认：放行内置工具和已启用 MCP，shell 需确认 / `trust` 信任直跑，静态 `shell` 的 `deny`/`confirm` 规则仍生效）配合一条线性流水线（功能开关 → `plan` 硬门 → 工作区写边界 → `shell` 规则 → 内存 `session_allows` → 模式默认）建立清晰护栏。
 - **纯决策与副作用分离**：“某个操作能不能做”的判定做成无副作用的纯函数——不弹窗、不改状态、可复现，方便规则预览与严格测试；需要请用户拍板或记录“本次会话记住授权”时，再交由上层 `loop/` 经 `session_bridge` 发起确认，并把会话级临时授权关在当前对话内；权限规则文件（`permissions.json`）的落盘统一向下调用 `primitives/persistence.py`。
 - **可编程前置护栏（`hooks`）**：除内置权限规则外，外部插件也能在工具执行前（`pre_tool_use`）或压缩前（`pre_compact`）加一层自定义拦截与审计（例如禁用高危命令或校验敏感目录）；前置钩子可一票否决，且任何钩子报错都会被隔离，绝不拖垮主流程。
 
@@ -214,7 +214,7 @@ Messages
         │
         ├── ── 第 1 轮对话：定位 + 查天气（内部跑了 2 轮 ReAct）──
         ├── [user]      “今天出门要不要带伞？”
-        ├── [status]    当前动态状态（模式 / 网页开关 / 任务进度 / 剩余容量）
+        ├── [status]    当前动态状态（模式 / 网页开关 / shell 沙箱 / checklist / 剩余容量）
         ├── [assistant] 思考 + 行动意图：先查用户当前定位               ← Loop 1
         ├── [tool]      真实结果：上海
         ├── [assistant] 思考 + 行动意图：查上海今天天气                 ← Loop 2
@@ -244,7 +244,7 @@ Messages
 **核心理念：对应第 0 章三部件中的 `Tool` 与第 1 章 ReAct 的 `Act → Observe` 环节（第 2 章第 4 步）——Tool Use 与 MCP 让只有“嘴”的模型安全地长出能交互的“手脚”，且与 `input/` 和 `model/` 彻底独立。**
 
 - **Tool Use（函数调用）的两半协作**：模型自己并不知道“你此刻在不在上海、今天上海下不下雨”，更没法自己建桌面文件。每个内置工具在 `actions/tools/*.py` 的同一个文件里同时定义“**给上下文看的说明书**（名称、用途、JSON Schema 参数）”和“**留在本机的真实实现**”：上层 `input/tool_schemas.py` 读取它的说明书交给模型；模型推理后发出结构化 **`tool call`**（例如 `查天气(城市="上海")` 或 `写文件(路径="plan.md")`）；`loop/tool_dispatch.py` 过完安全护栏后再调用它的本地实现，把真实输出写回 `Messages` 作为观察结果。
-- **三类内置能力**：除了本地读写、命令执行、按需网页检索以及读写 `state/` 资源的记忆/技能工具（`memory_search` / `memory_write` / `skill` 直接向下调 `state/`，完全不依赖 `input/`），Agent 还需要两类关键协作工具——**主动向人澄清（`ask_user`）**（比如第 2 轮重排雨天计划时拿不准你的偏重，弹窗提供“安静独立咖啡馆 + 独立书店 / 地铁直达商场内咖啡 + 室内艺术展（全程不淋雨）”两个选项确认，避免瞎安排）与**显式任务清单（`todo`）**（面对“定位查天气 → 筛静安咖啡店 → 查附近室内展/书店并排时间线 → 保存 `plan.md`”这类多步任务时把计划外化记录，防漏步骤）。
+- **三类内置能力**：除了本地读写、命令执行、按需网页检索以及读写 `state/` 资源的记忆/技能工具（`memory_search` / `memory_write` / `skill` 直接向下调 `state/`，完全不依赖 `input/`），Agent 还需要两类关键协作工具——**主动向人澄清（`ask_user`）**（比如第 2 轮重排雨天计划时拿不准你的偏重，弹窗提供“安静独立咖啡馆 + 独立书店 / 地铁直达商场内咖啡 + 室内艺术展（全程不淋雨）”两个选项确认，避免瞎安排）与**显式任务清单（`checklist`）**（面对“定位查天气 → 筛静安咖啡店 → 查附近室内展/书店并排时间线 → 保存 `plan.md`”这类多步任务时把计划外化记录，防漏步骤）。耗时的 `shell` 与 `subagent` 还支持 `mode="background"` 经 `primitives/tasks.py` 后台执行，并由 `tasks` 工具查询或取消。
 - **最小权限视图**：工具层刻意拿不到整个会话运行时，只能通过一个窄接口拿到工作区路径和必要回调，从结构上防止某个查询或文件工具越权篡改会话核心状态。
 - **MCP（Model Context Protocol）与稳定工具集**：城市定位、实时气象站、地图导航与同城展演口碑往往来自外部扩展服务，MCP 就是接入它们的“通用外设接口”（配置读写走 `primitives/persistence.py`），无需改内核代码。但外部服务提供的接口常有几十上百个且会动态变化——正如前文所说，工具说明书在模型底层也是上下文前缀的一部分，如果全展开塞进工具声明列表，每次变动就算对话消息一字未改，也会连带打碎整段 **Prompt Cache**。因此内核只向模型暴露两个永远不变的元工具：`mcp_list`（按需查询有哪些定位、天气、地图或展演工具）与 `mcp_call`（按名调用），既保证无限扩展，又保住前缀缓存稳定（只读规划模式下禁用）。
 
@@ -270,15 +270,17 @@ Messages
   - **跨会话价值**：在第 2 轮里，模型通过 `ask_user` 问到了你的周末喜好（*常住上海、静安一带、雨天少走动、喜欢安静咖啡店 + 室内展*）。这周六 `plan.md` 写完后当前会话就结束了，但如果**下个雨天周末**重开一个全新会话，总不想每次再被问一遍“你在静安吗？喜欢什么咖啡？”。长期记忆把这些**跨多次会话持续有效的生活习惯与个人事实**持久留下来（区分全局 `user` 与工作区 `project` 作用域，互不混杂）。
   - **两路解耦 + 保护前缀缓存**：记忆沉淀在 `state/` 后，同时为上层两条独立路径供数——下个周末你**新开空白会话**问“今天出门要不要带伞？要是有雨就顺便做个周末安排”时，启动阶段会先把这份有上限的记忆摘要快照进开头的 `[system]`，连第 1 轮查定位和第 2 轮反问都能省掉；而如果你是在**正在排周末计划的中途**临时补充一条新偏好（“下周去杭州出差几天，这几天先别按上海查”），系统**绝不会回头改写当前会话开头的 `[system]`** 以免打废整段 KV 前缀缓存，当前会话由 `actions/` 里的记忆工具直接向下检索刚写入的新记忆。
 - **技能资产（`skills.py`）与渐进式披露（Progressive Disclosure）**：把几十份不同生活和工作场景的操作手册一股脑塞进提示词，不仅烧 token，还会分散模型注意力。技能数据同样沉在 `state/`，服务两条解耦路径——第 1 轮只问“要不要带伞”时，开头的 `[system]` 仅放极轻的“技能目录”（名称 + 一句简介）；只有第 2 轮进入“做雨天周末安排、按喜好搭咖啡与室内展并输出 `plan.md`”命中《上海周末漫游规划指南》这类技能时，模型才主动调用 `actions/` 里的技能工具向下把完整正文加载进来；同名时项目级技能自动覆盖用户级。
-- **共享基础契约与原语（`types.py` · `constants.py` · `todo.py`）**：跨层复用的消息结构契约、权限与能力枚举、上下文/步数/超时常量以及任务清单模型也都沉在这一层，避免各模块重复定义或互相循环引用。
+- **共享基础契约与原语（`types.py` · `constants.py` · `checklist.py`）**：跨层复用的消息结构契约、权限与能力枚举、上下文/步数/超时常量以及任务清单模型也都沉在这一层，避免各模块重复定义或互相循环引用。
 
 ### 4.8 无业务底层原语层（`_internal/primitives/`）
 
 **核心理念：把“业务数据长什么样”和“怎么与本地磁盘、操作系统打交道”彻底分开——全内核唯一零业务语义、只依赖 Python 标准库的底层原语底座。**
 
-- **唯一磁盘写入出口（`persistence.py`）**：统一定义 `.on-harness/` 目录结构（`DataPaths`）并提供 JSON / 文本的**崩溃安全原子写**原语——先以受限权限（`0600` 文件 / `0700` 目录）写入同目录临时文件、强制 `fsync` 刷盘，再通过 `os.replace` 原子替换目标路径，避免进程崩溃或断电留下半截损坏的 JSON。
+- **唯一磁盘写入出口（`persistence.py`）**：统一定义数据目录结构（`DataPaths`，开发期为仓库 `.on-harness/`，打包后使用各平台标准用户数据目录）并提供 JSON / 文本的**崩溃安全原子写**原语——先以受限权限（`0600` 文件 / `0700` 目录）写入同目录临时文件、强制 `fsync` 刷盘，再通过 `os.replace` 原子替换目标路径，避免进程崩溃或断电留下半截损坏的 JSON。
 - **统一复用、各管格式**：上层的业务模块（`state/config`、`state/memory`、`state/skills`、`actions/mcp`、`guards/permissions`、`guards/permissions_store`、`loop/session_store`）各自负责本领域的字段校验与序列化，需要写盘时全部统一走 `primitives/persistence.py`——既保留“一个特性一个文件”的高内聚，又让全站的目录规范、文件权限和崩溃安全在一处集中保障。
 - **登录 Shell 环境快照（`shell_env.py`）**：打包启动桌面端时常拿不到终端里的 `PATH`，该模块在进程启动时一次性探测并缓存登录 shell 环境变量，供 `shell` 工具与 MCP 子进程安全复用。
+- **三端 Shell 沙箱（`sandbox.py` · `_sandbox_{macos,linux,windows}.py`）**：极薄的平台分发门面下挂载三个互不干扰的纯标准库后端——macOS Seatbelt（`sandbox-exec`）、Linux Bubblewrap（`bwrap`）与 Windows MXC ProcessContainer（`wxc-exec.exe`，支持按需单文件下载）。三端统一契约：读与网络放行，写操作限制在工作区与临时目录内（不可用时明确降级）。
+- **后台任务注册表（`tasks.py`）**：会话级 `TaskRegistry`，限制并发后台 `shell` / `subagent` 数量，完成时推送一次性 `<task-result>` 通知，清空或关闭会话时统一清理取消。
 
 ## 5. 怎么开始动手 & 代码约定
 
@@ -305,4 +307,4 @@ python -m pip install -r requirements.txt
 bash tests/run.sh all
 ```
 
-默认数据目录为仓库根目录 `.on-harness/`（打包桌面端为系统用户目录 `.on-harness/`）。
+开发期默认数据目录为仓库根目录 `.on-harness/`，打包桌面端使用各平台标准用户数据目录（macOS 为 `~/Library/Application Support/onHarness`，Windows 为 `%APPDATA%\onHarness`，Linux 为 `$XDG_DATA_HOME/on-harness`）。

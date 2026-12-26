@@ -6,9 +6,9 @@ import asyncio
 import threading
 from pathlib import Path
 
-from ...state.constants import READ_DEFAULT_LIMIT
-from ...state.types import ToolCapability
-from ._base import MAX_OUTPUT_CHARS, Tool, ToolSchedule, absolute_path
+from ....state.constants import READ_DEFAULT_LIMIT
+from ....state.types import ToolCapability
+from .._base import MAX_OUTPUT_CHARS, Tool, ToolMode, absolute_path
 from ._lines import READ_MAX_LINE_CHARS, BinaryFile, ScanCancelled, iter_file_lines
 
 # Shared by `read` and the skill tool's file mode: one page of lines/entries.
@@ -178,9 +178,11 @@ def _read_directory(target: Path, offset: int, limit: int) -> str:
 READ_TOOL = Tool(
     name="read",
     description=(
-        "Read-only. Read a file (`line: content`) or directory (non-recursive "
-        "entries); offset/limit page large inputs (default starts at 1, max "
-        f"{READ_DEFAULT_LIMIT} lines/entries). Prefer over shell cat/head/tail/ls."
+        "Read-only. Use to inspect a known file path or list a directory "
+        "(non-recursive; may read outside cwd, including spill files). Formats "
+        "files as `line: content`; offset/limit page large inputs (default "
+        f"starts at 1, max {READ_DEFAULT_LIMIT} lines/entries). Prefer over "
+        "shell cat/head/tail/ls."
     ),
     parameters={
         "type": "object",
@@ -206,8 +208,9 @@ READ_TOOL = Tool(
         "required": ["path"],
     },
     func=run_read,
+    controlled=True,
     capability=ToolCapability.READ,
-    schedule=ToolSchedule.PARALLEL,
+    modes=(ToolMode.PARALLEL,),
     path_args=("path",),
     allow_in_subagent=True,
 )

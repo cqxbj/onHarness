@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "on-harness"
 dynamic = ["version"]
-description = "A coding-agent harness built from scratch in Python, with a Flet desktop UI."
+description = "An AI agent harness built from scratch in Python, with a Flet desktop app."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
     "openai>=3.60.0,<4",
-    "flet[desktop]>=1.1.4,<2",
+    "flet[desktop]>=1.2.0,<2",
     "PyYAML>=6.0.3,<7",
     "ddgs>=9.16.1,<10",
     "httpx>=0.29.0,<1",
@@ -34,4 +34,4 @@ packages = ["on_core", "on_desktop"]
 # local tests, and documentation/demo/bug-report trees. Hidden top-level
 # entries (`.on-harness`, `.venv`, `.git`, ...) and `__pycache__`/venvs at any
 # depth are already excluded by Flet's default excludes.
-exclude = ["on_tui", "tests", "demo", "docs", "plan", "bugs"]
+exclude = ["on_tui", "tests", "demo", "docs", "plan", "bugs", "doc_assets", "dist"]

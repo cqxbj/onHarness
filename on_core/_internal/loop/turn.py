@@ -39,7 +39,7 @@ from ..input.messages import (
 from ..input.prompt import COMPACTION_PROMPT, step_budget_notice
 from ..input.tool_schemas import build_tool_schemas
 from ..model.llm import LLMClient
-from ..state.todo import TodoCheckpointTracker
+from ..state.checklist import ChecklistCheckpointTracker
 from ..state.types import ApprovalMode
 from .session_bridge import SessionBridge
 from .tool_dispatch import process_tool_calls
@@ -71,7 +71,7 @@ async def run_turn(
          if it reports a context overflow, compact and retry once.
       3. Record usage and handle truncated replies as a final answer.
       4. Save the assistant reply. With no tool_calls, return its text.
-      5. Run all tool_calls in the reply, then append step-budget and todo
+      5. Run all tool_calls in the reply, then append step-budget and checklist
          checkpoint notices to the newest tool result.
 
     Before any assistant reply is stored, an ordinary failure removes the
@@ -136,7 +136,7 @@ async def run_turn(
     has_assistant_reply = False
     answer: str | None = None
     failure: str | None = None
-    todo_tracker = TodoCheckpointTracker()
+    checklist_tracker = ChecklistCheckpointTracker()
 
     # 2. Alternate model requests and tool execution until the model finishes.
     try:
@@ -236,11 +236,11 @@ async def run_turn(
             )
 
             # 2.5 Let the progress policy decide whether this round needs a
-            # todo reminder or a step-budget warning.
-            todo_notice = todo_tracker.observe(
+            # checklist reminder or a step-budget warning.
+            checklist_notice = checklist_tracker.observe(
                 tool_calls,
                 messages.messages[tool_message_start:],
-                session.todos,
+                session.checklist,
                 enabled=agent.approval is not ApprovalMode.PLAN,
             )
             budget_notice = step_budget_notice(
@@ -248,7 +248,7 @@ async def run_turn(
                 max_steps=agent.max_steps,
             )
             # 2.6 Append policy notices to the newest tool result.
-            notices = [notice for notice in (budget_notice, todo_notice) if notice]
+            notices = [notice for notice in (budget_notice, checklist_notice) if notice]
             if notices and messages.messages:
                 last_msg = messages.messages[-1]
                 if last_msg["role"] == "tool":

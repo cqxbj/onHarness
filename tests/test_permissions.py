@@ -1,4 +1,4 @@
-"""Tests for the simplified plan / edit / auto permission model."""
+"""Tests for the simplified plan / confirm / trust permission model."""
 
 from __future__ import annotations
 
@@ -9,15 +9,15 @@ from pathlib import Path
 import pytest
 
 from on_core import Engine
-from on_core._internal.actions.tools.edit import EDIT_TOOL, WRITE_TOOL
-from on_core._internal.actions.tools.glob import GLOB_TOOL
-from on_core._internal.actions.tools.grep import GREP_TOOL
-from on_core._internal.actions.tools.mcp_call import MCP_CALL_TOOL
-from on_core._internal.actions.tools.mcp_list import MCP_LIST_TOOL
-from on_core._internal.actions.tools.memory_write import MEMORY_WRITE_TOOL
-from on_core._internal.actions.tools.read import READ_TOOL
-from on_core._internal.actions.tools.shell import SHELL_TOOL
-from on_core._internal.actions.tools.web_search import WEB_SEARCH_TOOL
+from on_core._internal.actions.tools.controlled.edit import EDIT_TOOL, WRITE_TOOL
+from on_core._internal.actions.tools.controlled.glob import GLOB_TOOL
+from on_core._internal.actions.tools.controlled.grep import GREP_TOOL
+from on_core._internal.actions.tools.controlled.mcp_list import MCP_LIST_TOOL
+from on_core._internal.actions.tools.controlled.memory_write import MEMORY_WRITE_TOOL
+from on_core._internal.actions.tools.controlled.read import READ_TOOL
+from on_core._internal.actions.tools.controlled.web_search import WEB_SEARCH_TOOL
+from on_core._internal.actions.tools.uncontrolled.mcp_call import MCP_CALL_TOOL
+from on_core._internal.actions.tools.uncontrolled.shell import SHELL_TOOL
 from on_core._internal.guards.permissions import (
     compile_shell_rules,
     decide_permission,
@@ -38,7 +38,7 @@ from on_core._internal.loop.session_models import (
     new_session_archive,
 )
 from on_core._internal.loop.tool_dispatch import authorize_tool_call
-from on_core._internal.state.types import ApprovalMode, ToolPermission
+from on_core._internal.state.types import ApprovalMode, ToolCapability, ToolPermission
 
 
 def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
@@ -50,7 +50,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
     outside.write_text("print(2)\n", encoding="utf-8")
 
     # Read tools run freely in all modes, including outside the workspace.
-    for mode in (ApprovalMode.PLAN, ApprovalMode.EDIT, ApprovalMode.AUTO):
+    for mode in (ApprovalMode.PLAN, ApprovalMode.CONFIRM, ApprovalMode.TRUST):
         for tool, args in (
             (READ_TOOL, {"path": str(outside)}),
             (GLOB_TOOL, {"path": str(tmp_path), "pattern": "*.py"}),
@@ -62,7 +62,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
             assert decision.result is ToolPermission.ALLOW
 
     # Web toggle blocks web tools in every mode.
-    for mode in (ApprovalMode.PLAN, ApprovalMode.EDIT, ApprovalMode.AUTO):
+    for mode in (ApprovalMode.PLAN, ApprovalMode.CONFIRM, ApprovalMode.TRUST):
         decision = decide_permission(
             WEB_SEARCH_TOOL,
             {"query": "python"},
@@ -73,7 +73,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
         assert decision.result is ToolPermission.DENY
         assert decision.stage == "feature_gate"
 
-    # In-workspace file writes: plan DENY, edit ALLOW, build ALLOW.
+    # In-workspace file writes: plan DENY, confirm ALLOW, trust ALLOW.
     assert (
         decide_permission(
             WRITE_TOOL, {"path": str(inside), "content": "x"}, workspace=ws, mode=ApprovalMode.PLAN
@@ -82,50 +82,52 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
     )
     assert (
         decide_permission(
-            WRITE_TOOL, {"path": str(inside), "content": "x"}, workspace=ws, mode=ApprovalMode.EDIT
+            WRITE_TOOL,
+            {"path": str(inside), "content": "x"},
+            workspace=ws,
+            mode=ApprovalMode.CONFIRM,
         ).result
         is ToolPermission.ALLOW
     )
     assert (
         decide_permission(
-            WRITE_TOOL, {"path": str(inside), "content": "x"}, workspace=ws, mode=ApprovalMode.AUTO
+            WRITE_TOOL, {"path": str(inside), "content": "x"}, workspace=ws, mode=ApprovalMode.TRUST
         ).result
         is ToolPermission.ALLOW
     )
 
-    # Outside-workspace writes: plan DENY, edit CONFIRM (memorizable), build ALLOW.
-    dec_out = decide_permission(
-        WRITE_TOOL, {"path": str(outside), "content": "x"}, workspace=ws, mode=ApprovalMode.EDIT
-    )
-    assert dec_out.result is ToolPermission.CONFIRM
-    assert dec_out.memorizable is True
+    # Outside-workspace writes: denied in every mode (including trust).
+    for mode in (ApprovalMode.PLAN, ApprovalMode.CONFIRM, ApprovalMode.TRUST):
+        dec_out = decide_permission(
+            WRITE_TOOL, {"path": str(outside), "content": "x"}, workspace=ws, mode=mode
+        )
+        assert dec_out.result is ToolPermission.DENY
+        assert dec_out.memorizable is False
+        if mode is not ApprovalMode.PLAN:
+            assert dec_out.stage == "workspace_gate"
 
-    # memory_write: plan DENY, build ALLOW; in edit, project scope ALLOW
-    # (stored in <workspace>/.on-harness/memories/), user/unknown CONFIRM.
+    # memory_write (controlled): plan DENY, confirm and trust ALLOW for both scopes.
     mem_proj = decide_permission(
         MEMORY_WRITE_TOOL,
         {"action": "create", "scope": "project"},
         workspace=ws,
-        mode=ApprovalMode.EDIT,
-        memory_scope="project",
+        mode=ApprovalMode.CONFIRM,
     )
     assert mem_proj.result is ToolPermission.ALLOW
-    mem_edit = decide_permission(
+    mem_confirm = decide_permission(
         MEMORY_WRITE_TOOL,
         {"action": "create", "scope": "user"},
         workspace=ws,
-        mode=ApprovalMode.EDIT,
-        memory_scope="user",
+        mode=ApprovalMode.CONFIRM,
     )
-    assert mem_edit.result is ToolPermission.CONFIRM
-    assert mem_edit.memorizable is False
+    assert mem_confirm.result is ToolPermission.ALLOW
+    assert mem_confirm.rule_id == "default.controlled"
     assert (
         decide_permission(
             MEMORY_WRITE_TOOL,
             {"action": "create", "scope": "project"},
             workspace=ws,
             mode=ApprovalMode.PLAN,
-            memory_scope="project",
         ).result
         is ToolPermission.DENY
     )
@@ -134,21 +136,20 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
             MEMORY_WRITE_TOOL,
             {"action": "create", "scope": "user"},
             workspace=ws,
-            mode=ApprovalMode.AUTO,
-            memory_scope="user",
+            mode=ApprovalMode.TRUST,
         ).result
         is ToolPermission.ALLOW
     )
 
-    # shell always asks in edit mode, even when workdir is inside workspace.
-    shell_edit = decide_permission(
+    # shell always asks in confirm mode, even when workdir is inside workspace.
+    shell_confirm = decide_permission(
         SHELL_TOOL,
         {"command": "pytest -q", "workdir": str(ws)},
         workspace=ws,
-        mode=ApprovalMode.EDIT,
+        mode=ApprovalMode.CONFIRM,
     )
-    assert shell_edit.result is ToolPermission.CONFIRM
-    assert shell_edit.memorizable is True
+    assert shell_confirm.result is ToolPermission.CONFIRM
+    assert shell_confirm.memorizable is True
     assert (
         decide_permission(
             SHELL_TOOL, {"command": "pytest -q"}, workspace=ws, mode=ApprovalMode.PLAN
@@ -157,23 +158,31 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
     )
     assert (
         decide_permission(
-            SHELL_TOOL, {"command": "pytest -q"}, workspace=ws, mode=ApprovalMode.AUTO
+            SHELL_TOOL, {"command": "pytest -q"}, workspace=ws, mode=ApprovalMode.TRUST
         ).result
         is ToolPermission.ALLOW
     )
 
-    # mcp_call: plan DENY, edit CONFIRM (memorizable), build ALLOW.
-    mcp_edit = decide_permission(
+    # mcp_call (enabled MCP servers): plan DENY, confirm and trust ALLOW.
+    mcp_plan = decide_permission(
         MCP_CALL_TOOL,
         {"server": "docs", "tool": "search"},
         workspace=ws,
-        mode=ApprovalMode.EDIT,
+        mode=ApprovalMode.PLAN,
     )
-    assert mcp_edit.result is ToolPermission.CONFIRM
-    assert mcp_edit.memorizable is True
+    assert mcp_plan.result is ToolPermission.DENY
+    mcp_confirm = decide_permission(
+        MCP_CALL_TOOL,
+        {"server": "docs", "tool": "search"},
+        workspace=ws,
+        mode=ApprovalMode.CONFIRM,
+    )
+    assert mcp_confirm.result is ToolPermission.ALLOW
+    assert mcp_confirm.rule_id == "default.mcp_enabled"
+    assert mcp_confirm.memorizable is False
 
 
-def test_symlink_escaping_workspace_requires_confirm_in_edit_mode(tmp_path: Path) -> None:
+def test_symlink_escaping_workspace_is_denied_in_confirm_and_trust(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     outside = tmp_path / "secret.txt"
@@ -181,13 +190,15 @@ def test_symlink_escaping_workspace_requires_confirm_in_edit_mode(tmp_path: Path
     link = ws / "link.txt"
     link.symlink_to(outside)
 
-    dec = decide_permission(
-        EDIT_TOOL,
-        {"path": str(link), "oldString": "hi", "newString": "bye"},
-        workspace=ws,
-        mode=ApprovalMode.EDIT,
-    )
-    assert dec.result is ToolPermission.CONFIRM
+    for mode in (ApprovalMode.CONFIRM, ApprovalMode.TRUST):
+        dec = decide_permission(
+            EDIT_TOOL,
+            {"path": str(link), "oldString": "hi", "newString": "bye"},
+            workspace=ws,
+            mode=mode,
+        )
+        assert dec.result is ToolPermission.DENY
+        assert dec.stage == "workspace_gate"
 
 
 def test_wildcard_shell_rules_accuracy_and_precedence(tmp_path: Path) -> None:
@@ -195,7 +206,7 @@ def test_wildcard_shell_rules_accuracy_and_precedence(tmp_path: Path) -> None:
     ws.mkdir()
     rules = default_shell_rules()
 
-    def shell_dec(cmd: str, mode: ApprovalMode = ApprovalMode.AUTO):
+    def shell_dec(cmd: str, mode: ApprovalMode = ApprovalMode.TRUST):
         return decide_permission(
             SHELL_TOOL,
             {"command": cmd},
@@ -218,7 +229,7 @@ def test_wildcard_shell_rules_accuracy_and_precedence(tmp_path: Path) -> None:
         SHELL_TOOL,
         {"command": "rm -rf /"},
         workspace=ws,
-        mode=ApprovalMode.AUTO,
+        mode=ApprovalMode.TRUST,
         shell_rules=overlap,
     )
     assert hit.result is ToolPermission.DENY
@@ -226,13 +237,13 @@ def test_wildcard_shell_rules_accuracy_and_precedence(tmp_path: Path) -> None:
 
     # Missing shell command fails closed and is not memorizable.
     missing = decide_permission(
-        SHELL_TOOL, {"command": "   "}, workspace=ws, mode=ApprovalMode.AUTO, shell_rules=rules
+        SHELL_TOOL, {"command": "   "}, workspace=ws, mode=ApprovalMode.TRUST, shell_rules=rules
     )
     assert missing.result is ToolPermission.CONFIRM
     assert missing.memorizable is False
 
 
-def test_session_allow_key_prevents_directory_widening_and_cross_tool_leaks(tmp_path: Path) -> None:
+def test_session_allow_key_scopes_exec_and_skips_file_writes(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     outside_dir = tmp_path / "out_dir"
@@ -240,38 +251,24 @@ def test_session_allow_key_prevents_directory_widening_and_cross_tool_leaks(tmp_
     outside_file = outside_dir / "a.txt"
     outside_file.write_text("hi", encoding="utf-8")
 
-    # Directory targets are never memorized for write tools.
+    # File write targets are never memorized (outside writes are denied outright).
     assert session_allow_key(WRITE_TOOL, {"path": str(outside_dir)}, ws) is None
+    assert session_allow_key(WRITE_TOOL, {"path": str(outside_file)}, ws) is None
     assert (
         decide_permission(
-            WRITE_TOOL, {"path": str(outside_dir)}, workspace=ws, mode=ApprovalMode.EDIT
-        ).memorizable
-        is False
+            WRITE_TOOL, {"path": str(outside_file)}, workspace=ws, mode=ApprovalMode.CONFIRM
+        ).result
+        is ToolPermission.DENY
     )
-
-    # Exact file target is scoped to the exact tool name.
-    write_key = session_allow_key(WRITE_TOOL, {"path": str(outside_file)}, ws)
-    assert write_key == ("write", outside_file.resolve().as_posix())
-    allows = {write_key}
     assert (
         decide_permission(
             WRITE_TOOL,
             {"path": str(outside_file)},
             workspace=ws,
-            mode=ApprovalMode.EDIT,
-            session_allows=allows,
+            mode=ApprovalMode.TRUST,
+            session_allows={("write", outside_file.resolve().as_posix())},
         ).result
-        is ToolPermission.ALLOW
-    )
-    assert (
-        decide_permission(
-            EDIT_TOOL,
-            {"path": str(outside_file)},
-            workspace=ws,
-            mode=ApprovalMode.EDIT,
-            session_allows=allows,
-        ).result
-        is ToolPermission.CONFIRM
+        is ToolPermission.DENY
     )
 
     # Shell allows are scoped to workdir + exact trimmed command.
@@ -282,6 +279,9 @@ def test_session_allow_key_prevents_directory_widening_and_cross_tool_leaks(tmp_
     )
     assert other_key != shell_key
 
+    # mcp_call runs automatically for enabled servers so it never uses session allows.
+    assert session_allow_key(MCP_CALL_TOOL, {"server": "docs", "tool": "search"}, ws) is None
+
 
 async def test_authorize_tool_call_serializes_parallel_session_allow(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
@@ -291,7 +291,7 @@ async def test_authorize_tool_call_serializes_parallel_session_allow(tmp_path: P
     class FakeSession:
         def __init__(self) -> None:
             self.workspace = ws.resolve()
-            self.approval_mode = ApprovalMode.EDIT
+            self.approval_mode = ApprovalMode.CONFIRM
             self.web_search_enabled = True
             self.session_allows: set[tuple[str, str]] = set()
             self.confirm_lock = asyncio.Lock()
@@ -330,9 +330,9 @@ def test_permissions_store_round_trip_and_preview(tmp_path: Path) -> None:
 
     preview = preview_shell_permissions(path, "git push --force")
     assert preview["plan"].result is ToolPermission.DENY
-    assert preview["edit"].result is ToolPermission.CONFIRM
-    assert preview["auto"].result is ToolPermission.CONFIRM
-    assert preview["auto"].memorizable is False
+    assert preview["confirm"].result is ToolPermission.CONFIRM
+    assert preview["trust"].result is ToolPermission.CONFIRM
+    assert preview["trust"].memorizable is False
 
     reset_permissions_shell(path)
     _exists, is_default_after, _raw, _defaults, warnings_after = read_permissions_shell(path)
@@ -355,10 +355,15 @@ def test_archive_maps_legacy_modes_and_ignores_legacy_session_allows(tmp_path: P
     payload["session_allows"] = [{"tool": "write", "rules": []}]
 
     restored = decode_archive(payload)
-    assert restored.agent == "edit"
+    assert restored.agent == "confirm"
 
-    payload["agent"] = "build"
-    assert decode_archive(payload).agent == "auto"
+    for legacy in ("edit", "ask", "guarded"):
+        payload["agent"] = legacy
+        assert decode_archive(payload).agent == "confirm"
+
+    for legacy in ("auto", "build"):
+        payload["agent"] = legacy
+        assert decode_archive(payload).agent == "trust"
 
 
 async def test_engine_preview_and_mcp_ignores_legacy_auto_approve(
@@ -383,176 +388,59 @@ async def test_engine_preview_and_mcp_ignores_legacy_auto_approve(
     async with Engine(data_dir=data_dir) as engine:
         preview = engine.preview_shell_permission("pytest -q")
         assert preview.plan.action == "deny"
-        assert preview.edit.action == "confirm"
-        assert preview.auto.action == "allow"
+        assert preview.confirm.action == "confirm"
+        assert preview.trust.action == "allow"
         servers = engine.mcp_servers()
         assert len(servers) == 1
         assert servers[0].name == "srv"
         assert not hasattr(servers[0], "auto_approve")
 
 
-def test_memory_write_edit_mode_resolves_project_vs_user_by_storage_dir(tmp_path: Path) -> None:
-    from on_core._internal.loop.tool_dispatch import _memory_write_scope
-    from on_core._internal.state import memory as _memory
+def test_plan_and_confirm_require_controlled_flag_for_read_allow(tmp_path: Path) -> None:
+    from dataclasses import replace
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    user_dir = tmp_path / "user_memories"
-    proj_entry, _ = _memory.create_agent(
-        user_dir, "sess-1", ws, {"scope": "project", "content": "Use ruff"}
-    )
-    user_entry, _ = _memory.create_agent(
-        user_dir, "sess-1", ws, {"scope": "user", "content": "Prefer concise replies"}
-    )
-    # Simulate a legacy project-tagged file still living under user_dir.
-    legacy_id = "abcdef012345"
-    legacy_entry = _memory.MemoryEntry(
-        id=legacy_id,
-        content="Legacy project memory",
-        scope=_memory.MemoryScope.PROJECT,
-        project=str(ws.resolve()),
-        kind=_memory.MemoryKind.FACT,
-        tags=(),
-        pinned=False,
-        source=_memory.MemorySource.AGENT,
-        source_session_id="sess-1",
-        created_at=1.0,
-        updated_at=1.0,
-    )
-    _memory.write_entry(user_dir, legacy_entry)
 
-    class FakeSession:
-        workspace = ws.resolve()
-        memory_dir = user_dir
-
-    session = FakeSession()
-    assert (
-        _memory_write_scope(session, MEMORY_WRITE_TOOL, {"action": "create", "scope": "project"})
-        == "project"
+    uncontrolled_read = replace(
+        MCP_CALL_TOOL,
+        name="custom_uncontrolled",
+        capability=ToolCapability.READ,
+        controlled=False,
     )
-    assert (
-        _memory_write_scope(session, MEMORY_WRITE_TOOL, {"action": "create", "scope": "user"})
-        == "user"
+    plan_decision = decide_permission(
+        uncontrolled_read,
+        {"server": "srv", "tool": "ping"},
+        workspace=ws,
+        mode=ApprovalMode.PLAN,
     )
-    assert (
-        _memory_write_scope(session, MEMORY_WRITE_TOOL, {"action": "update", "id": proj_entry.id})
-        == "project"
+    assert plan_decision.result is ToolPermission.DENY
+    assert plan_decision.stage == "mode_gate"
+    assert plan_decision.rule_id == "mode.plan_readonly"
+
+    confirm_decision = decide_permission(
+        uncontrolled_read,
+        {"server": "srv", "tool": "ping"},
+        workspace=ws,
+        mode=ApprovalMode.CONFIRM,
     )
-    assert (
-        _memory_write_scope(session, MEMORY_WRITE_TOOL, {"action": "delete", "id": user_entry.id})
-        == "user"
-    )
-    assert (
-        _memory_write_scope(session, MEMORY_WRITE_TOOL, {"action": "update", "id": legacy_id})
-        == "user"
-    )
-    assert (
-        _memory_write_scope(session, MEMORY_WRITE_TOOL, {"action": "delete", "id": "000000000000"})
-        is None
-    )
-
-
-def test_memory_write_symlink_escaping_workspace_requires_confirm(tmp_path: Path) -> None:
-    from on_core._internal.loop.tool_dispatch import _memory_write_scope
-    from on_core._internal.state import memory as _memory
-
-    user_dir = tmp_path / "user_memories"
-    outside_dir = tmp_path / "outside_memories"
-    outside_dir.mkdir()
-
-    # Case 1: <workspace>/.on-harness/memories itself is a symlink outside workspace.
-    ws_dir_link = tmp_path / "ws_dir_link"
-    ws_dir_link.mkdir()
-    (ws_dir_link / ".on-harness").mkdir()
-    (ws_dir_link / ".on-harness" / "memories").symlink_to(outside_dir)
-    ext_dir_id = "111122223333"
-    _memory.write_entry(
-        outside_dir,
-        _memory.MemoryEntry(
-            id=ext_dir_id,
-            content="Outside via dir symlink",
-            scope=_memory.MemoryScope.PROJECT,
-            project=str(ws_dir_link.resolve()),
-            kind=_memory.MemoryKind.FACT,
-            tags=(),
-            pinned=False,
-            source=_memory.MemorySource.AGENT,
-            source_session_id="sess-1",
-            created_at=1.0,
-            updated_at=1.0,
-        ),
-    )
-
-    class DirLinkSession:
-        workspace = ws_dir_link.resolve()
-        memory_dir = user_dir
-
-    for args in (
-        {"action": "create", "scope": "project"},
-        {"action": "update", "id": ext_dir_id},
-        {"action": "delete", "id": ext_dir_id},
-    ):
-        scope = _memory_write_scope(DirLinkSession(), MEMORY_WRITE_TOOL, args)
-        assert scope == "user"
-        decision = decide_permission(
-            MEMORY_WRITE_TOOL,
-            args,
-            workspace=DirLinkSession.workspace,
-            mode=ApprovalMode.EDIT,
-            memory_scope=scope,
-        )
-        assert decision.result is ToolPermission.CONFIRM
-        assert decision.memorizable is False
-
-    # Case 2: real memories dir, individual <id>.json symlinked outside workspace.
-    ws_file_link = tmp_path / "ws_file_link"
-    ws_file_link.mkdir()
-    real_mem_dir = ws_file_link / ".on-harness" / "memories"
-    real_mem_dir.mkdir(parents=True)
-    ext_file_id = "444455556666"
-    outside_file = outside_dir / f"{ext_file_id}.json"
-    _memory.write_entry(
-        outside_dir,
-        _memory.MemoryEntry(
-            id=ext_file_id,
-            content="Outside via file symlink",
-            scope=_memory.MemoryScope.PROJECT,
-            project=str(ws_file_link.resolve()),
-            kind=_memory.MemoryKind.FACT,
-            tags=(),
-            pinned=False,
-            source=_memory.MemorySource.AGENT,
-            source_session_id="sess-1",
-            created_at=1.0,
-            updated_at=1.0,
-        ),
-    )
-    (real_mem_dir / f"{ext_file_id}.json").symlink_to(outside_file)
-
-    class FileLinkSession:
-        workspace = ws_file_link.resolve()
-        memory_dir = user_dir
+    assert confirm_decision.result is ToolPermission.CONFIRM
 
     assert (
-        _memory_write_scope(
-            FileLinkSession(),
-            MEMORY_WRITE_TOOL,
-            {"action": "create", "scope": "project"},
-        )
-        == "project"
+        decide_permission(
+            READ_TOOL,
+            {"path": str(ws / "a.py")},
+            workspace=ws,
+            mode=ApprovalMode.PLAN,
+        ).result
+        is ToolPermission.ALLOW
     )
-    for args in (
-        {"action": "update", "id": ext_file_id},
-        {"action": "delete", "id": ext_file_id},
-    ):
-        scope = _memory_write_scope(FileLinkSession(), MEMORY_WRITE_TOOL, args)
-        assert scope == "user"
-        decision = decide_permission(
-            MEMORY_WRITE_TOOL,
-            args,
-            workspace=FileLinkSession.workspace,
-            mode=ApprovalMode.EDIT,
-            memory_scope=scope,
-        )
-        assert decision.result is ToolPermission.CONFIRM
-        assert decision.memorizable is False
+    assert (
+        decide_permission(
+            WRITE_TOOL,
+            {"path": str(ws / "a.py"), "content": "x"},
+            workspace=ws,
+            mode=ApprovalMode.PLAN,
+        ).result
+        is ToolPermission.DENY
+    )

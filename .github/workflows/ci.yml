@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev-0.1.0]
   pull_request:
 
 jobs:
@@ -31,6 +31,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      - name: Install bubblewrap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -38,4 +45,6 @@ jobs:
 
       - name: Run tests and lint
         shell: bash
+        env:
+          ON_HARNESS_REQUIRE_REAL_SANDBOX: ${{ runner.os != 'Windows' && '1' || '' }}
         run: bash tests/run.sh all

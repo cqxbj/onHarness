@@ -23,7 +23,7 @@ from on_core._internal.input.tool_schemas import (
     SUBAGENT_TOOL_SCHEMAS,
     build_tool_schemas,
 )
-from on_core._internal.state.todo import TodoInternal
+from on_core._internal.state.checklist import ChecklistItemInternal
 
 
 async def test_turn_emits_typed_events_and_deep_copies_tool_args(tmp_path: Path) -> None:
@@ -182,7 +182,7 @@ async def test_multiple_none_id_tool_calls_each_get_matching_result(tmp_path: Pa
 
 
 def test_read_only_tools_are_parallel_while_mutating_tools_stay_serial() -> None:
-    from on_core._internal.actions.tools import ToolSchedule
+    from on_core._internal.actions.tools import ToolMode
 
     tools = {tool.name: tool for tool in PRIMARY_TOOLS}
     parallel = {
@@ -199,21 +199,16 @@ def test_read_only_tools_are_parallel_while_mutating_tools_stay_serial() -> None
         "edit",
         "multi_edit",
         "write",
-        "shell",
-        "todo",
+        "checklist",
+        "tasks",
         "memory_write",
-        "mcp_call",
         "ask_user",
     }
-    assert {
-        name for name, tool in tools.items() if tool.schedule is ToolSchedule.PARALLEL
-    } == parallel
-    assert {
-        name for name, tool in tools.items() if tool.schedule is ToolSchedule.SERIAL
-    } == serial
-    assert tools["shell"].parallel_arg == "parallel"
-    assert tools["mcp_call"].parallel_arg == "parallel"
-    assert tools["subagent"].schedule is ToolSchedule.DEFERRED_BATCH
+    assert {name for name, tool in tools.items() if tool.modes == (ToolMode.PARALLEL,)} == parallel
+    assert {name for name, tool in tools.items() if tool.modes == (ToolMode.SERIAL,)} == serial
+    assert tools["shell"].modes == (ToolMode.SERIAL, ToolMode.PARALLEL, ToolMode.BACKGROUND)
+    assert tools["mcp_call"].modes == (ToolMode.SERIAL, ToolMode.PARALLEL)
+    assert tools["subagent"].modes == (ToolMode.PARALLEL, ToolMode.BACKGROUND)
 
 
 async def test_read_only_calls_run_concurrently_and_keep_emitted_order(
@@ -221,7 +216,7 @@ async def test_read_only_calls_run_concurrently_and_keep_emitted_order(
 ) -> None:
     from dataclasses import replace
 
-    from on_core._internal.actions.tools.read import READ_TOOL
+    from on_core._internal.actions.tools.controlled.read import READ_TOOL
     from on_core._internal.state.constants import PARALLEL_TOOL_MAX
 
     ws = tmp_path / "ws"
@@ -299,7 +294,7 @@ async def test_read_only_calls_run_concurrently_and_keep_emitted_order(
 async def test_mutating_tools_stay_serial_when_emitted_together(tmp_path: Path) -> None:
     from dataclasses import replace
 
-    from on_core._internal.actions.tools.edit import WRITE_TOOL
+    from on_core._internal.actions.tools.controlled.edit import WRITE_TOOL
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -376,7 +371,7 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
 ) -> None:
     from dataclasses import replace
 
-    from on_core._internal.actions.tools.shell import SHELL_TOOL
+    from on_core._internal.actions.tools.uncontrolled.shell import SHELL_TOOL
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -388,7 +383,7 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
         command: str,
         workdir: str | None = None,
         timeout: int = 120000,
-        parallel: bool = False,
+        mode: str = "serial",
         *,
         view,
     ) -> str:
@@ -399,12 +394,12 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
             await asyncio.sleep(0.03)
         finally:
             active -= 1
-        return f"shell:{command}:{parallel}"
+        return f"shell:{command}:{mode}"
 
-    def shell_call(call_id: str, command: str, parallel: bool | None) -> dict[str, object]:
+    def shell_call(call_id: str, command: str, mode: str | None) -> dict[str, object]:
         args: dict[str, object] = {"command": command}
-        if parallel is not None:
-            args["parallel"] = parallel
+        if mode is not None:
+            args["mode"] = mode
         return {
             "id": call_id,
             "type": "function",
@@ -418,8 +413,8 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
                     "role": "assistant",
                     "content": "",
                     "tool_calls": [
-                        shell_call("c1", "first", True),
-                        shell_call("c2", "second", True),
+                        shell_call("c1", "first", "parallel"),
+                        shell_call("c2", "second", "parallel"),
                     ],
                 },
                 {"prompt_tokens": 50, "completion_tokens": 10},
@@ -459,12 +454,13 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
         runtime.tools["shell"] = replace(SHELL_TOOL, func=slow_shell)
         runtime.llm_client = fake
         await session.start()
-        session.switch_agent("auto")
+        session.switch_agent("trust")
         try:
             assert await session.submit("parallel") == "parallel done"
             assert peak == 2
             peak = 0
             assert await session.submit("serial") == "serial done"
+            assert peak == 1
         finally:
             await session.close()
 
@@ -472,17 +468,17 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
     first_results = [
         m.get("content") for m in fake.requests[1] if m.get("role") == "tool"
     ]
-    assert first_results == ["shell:first:True", "shell:second:True"]
+    assert first_results == ["shell:first:parallel", "shell:second:parallel"]
     all_results = [
         m.get("content") for m in fake.requests[3] if m.get("role") == "tool"
     ]
-    assert all_results[-2:] == ["shell:third:False", "shell:fourth:False"]
+    assert all_results[-2:] == ["shell:third:serial", "shell:fourth:serial"]
 
 
-async def test_completed_todos_clear_at_next_turn_and_emit_typed_event(tmp_path: Path) -> None:
+async def test_completed_checklist_clears_at_next_turn_and_emit_typed_event(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
-    todo_events: list[tuple[views.TodoItemOutput, ...]] = []
+    checklist_events: list[tuple[views.ChecklistItemOutput, ...]] = []
 
     async with Engine() as engine:
         engine.save_connection(
@@ -491,21 +487,21 @@ async def test_completed_todos_clear_at_next_turn_and_emit_typed_event(tmp_path:
         session = engine.create_session(ws)
         session._session_orchestrator.llm_client = FakeLLM()
         await session.start(
-            on_event=lambda e: todo_events.append(e.todos)
-            if isinstance(e, events.TodosUpdatedSessionEvent)
+            on_event=lambda e: checklist_events.append(e.checklist)
+            if isinstance(e, events.ChecklistUpdatedSessionEvent)
             else None
         )
         try:
-            done_item = TodoInternal(content="finish task", status="completed")
-            session._session_orchestrator.apply_todos((done_item,))
-            assert len(session.snapshot().todos) == 1
-            assert todo_events[-1] == (
-                views.TodoItemOutput(content="finish task", status="completed"),
+            done_item = ChecklistItemInternal(content="finish step", status="completed")
+            session._session_orchestrator.apply_checklist((done_item,))
+            assert len(session.snapshot().checklist) == 1
+            assert checklist_events[-1] == (
+                views.ChecklistItemOutput(content="finish step", status="completed"),
             )
 
-            await session.submit("next task")
-            assert session.snapshot().todos == ()
-            assert todo_events[-1] == ()
+            await session.submit("next step")
+            assert session.snapshot().checklist == ()
+            assert checklist_events[-1] == ()
         finally:
             await session.close()
 
@@ -520,7 +516,7 @@ async def test_session_view_tools_run_on_event_loop_thread(tmp_path: Path) -> No
     ws = tmp_path / "ws"
     ws.mkdir()
     main_thread = threading.get_ident()
-    todo_threads: list[int] = []
+    checklist_threads: list[int] = []
     memory_threads: list[int] = []
     mcp_threads: list[int] = []
 
@@ -534,12 +530,12 @@ async def test_session_view_tools_run_on_event_loop_thread(tmp_path: Path) -> No
         runtime = session._session_orchestrator
         view = runtime.tool_view()
         assert view.memory_dir is not None
-        for name in ("todo", "memory_search", "memory_write", "mcp_list"):
+        for name in ("checklist", "memory_search", "memory_write", "mcp_list"):
             assert inspect.iscoroutinefunction(runtime.tools[name].func), name
 
         await session.start(
-            on_event=lambda event: todo_threads.append(threading.get_ident())
-            if isinstance(event, events.TodosUpdatedSessionEvent)
+            on_event=lambda event: checklist_threads.append(threading.get_ident())
+            if isinstance(event, events.ChecklistUpdatedSessionEvent)
             else None
         )
         engine.subscribe(
@@ -548,16 +544,16 @@ async def test_session_view_tools_run_on_event_loop_thread(tmp_path: Path) -> No
             else None
         )
         try:
-            todo_out = await call_tool_function(
+            checklist_out = await call_tool_function(
                 runtime.tools,
-                "todo",
-                {"todos": [{"content": "ship the fix", "status": "in_progress"}]},
+                "checklist",
+                {"items": [{"content": "ship the fix", "status": "in_progress"}]},
                 view=view,
                 call_id="t1",
                 outputs_dir=runtime.outputs_dir,
             )
-            assert "ship the fix" in todo_out
-            assert todo_threads == [main_thread]
+            assert "ship the fix" in checklist_out
+            assert checklist_threads == [main_thread]
 
             write_out = await call_tool_function(
                 runtime.tools,
@@ -648,7 +644,7 @@ async def test_session_compact_returns_structured_compaction_result(tmp_path: Pa
             assert res.error is None
             assert "Short recap." in res.message
             assert not hasattr(events.UsageUpdatedSessionEvent, "from_values")
-            assert not hasattr(events.TodosUpdatedSessionEvent, "from_pairs")
+            assert not hasattr(events.ChecklistUpdatedSessionEvent, "from_pairs")
         finally:
             await session.close()
 
@@ -829,7 +825,7 @@ async def test_system_prompt_stays_frozen_after_start_and_agent_switch(
 
         engine.save_memory(views.MemoryInput(content="remember beta"))
         engine.delete_memory(engine.memories()[0].id)
-        session.switch_agent("auto")
+        session.switch_agent("trust")
         assert runtime._messages.messages[0]["content"] == created_prompt
         assert "remember alpha" in created_prompt
         assert "remember beta" not in created_prompt

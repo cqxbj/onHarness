@@ -58,8 +58,8 @@ ChatMessage = SystemMessage | UserMessage | AssistantMessage | ToolMessage
 
 class ApprovalMode(str, Enum):
     PLAN = "plan"
-    EDIT = "edit"
-    AUTO = "auto"
+    CONFIRM = "confirm"
+    TRUST = "trust"
 
 
 class ToolCapability(str, Enum):

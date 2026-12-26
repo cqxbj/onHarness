@@ -17,9 +17,10 @@ def test_engine_factory_validation() -> None:
 
 async def test_engine_lifecycle_is_idempotent_and_terminal() -> None:
     engine = Engine()
-    assert engine.status() == views.EngineStatusOutput(
-        state="created", model_configured=False
-    )
+    status = engine.status()
+    assert status.state == "created"
+    assert status.model_configured is False
+    assert isinstance(status.sandbox, views.SandboxStatusOutput)
     with pytest.raises(RuntimeError, match="not running"):
         engine.connections()
 
@@ -137,3 +138,34 @@ async def test_subscribe_emits_typed_domains_and_isolates_errors() -> None:
         engine.update_runtime_config(compact_at_percent=75)
 
     assert seen == ["config", "connections", "permissions", "memories", "memories", "mcp"]
+
+
+def test_user_dir_uses_platform_standard_paths_when_packaged(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr(_persistence, "_is_packaged", lambda: True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+
+    monkeypatch.setattr(_persistence.sys, "platform", "darwin")
+    monkeypatch.setattr(_persistence, "_is_windows", lambda: False)
+    assert _persistence.user_dir() == fake_home / "Library" / "Application Support" / "onHarness"
+
+    monkeypatch.setattr(_persistence.sys, "platform", "win32")
+    monkeypatch.setattr(_persistence, "_is_windows", lambda: True)
+    win_appdata = tmp_path / "roaming"
+    monkeypatch.setenv("APPDATA", str(win_appdata))
+    assert _persistence.user_dir() == win_appdata / "onHarness"
+    monkeypatch.delenv("APPDATA")
+    assert _persistence.user_dir() == fake_home / "AppData" / "Roaming" / "onHarness"
+
+    monkeypatch.setattr(_persistence.sys, "platform", "linux")
+    monkeypatch.setattr(_persistence, "_is_windows", lambda: False)
+    xdg_data = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+    assert _persistence.user_dir() == xdg_data / "on-harness"
+    monkeypatch.setenv("XDG_DATA_HOME", "relative/ignored")
+    assert _persistence.user_dir() == fake_home / ".local" / "share" / "on-harness"
+    monkeypatch.delenv("XDG_DATA_HOME")
+    assert _persistence.user_dir() == fake_home / ".local" / "share" / "on-harness"

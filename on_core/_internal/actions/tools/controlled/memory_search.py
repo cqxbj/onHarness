@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from ...state import memory as _memory
-from ...state.constants import MEMORY_SEARCH_MAX_RESULTS
-from ...state.memory import format_memory_entry
-from ...state.types import ToolCapability
-from ._base import SessionToolView, Tool, ToolSchedule
+from ....state import memory as _memory
+from ....state.constants import MEMORY_SEARCH_MAX_RESULTS
+from ....state.memory import format_memory_entry
+from ....state.types import ToolCapability
+from .._base import SessionToolView, Tool, ToolMode
 
 MEMORY_SEARCH_TOOL_NAME = "memory_search"
 
@@ -76,6 +76,7 @@ MEMORY_SEARCH_TOOL = Tool(
     },
     func=memory_search,
     needs_view=True,
+    controlled=True,
     capability=ToolCapability.READ,
-    schedule=ToolSchedule.PARALLEL,
+    modes=(ToolMode.PARALLEL,),
 )

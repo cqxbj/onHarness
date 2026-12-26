@@ -22,7 +22,7 @@ from .model.llm import (
     fetch_connection_usage,
     list_connection_models,
 )
-from .primitives import persistence
+from .primitives import persistence, sandbox
 from .state import config, constants, memory, skills
 
 __all__ = [
@@ -43,6 +43,7 @@ __all__ = [
     "permissions",
     "permissions_store",
     "persistence",
+    "sandbox",
     "session_store",
     "skills",
     "tool_schemas",

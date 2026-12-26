@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 
-from ...state.types import ToolCapability
-from ._base import Tool, absolute_path
+from ....state.types import ToolCapability
+from .._base import Tool, absolute_path
 from ._line_endings import detect_newline, normalize_newlines, restore_newlines
 
 _ALLOWED_EDIT_KEYS = frozenset({"oldString", "newString", "replaceAll"})
@@ -96,9 +96,9 @@ async def run_multi_edit(path: str, edits: list[dict[str, object]]) -> str:
 MULTI_EDIT_TOOL = Tool(
     name="multi_edit",
     description=(
-        "Apply multiple exact replacements to one existing file atomically. "
-        "Edits run in order against the evolving text; any validation failure "
-        "writes nothing. Each `oldString` must be unique unless `replaceAll=true`; "
+        "Use for multiple exact replacements in one existing file inside cwd "
+        "(atomic: edits run in order against evolving text; any failure writes "
+        "nothing). Each `oldString` must be unique unless `replaceAll=true`; "
         "exclude read line-number prefixes. Prefer over repeated edit calls."
     ),
     parameters={
@@ -138,7 +138,7 @@ MULTI_EDIT_TOOL = Tool(
         "required": ["path", "edits"],
     },
     func=run_multi_edit,
+    controlled=True,
     capability=ToolCapability.WRITE,
     path_args=("path",),
-    allow_in_subagent=True,
 )

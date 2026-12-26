@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -13,7 +14,8 @@ from ...events import (
     NoticeSessionEvent,
     TurnFinishedSessionEvent,
     TurnStartedSessionEvent,
-    _make_todos_updated,
+    _make_checklist_updated,
+    _make_tasks_updated,
     _make_usage_updated,
 )
 from ..actions.tools import (
@@ -59,9 +61,14 @@ from ..input.tool_schemas import (
 )
 from ..model.llm import LLMClient
 from ..primitives import persistence as _persistence
+from ..primitives.sandbox import sandbox_status
 from ..primitives.shell_env import shell_environment
+from ..primitives.tasks import TaskRegistry, TaskResult, TaskSnapshot
 from ..state import memory as _memory
 from ..state import skills as _skills
+from ..state.checklist import (
+    ChecklistItemInternal,
+)
 from ..state.config import (
     ConnectionInternal,
     CoreInternal,
@@ -70,15 +77,13 @@ from ..state.config import (
 )
 from ..state.constants import (
     ASK_USER_TIMEOUT_S,
+    BACKGROUND_TASK_MAX_RUNNING,
     EFFORT_CHOICES,
     EFFORT_DEFAULT,
     WEB_SEARCH_DEFAULT_ENABLED,
     WINDOW_DEFAULT,
 )
 from ..state.skills import SkillInternal
-from ..state.todo import (
-    TodoInternal,
-)
 from ..state.types import ApprovalMode
 from . import session_store as store
 from .queue import QueuedInput, TurnQueue
@@ -108,16 +113,40 @@ class SessionSnapshotInternal:
     # prompt-cache stability; when false, the pre-tool policy rejects calls.
     web_search_enabled: bool = False
     connection_name: str = ""
-    # Session-owned task list, newest state from the todo tool.
-    todos: tuple[TodoInternal, ...] = ()
+    # Session-owned step checklist, newest state from the checklist tool.
+    checklist: tuple[ChecklistItemInternal, ...] = ()
+    # Currently running background tasks owned by this session.
+    tasks: tuple[TaskSnapshot, ...] = ()
+    # Per-session toggle for the OS shell sandbox (effective only when available).
+    sandbox_enabled: bool = True
 
 
 _NO_MODEL_CONNECTION_MESSAGE = "No model connection is configured; add a connection in Settings."
 _BRIDGE_NOT_BOUND_MESSAGE = (
     "SessionOrchestrator session bridge is not bound; call bind_bridge() first"
 )
+_TASK_LABEL_LIMIT = 80
+
+
 def _noop() -> None:
     """Release hook for sessions that hold no config subscription."""
+
+
+def _short_task_label(text: str) -> str:
+    single = " ".join(text.split())
+    return single if len(single) <= _TASK_LABEL_LIMIT else single[: _TASK_LABEL_LIMIT - 1] + "…"
+
+
+def _format_task_prompt(item: TaskResult) -> str:
+    """Wrap one background task completion as untrusted harness-delivered data."""
+    label = html.escape(_short_task_label(item.label), quote=True)
+    body = item.output.rstrip()
+    return (
+        f'<task-result id="{html.escape(item.id, quote=True)}" '
+        f'kind="{html.escape(item.kind, quote=True)}" '
+        f'status="{html.escape(item.status, quote=True)}" '
+        f'label="{label}">\n{body}\n</task-result>'
+    )
 
 
 def _resolve_outputs_dir(
@@ -161,7 +190,7 @@ class SessionOrchestrator:
       * Shared (``self._env``): Engine-owned data paths, live config store,
         global hooks, MCP runtime. Sessions use these but never close them.
       * Owned (``self.*``): archive-derived identity/work, selection and
-        ``LLMClient``, messages/tools/todos, queue/bridge, input interpreter,
+        ``LLMClient``, messages/tools/checklist, queue/bridge, input interpreter,
         derived outputs/skills/memories dirs. ``close()`` releases only these.
       * Stateless modules: skills, memory reads/writes, permission rules,
         MCP parsing — called as functions with explicit paths/data.
@@ -183,8 +212,8 @@ class SessionOrchestrator:
             parent=parent,
         )
         self._init_context(state, parent=parent)
-        self._init_tool_view()
         self._init_runtime()
+        self._init_tool_view()
 
     # -- construction phases ---------------------------------------------
 
@@ -320,7 +349,7 @@ class SessionOrchestrator:
         requested_agent = state.agent
         restored_messages = state.messages
         restored_usage = state.usage
-        self._todos: tuple[TodoInternal, ...] = tuple(state.todos)
+        self._checklist: tuple[ChecklistItemInternal, ...] = tuple(state.checklist)
 
         if parent is None:
             self._agent_profiles = dict(DEFAULT_AGENT_PROFILES)
@@ -340,13 +369,14 @@ class SessionOrchestrator:
 
         if requested_agent and requested_agent in self._agent_profiles:
             self._agent_name = requested_agent
-        elif "edit" in self._agent_profiles:
-            self._agent_name = "edit"
+        elif "confirm" in self._agent_profiles:
+            self._agent_name = "confirm"
         else:
             self._agent_name = next(iter(self._agent_profiles))
 
         self.reasoning_effort = EFFORT_DEFAULT
         self.web_search_enabled = WEB_SEARCH_DEFAULT_ENABLED
+        self.sandbox_enabled = True
         # In-memory exact (tool_name, target) approvals for this session only.
         self.session_allows: set[tuple[str, str]] = set()
 
@@ -373,13 +403,16 @@ class SessionOrchestrator:
             session_id=self.session_id,
             workspace=self.workspace,
             outputs_dir=self.outputs_dir,
-            apply_todos=self.apply_todos,
-            current_todos=self.current_todos,
+            apply_checklist=self.apply_checklist,
+            current_checklist=self.current_checklist,
             ask_user=self.ask_user,
             run_subagent=self.run_subagent,
             mcp_manager=self._env.mcp_manager if self.parent_id is None else None,
             memory_dir=self._memory_dir,
             user_skills_dir=self._user_skills_dir,
+            tasks=self._tasks,
+            on_task_claimed=self._on_task_claimed if self._tasks is not None else None,
+            sandbox_enabled=lambda: self.sandbox_enabled,
         )
 
     def _init_runtime(self) -> None:
@@ -391,6 +424,15 @@ class SessionOrchestrator:
         # Serialize CONFIRM permission prompts within a session so parallel
         # calls re-evaluate freshly granted session allows before prompting.
         self.confirm_lock = asyncio.Lock()
+        self._tasks: TaskRegistry | None = (
+            TaskRegistry(
+                max_running=BACKGROUND_TASK_MAX_RUNNING,
+                on_change=self._on_tasks_changed,
+                on_complete=self._on_task_complete,
+            )
+            if self.parent_id is None
+            else None
+        )
         self._turn_queue = TurnQueue(
             execute_batch=self._run_queued_batch,
             is_closed=lambda: self._lifecycle_state == "closed",
@@ -468,6 +510,8 @@ class SessionOrchestrator:
         self._lifecycle_state = "closed"
         try:
             await self._turn_queue.close()
+            if self._tasks is not None:
+                await self._tasks.cancel_all()
             if was_started:
                 # --------------------------------------------------
                 # Hook: session_stop
@@ -516,7 +560,7 @@ class SessionOrchestrator:
                 "total_cached_tokens": self._messages.total_cached_tokens,
                 "total_cache_prompt_tokens": self._messages.total_cache_prompt_tokens,
             },
-            todos=self._todos,
+            checklist=self._checklist,
             connection_name="" if ephemeral else self._pinned_connection_name,
             model="" if ephemeral else self._pinned_model,
             context_window=None if ephemeral else self._pinned_context_window,
@@ -582,7 +626,7 @@ class SessionOrchestrator:
             # Keep the session's system prompt immutable per turn so memory
             # edits never invalidate prompt caches mid-conversation; new
             # memories apply on new sessions (or via memory_search).
-            self._clear_completed_todos_before_turn()
+            self._clear_completed_checklist_before_turn()
             return await run_turn(
                 user_inputs,
                 messages=self._messages,
@@ -594,7 +638,7 @@ class SessionOrchestrator:
                 agent=self._agent,
                 reasoning_effort=self.reasoning_effort,
                 # Pass the renderer so compaction re-injection refreshes the
-                # status block (including the current todo list) mid-turn.
+                # status block (including the current checklist) mid-turn.
                 agent_status=self._render_agent_status,
                 session=self,
             )
@@ -652,6 +696,9 @@ class SessionOrchestrator:
         ``await session.compact()`` or ``engine.save_session(session)`` never
         race with queue teardown.
         """
+        if batch_entries and batch_entries[0].background:
+            return await self._run_background_batch(batch_entries)
+
         batch = tuple(item.text for item in batch_entries)
 
         # Model-readiness admission: a prompt batch without a usable connection
@@ -704,6 +751,65 @@ class SessionOrchestrator:
                     item.completion.set_result(result)
 
         return _finalize
+
+    async def _run_background_batch(
+        self,
+        batch_entries: tuple[QueuedInput, ...],
+    ) -> Callable[[], None]:
+        """Claim undelivered task results and feed them into one model turn."""
+        claimed: list[TaskResult] = []
+        if self._tasks is not None:
+            for entry in batch_entries:
+                item = self._tasks.claim_completion(entry.text)
+                if item is not None:
+                    claimed.append(item)
+
+        def _resolve(value: str | None = None, exc: Exception | None = None) -> None:
+            for entry in batch_entries:
+                if entry.completion.done():
+                    continue
+                if exc is not None:
+                    entry.completion.set_exception(exc)
+                else:
+                    entry.completion.set_result(value)
+
+        # Already pulled via tasks(id) or cleared before this batch ran.
+        if not claimed:
+            return _resolve
+
+        notice_lines = [
+            f"[{item.id}] {item.status} · {item.kind}: "
+            f"{_short_task_label(item.label)}"
+            for item in claimed
+        ]
+        self._emit_notice("\n".join(notice_lines))
+
+        if not self.model_configured:
+            self._emit_notice(f"Error: {_NO_MODEL_CONNECTION_MESSAGE}")
+            return _resolve
+
+        prompts = tuple(_format_task_prompt(item) for item in claimed)
+        # Empty user_messages avoids rendering fake user bubbles for task outputs.
+        self._bridge.emit(TurnStartedSessionEvent(user_messages=()))
+
+        cancelled = False
+        error: str | None = None
+        result: str | None = None
+        raised: Exception | None = None
+        try:
+            result = await self.run_prompts(prompts)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        except Exception as exc:  # noqa: BLE001 - turn error reported to UI
+            error = f"{type(exc).__name__}: {exc}"
+            raised = exc
+        finally:
+            if self._input_interpreter is not None:
+                self._input_interpreter.invalidate_files()
+            self._bridge.emit(TurnFinishedSessionEvent(cancelled=cancelled, error=error))
+
+        return lambda: _resolve(result, raised)
 
     def _prepare_prompt_batch(self, batch: tuple[str, ...]) -> tuple[str, ...]:
         """Expand @file mentions for one batch; report invalid ones as notices."""
@@ -782,15 +888,24 @@ class SessionOrchestrator:
     # Runtime: commands
     # ------------------------------------------------------------------
 
+    async def cancel_background_tasks(self) -> None:
+        """Cancel all running background tasks, drop queued deliveries, and await cleanup."""
+        self._turn_queue.discard_background()
+        if self._tasks is not None:
+            await self._tasks.cancel_all()
+
     def clear_conversation(self) -> None:
-        """Clear history, todos, and session scratch outputs.
+        """Clear history, checklist, background tasks, and session scratch outputs.
 
         Session-scoped tool allows stay on the session; clearing only the
         conversation does not revoke approvals already bound to this session.
         """
+        self._turn_queue.discard_background()
+        if self._tasks is not None:
+            self._tasks.cancel_all_nowait()
         clear_messages(self._messages)
         store.clear_outputs(self.outputs_dir)
-        self._set_todos(())
+        self._set_checklist(())
 
     async def compact(self) -> CompactionInternal:
         """Manual compaction, regardless of threshold.
@@ -832,6 +947,12 @@ class SessionOrchestrator:
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
         self.web_search_enabled = enabled
+
+    def set_sandbox_enabled(self, enabled: bool) -> None:
+        """Enable/disable the OS shell sandbox for this session."""
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        self.sandbox_enabled = enabled
 
     def set_connection(
         self,
@@ -1000,7 +1121,9 @@ class SessionOrchestrator:
             workspace=self.workspace,
             web_search_enabled=self.web_search_enabled,
             connection_name=connection_name,
-            todos=self._todos,
+            checklist=self._checklist,
+            tasks=self._tasks.running() if self._tasks is not None else (),
+            sandbox_enabled=self.sandbox_enabled,
         )
 
     def context_usage(self) -> UsageSnapshot:
@@ -1008,9 +1131,9 @@ class SessionOrchestrator:
         return usage(self._messages)
 
     @property
-    def todos(self) -> tuple[TodoInternal, ...]:
-        """Current session task list as a read-only snapshot."""
-        return self._todos
+    def checklist(self) -> tuple[ChecklistItemInternal, ...]:
+        """Current session step checklist as a read-only snapshot."""
+        return self._checklist
 
     # ------------------------------------------------------------------
     # Runtime: command tree and file completion
@@ -1061,12 +1184,32 @@ class SessionOrchestrator:
 
     def _render_agent_status(self) -> str:
         """Environment and policy metadata injected before each request."""
+        sb = sandbox_status()
+        if sb.enabled and self.sandbox_enabled:
+            sandbox_label = (
+                f"{sb.backend} (shell writes limited to cwd and temp dirs; "
+                "reads and network allowed)"
+            )
+        elif sb.enabled:
+            sandbox_label = "off (disabled for this session; shell can write outside cwd)"
+        else:
+            sandbox_label = "off (unavailable; shell can write outside cwd)"
+        active_tasks = (
+            tuple(
+                f"{item.id} [{item.kind}] {item.status}: {_short_task_label(item.label)}"
+                for item in self._tasks.active()
+            )
+            if self._tasks is not None
+            else ()
+        )
         return render_agent_status(
             workspace=self.workspace,
             agent=self._agent,
             web_search_enabled=self.web_search_enabled,
-            todos=self._todos,
+            checklist=self._checklist,
             messages=self._messages,
+            sandbox=sandbox_label,
+            tasks=active_tasks,
         )
 
     # ------------------------------------------------------------------
@@ -1093,30 +1236,30 @@ class SessionOrchestrator:
     # Session help for tool effects
     # ------------------------------------------------------------------
 
-    def apply_todos(self, todos: tuple[TodoInternal, ...]) -> None:
-        """Replace the session task list and notify the bound host."""
-        self._set_todos(todos)
+    def apply_checklist(self, checklist: tuple[ChecklistItemInternal, ...]) -> None:
+        """Replace the session step checklist and notify the bound host."""
+        self._set_checklist(checklist)
 
-    def _clear_completed_todos_before_turn(self) -> None:
+    def _clear_completed_checklist_before_turn(self) -> None:
         """Clear a fully completed checklist before the next user turn."""
-        if self._todos and all(item.status == "completed" for item in self._todos):
-            self._set_todos(())
+        if self._checklist and all(item.status == "completed" for item in self._checklist):
+            self._set_checklist(())
 
-    def _set_todos(self, todos: tuple[TodoInternal, ...]) -> None:
-        """Replace the todo tuple and emit TodosUpdated when it changed."""
-        normalized = tuple(todos)
-        if normalized == self._todos:
+    def _set_checklist(self, checklist: tuple[ChecklistItemInternal, ...]) -> None:
+        """Replace the checklist tuple and emit ChecklistUpdated when it changed."""
+        normalized = tuple(checklist)
+        if normalized == self._checklist:
             return
-        self._todos = normalized
-        self._notify_todos()
+        self._checklist = normalized
+        self._notify_checklist()
 
-    def current_todos(self) -> tuple[TodoInternal, ...]:
-        """Return the current task list for incremental todo updates."""
-        return self._todos
+    def current_checklist(self) -> tuple[ChecklistItemInternal, ...]:
+        """Return the current step checklist for incremental updates."""
+        return self._checklist
 
-    def _notify_todos(self) -> None:
+    def _notify_checklist(self) -> None:
         self._bridge.emit(
-            _make_todos_updated([(item.content, item.status) for item in self._todos])
+            _make_checklist_updated([(item.content, item.status) for item in self._checklist])
         )
 
     async def ask_user(self, request: dict[str, object]) -> object:
@@ -1143,14 +1286,44 @@ class SessionOrchestrator:
     # Child session coordination
     # ------------------------------------------------------------------
 
+    @property
+    def tasks(self) -> TaskRegistry | None:
+        """Background task registry for primary sessions (None in children)."""
+        return self._tasks
+
+    def _on_tasks_changed(self, tasks: tuple[TaskSnapshot, ...]) -> None:
+        if self._lifecycle_state == "closed":
+            return
+        self._bridge.emit(
+            _make_tasks_updated(
+                [(item.id, item.kind, item.label, item.started_at) for item in tasks]
+            )
+        )
+
+    def _on_task_complete(self, result: TaskResult) -> None:
+        if self._lifecycle_state == "closed":
+            return
+        self._turn_queue.enqueue_background(result.id)
+
+    def _on_task_claimed(self, task_id: str) -> None:
+        self._turn_queue.discard_background(task_id)
+
     async def run_subagent(
         self,
         *,
         agent: str | None,
         prompt: str,
+        description: str = "",
+        background: bool = False,
     ) -> str:
-        """Run one isolated child session for a delegated subagent call."""
-        return await run_subagent_session(self, agent=agent, prompt=prompt)
+        """Run one isolated child session inline or as a background task."""
+        return await run_subagent_session(
+            self,
+            agent=agent,
+            description=description,
+            prompt=prompt,
+            background=background,
+        )
 
     def _build_child_client(
         self,

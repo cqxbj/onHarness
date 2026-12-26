@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from ...state.types import ToolCapability
-from ._base import SessionToolView, Tool, ToolSchedule
+from ....state.types import ToolCapability
+from .._base import SessionToolView, Tool, ToolMode
 
 MCP_LIST_TOOL_NAME = "mcp_list"
 
@@ -61,6 +61,7 @@ MCP_LIST_TOOL = Tool(
     },
     func=list_mcp_tools,
     needs_view=True,
+    controlled=True,
     capability=ToolCapability.READ,
-    schedule=ToolSchedule.PARALLEL,
+    modes=(ToolMode.PARALLEL,),
 )

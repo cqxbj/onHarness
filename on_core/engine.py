@@ -8,6 +8,7 @@ Frontends never import ``on_core._internal``.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
@@ -31,6 +32,7 @@ _skills = _internal.skills
 _config = _internal.config
 _constants = _internal.constants
 _persistence = _internal.persistence
+_sandbox = _internal.sandbox
 
 __all__ = ["Engine"]
 
@@ -178,11 +180,11 @@ def _permission_decision_view(
 def _shell_preview_view(
     raw: Mapping[str, _permissions.PermissionDecision],
 ) -> views.ShellPermissionPreviewOutput:
-    """Project plan/edit/auto shell preview decisions to the public view."""
+    """Project plan/confirm/trust shell preview decisions to the public view."""
     return views.ShellPermissionPreviewOutput(
         plan=_permission_decision_view(raw["plan"]),
-        edit=_permission_decision_view(raw["edit"]),
-        auto=_permission_decision_view(raw["auto"]),
+        confirm=_permission_decision_view(raw["confirm"]),
+        trust=_permission_decision_view(raw["trust"]),
     )
 
 
@@ -413,12 +415,36 @@ class Engine:
 
         Returns:
             ``views.EngineStatusOutput`` with ``state`` ("created" | "running" |
-            "terminated") and ``model_configured`` (the default connection can
-            run model turns).
+            "terminated"), ``model_configured`` (the default connection can
+            run model turns), and ``sandbox`` (OS-level shell sandbox status).
         """
+        sb = _sandbox.sandbox_status()
         return views.EngineStatusOutput(
             state=self._state,
             model_configured=self._default_connection_configured(),
+            sandbox=views.SandboxStatusOutput(
+                enabled=sb.enabled,
+                backend=sb.backend,
+                reason=sb.reason,
+                installable=sb.installable,
+            ),
+        )
+
+    async def install_shell_sandbox(
+        self,
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> views.SandboxStatusOutput:
+        """Download and install the Windows MXC shell sandbox binary, then re-probe.
+
+        Only supported on Windows; raises ``RuntimeError`` on other platforms.
+        """
+        sb = await asyncio.to_thread(_sandbox.install_windows_sandbox, on_progress=on_progress)
+        return views.SandboxStatusOutput(
+            enabled=sb.enabled,
+            backend=sb.backend,
+            reason=sb.reason,
+            installable=sb.installable,
         )
 
     def _ensure_mutation_allowed(self, scope: str, action: str) -> None:
@@ -476,6 +502,7 @@ class Engine:
             self._paths.permissions_path
         )
         memory_warnings = _memory.load_warnings(self._paths.memories_dir)
+        await asyncio.to_thread(_sandbox.sandbox_status)
         try:
             mcp_warnings = await self._mcp.start()
         except BaseException:
@@ -1033,7 +1060,7 @@ class Engine:
         *,
         shell_rules: views.ShellRules | Mapping[str, Sequence[str]] | None = None,
     ) -> views.ShellPermissionPreviewOutput:
-        """Evaluate one shell command across ``plan``, ``edit``, and ``auto``.
+        """Evaluate one shell command across ``plan``, ``confirm``, and ``trust``.
 
         Args:
             shell_command: Shell command text to evaluate.
@@ -1042,8 +1069,8 @@ class Engine:
                 rules are used.
 
         Returns:
-            ``views.ShellPermissionPreviewOutput`` with ``plan``, ``edit``, and
-            ``auto`` fields, each a ``views.PermissionDecisionOutput`` carrying
+            ``views.ShellPermissionPreviewOutput`` with ``plan``, ``confirm``, and
+            ``trust`` fields, each a ``views.PermissionDecisionOutput`` carrying
             ``action`` ("allow" | "confirm" | "deny"), ``stage`` (decision
             branch), ``reason``, and ``rule_id``.
 

@@ -7,5 +7,5 @@ persist through ``primitives/persistence.py``:
 - config.py: connection/config models and ConfigStore
 - memory.py: long-term memory records, scoring, file operations, and change listeners
 - skills.py: skill discovery, frontmatter parsing, and CRUD
-- todo.py: shared todo model and checkpoint tracker
+- checklist.py: shared checklist model and checkpoint tracker
 """

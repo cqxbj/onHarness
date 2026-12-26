@@ -6,8 +6,8 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ...state.types import ToolCapability
-from ._base import SessionToolView, Tool, ToolSchedule
+from ....state.types import ToolCapability
+from .._base import SessionToolView, Tool
 
 ASK_USER_TOOL_NAME = "ask_user"
 
@@ -206,6 +206,6 @@ ASK_USER_TOOL = Tool(
     },
     func=ask_user,
     needs_view=True,
+    controlled=True,
     capability=ToolCapability.READ,
-    schedule=ToolSchedule.SERIAL,
 )

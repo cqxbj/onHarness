@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ...events import ToolCallSessionEvent, ToolResultSessionEvent
-from ..actions.tools import SessionToolView, Tool, ToolSchedule, spill_file_path
+from ..actions.tools import SessionToolView, Tool, ToolMode, spill_file_path
 from ..guards.hooks import HookDispatcher, PostToolUseHookEvent, PreToolUseHookEvent
 from ..guards.permissions import (
     PermissionDecision,
@@ -26,8 +26,7 @@ from ..guards.permissions import (
     session_allow_key,
 )
 from ..input.messages import Messages, append_tool_result
-from ..state import memory as _memory
-from ..state.constants import PARALLEL_TOOL_MAX, SUBAGENT_MAX_PARALLEL
+from ..state.constants import PARALLEL_TOOL_MAX
 from ..state.types import ToolCall, ToolPermission
 from . import session_store as store
 from .session_bridge import SessionBridge
@@ -39,39 +38,6 @@ def _active_shell_rules(session) -> tuple[ShellRule, ...]:
     """Return the session's compiled shell rules, falling back to built-in defaults."""
     rules = session.shell_rules()
     return rules if rules is not None else default_shell_rules()
-
-
-def _memory_write_scope(session, tool, tool_args: Mapping[str, object]) -> str | None:
-    """Resolve whether a ``memory_write`` call targets project or user storage."""
-    if tool.name != "memory_write":
-        return None
-    action = tool_args.get("action")
-    if not isinstance(action, str):
-        return None
-    normalized = action.strip().lower()
-    if normalized == "create":
-        scope = tool_args.get("scope")
-        if isinstance(scope, str):
-            normalized_scope = scope.strip().lower()
-            if normalized_scope == "project":
-                proj_dir = _memory.project_memories_dir(session.workspace)
-                return (
-                    "project"
-                    if _memory.is_within_project(proj_dir, session.workspace)
-                    else "user"
-                )
-            if normalized_scope == "user":
-                return "user"
-        return None
-    if normalized in ("update", "delete"):
-        memory_dir = getattr(session, "memory_dir", None)
-        resolved = _memory.entry_scope_for_id(
-            memory_dir,
-            tool_args.get("id"),
-            session.workspace,
-        )
-        return resolved.value if resolved is not None else None
-    return None
 
 
 def _decide_current_permission(
@@ -89,23 +55,31 @@ def _decide_current_permission(
         session_allows=session.session_allows,
         web_search_enabled=session.web_search_enabled,
         workspace_is_resolved=True,
-        memory_scope=_memory_write_scope(session, tool, tool_args),
     )
 
 
-def _call_opts_into_parallel(tool: Tool, call: ToolCall) -> bool:
-    """Whether one SERIAL call's arguments opt it into parallel scheduling."""
-    arg_name = tool.parallel_arg
-    if arg_name is None:
-        return False
+def _resolve_tool_mode(tool: Tool | None, call: ToolCall) -> ToolMode:
+    """Resolve one call's effective execution mode from ``tool.modes``."""
+    if tool is None or not tool.modes:
+        return ToolMode.SERIAL
+    default = tool.modes[0]
+    if len(tool.modes) == 1:
+        return default
     raw_args = (call.get("function") or {}).get("arguments")
     if not isinstance(raw_args, str) or not raw_args.strip():
-        return False
+        return default
     try:
         parsed: object = json.loads(raw_args)
     except ValueError:
-        return False
-    return isinstance(parsed, dict) and parsed.get(arg_name) is True
+        return default
+    if not isinstance(parsed, dict):
+        return default
+    raw_mode = parsed.get("mode")
+    if isinstance(raw_mode, str):
+        for candidate in tool.modes:
+            if candidate.value == raw_mode:
+                return candidate
+    return default
 
 
 async def process_tool_calls(
@@ -117,15 +91,16 @@ async def process_tool_calls(
     hooks: HookDispatcher,
     bridge: SessionBridge,
 ) -> None:
-    """Execute one reply's calls in order, batching only where declared.
+    """Execute one reply's calls in order, batching adjacent ``parallel`` calls.
 
-    PARALLEL calls and SERIAL calls that opt in through ``tool.parallel_arg``
-    (for example shell ``parallel=true``) run concurrently in place, capped by
-    PARALLEL_TOOL_MAX. DEFERRED_BATCH calls run after ordinary tools, capped
-    by SUBAGENT_MAX_PARALLEL. Results retain the model's emitted order, and
-    cancellation leaves a matching tool result for every assistant call.
+    Each call's mode comes from ``tool.modes`` (defaulting to the first entry;
+    multi-mode tools accept ``mode``). Adjacent ``parallel`` calls run
+    concurrently in place, capped by PARALLEL_TOOL_MAX; ``serial`` and
+    ``background`` calls flush earlier parallel calls and run in place
+    (``background`` detaches immediately and returns its task id). Results
+    retain the model's emitted order, and cancellation leaves a matching tool
+    result for every assistant call.
     """
-    subagent_calls: list[tuple[int, ToolCall]] = []
     parallel_pending: list[tuple[int, ToolCall]] = []
     answered: set[int] = set()
     active_tasks: list[tuple[int, asyncio.Task[tuple[str | None, str]]]] = []
@@ -190,13 +165,7 @@ async def process_tool_calls(
     try:
         for index, call in enumerate(tool_calls):
             tool = tools.get((call.get("function") or {}).get("name", ""))
-            if tool is not None and tool.schedule is ToolSchedule.DEFERRED_BATCH:
-                await flush_parallel()
-                subagent_calls.append((index, call))
-            elif tool is not None and (
-                tool.schedule is ToolSchedule.PARALLEL
-                or _call_opts_into_parallel(tool, call)
-            ):
+            if _resolve_tool_mode(tool, call) is ToolMode.PARALLEL:
                 parallel_pending.append((index, call))
             else:
                 await flush_parallel()
@@ -209,10 +178,6 @@ async def process_tool_calls(
                 )
                 record(index, tool_call_id, result)
         await flush_parallel()
-
-        for start in range(0, len(subagent_calls), SUBAGENT_MAX_PARALLEL):
-            batch = subagent_calls[start : start + SUBAGENT_MAX_PARALLEL]
-            await run_batch(batch)
     except asyncio.CancelledError:
         # gather settles every task before propagating cancellation; salvage
         # finished results, then answer every remaining call as cancelled.
@@ -325,6 +290,16 @@ async def process_one_tool_call(
     return tool_call_id, result
 
 
+_DIRECT_DENY_STAGES = frozenset({"feature_gate", "mode_gate", "workspace_gate"})
+
+
+def _format_deny(tool_name: str, decision: PermissionDecision) -> str:
+    """Format a DENY decision without double-prefixing gate rejections."""
+    if decision.stage in _DIRECT_DENY_STAGES:
+        return f"Error: {decision.reason}"
+    return f"Error: tool '{tool_name}' denied: {decision.reason}"
+
+
 async def authorize_tool_call(
     tool,
     name: str,
@@ -339,9 +314,7 @@ async def authorize_tool_call(
 
     # 2. DENY: return an error text to the model.
     if decision.result is ToolPermission.DENY:
-        if decision.stage in ("feature_gate", "mode_gate"):
-            return f"Error: {decision.reason}"
-        return f"Error: tool '{tool.name}' denied: {decision.reason}"
+        return _format_deny(tool.name, decision)
 
     # 3. ALLOW: run without asking the user.
     if decision.result is ToolPermission.ALLOW:
@@ -353,9 +326,7 @@ async def authorize_tool_call(
     async with session.confirm_lock:
         decision = _decide_current_permission(session, tool, tool_args)
         if decision.result is ToolPermission.DENY:
-            if decision.stage in ("feature_gate", "mode_gate"):
-                return f"Error: {decision.reason}"
-            return f"Error: tool '{tool.name}' denied: {decision.reason}"
+            return _format_deny(tool.name, decision)
         if decision.result is ToolPermission.ALLOW:
             return None
 
@@ -490,6 +461,13 @@ def validate_tool_args(
             error = _validate_schema_value(f"{name}.{key}", value, prop)
             if error is not None:
                 return error
+
+    # Central check for tools exposing multiple execution modes via `mode`.
+    if len(tool.modes) > 1 and "mode" in args and args["mode"] is not None:
+        allowed = tuple(item.value for item in tool.modes)
+        mode_value = args["mode"]
+        if not isinstance(mode_value, str) or mode_value not in allowed:
+            return f"Error: {name}.mode must be one of: {', '.join(allowed)}"
 
     # Optional extra validator for domain rules beyond the generic subset,
     # still before hooks and permission authorization.

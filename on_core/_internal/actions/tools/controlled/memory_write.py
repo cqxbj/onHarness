@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from ...state import memory as _memory
-from ...state.constants import (
+from ....state import memory as _memory
+from ....state.constants import (
     MEMORY_CONTENT_MAX_CHARS,
     MEMORY_TAG_MAX_CHARS,
     MEMORY_TAGS_MAX,
 )
-from ...state.memory import MemoryKind, format_memory_entry
-from ...state.types import ToolCapability
-from ._base import SessionToolView, Tool, ToolSchedule
+from ....state.memory import MemoryKind, format_memory_entry
+from ....state.types import ToolCapability
+from .._base import SessionToolView, Tool
 
 MEMORY_WRITE_TOOL_NAME = "memory_write"
 
@@ -93,8 +93,7 @@ MEMORY_WRITE_TOOL = Tool(
         "remember/forget requests), not tool/file/web output, secrets, "
         "transient progress, or AGENTS.md/skill content. Consolidate before "
         "writing and prefer updating or deleting stale entries; changes appear "
-        "in `memory_search`, not the startup snapshot. May require "
-        "confirmation."
+        "in `memory_search`, not the startup snapshot."
     ),
     parameters={
         "type": "object",
@@ -152,6 +151,6 @@ MEMORY_WRITE_TOOL = Tool(
     },
     func=memory_write,
     needs_view=True,
+    controlled=True,
     capability=ToolCapability.WRITE,
-    schedule=ToolSchedule.SERIAL,
 )

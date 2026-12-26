@@ -1,5 +1,5 @@
 openai>=3.60.0,<4
-flet[desktop]>=1.1.4,<2
+flet[desktop]>=1.2.0,<2
 PyYAML>=6.0.3,<7
 ddgs>=9.16.1,<10
 httpx>=0.29.0,<1

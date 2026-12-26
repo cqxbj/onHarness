@@ -12,10 +12,11 @@ from ..input.commands import is_command
 
 @dataclass(slots=True)
 class QueuedInput:
-    """One raw input and the completion future returned by ``submit()``."""
+    """One raw input (or background task completion id) and its completion future."""
 
     text: str
     completion: asyncio.Future[str | None]
+    background: bool = False
 
 
 def _retrieve_completion_exception(
@@ -89,6 +90,39 @@ class TurnQueue:
         if runner is None or runner.done():
             self._runner_task = loop.create_task(self._drain())
         return completion
+
+    def enqueue_background(self, text: str) -> None:
+        """Append one background completion item without mixing with user prompts."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        completion: asyncio.Future[str | None] = loop.create_future()
+        completion.add_done_callback(_retrieve_completion_exception)
+        self._idle_event.clear()
+        self._pending.append(QueuedInput(text, completion, background=True))
+        runner = self._runner_task
+        if runner is None or runner.done():
+            self._runner_task = loop.create_task(self._drain())
+
+    def discard_background(self, text: str | None = None) -> int:
+        """Drop queued background entries (all, or those matching ``text``)."""
+        if not self._pending:
+            return 0
+        kept: deque[QueuedInput] = deque()
+        removed = 0
+        for item in self._pending:
+            if item.background and (text is None or item.text == text):
+                if not item.completion.done():
+                    item.completion.cancel()
+                removed += 1
+            else:
+                kept.append(item)
+        if removed:
+            self._pending = kept
+            if not self._pending and (self._runner_task is None or self._runner_task.done()):
+                self.notify_idle()
+        return removed
 
     def discard_pending(self) -> None:
         """Cancel every waiting input's completion future and drop the queue."""
@@ -178,7 +212,7 @@ class TurnQueue:
                 head_entry = self._pending[0]
                 head = head_entry.text
                 local_command = self._local_command()
-                if is_command(head) and local_command is not None:
+                if not head_entry.background and is_command(head) and local_command is not None:
                     # The frontend owns this command (e.g. desktop's /clear,
                     # /delete-session); remove it before awaiting the hook.
                     self._pending.popleft()
@@ -210,13 +244,21 @@ class TurnQueue:
                     # turn owns consumption/cancellation atomically.
                     self._pending.appendleft(head_entry)
 
-                if is_command(head):
+                if head_entry.background:
+                    contiguous_bg: list[QueuedInput] = []
+                    for pending_item in self._pending:
+                        if not pending_item.background:
+                            break
+                        contiguous_bg.append(pending_item)
+                    batch_entries = tuple(contiguous_bg)
+                    command_batch = False
+                elif is_command(head):
                     batch_entries = (head_entry,)
                     command_batch = True
                 else:
                     contiguous: list[QueuedInput] = []
                     for pending_item in self._pending:
-                        if is_command(pending_item.text):
+                        if pending_item.background or is_command(pending_item.text):
                             break
                         contiguous.append(pending_item)
                     batch_entries = tuple(contiguous)

@@ -2,5 +2,5 @@
 
 __version__ = "0.1.0"
 
-# Human-facing label for the current preview (never use it as a PEP 440 version).
-DISPLAY_VERSION = f"preview-{__version__}"
+# Human-facing label for the current build (never use it as a PEP 440 version).
+DISPLAY_VERSION = f"dev-{__version__}"

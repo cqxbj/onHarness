@@ -152,6 +152,9 @@ def test_mcp_server_spec_validation() -> None:
     assert cfg.args == ("server.js",)
     assert cfg.env == (("DEBUG", "1"),)
 
+    default_off = parse_mcp_server_spec({"name": "off", "transport": "stdio", "command": "echo"})
+    assert default_off.enabled is False
+
     with pytest.raises(ValueError, match="unknown MCP server field"):
         parse_mcp_server_spec({"name": "bad", "transport": "stdio", "bogus": 1})
     with pytest.raises(ValueError, match="unknown MCP transport"):
@@ -159,16 +162,16 @@ def test_mcp_server_spec_validation() -> None:
 
 
 async def test_mcp_meta_tools_dispatch_and_permission_matrix(tmp_path: Path) -> None:
-    from on_core._internal.actions.tools.mcp_call import MCP_CALL_TOOL
-    from on_core._internal.actions.tools.mcp_list import MCP_LIST_TOOL
+    from on_core._internal.actions.tools.controlled.mcp_list import MCP_LIST_TOOL
+    from on_core._internal.actions.tools.uncontrolled.mcp_call import MCP_CALL_TOOL
     from on_core._internal.guards.permissions import decide_permission
     from on_core._internal.state.types import ApprovalMode, ToolPermission
 
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    # Permissions matrix: mcp_list is read (always allowed); mcp_call is exec
-    # (plan denies, edit confirms, build allows).
+    # Permissions matrix: mcp_list is read (always allowed); mcp_call runs
+    # automatically for enabled servers in confirm/trust and is denied in plan.
     call_args = {"server": "srv", "tool": "ping"}
     assert (
         decide_permission(MCP_LIST_TOOL, {}, workspace=ws, mode=ApprovalMode.PLAN).result
@@ -179,15 +182,15 @@ async def test_mcp_meta_tools_dispatch_and_permission_matrix(tmp_path: Path) -> 
         is ToolPermission.DENY
     )
     assert (
-        decide_permission(MCP_LIST_TOOL, {}, workspace=ws, mode=ApprovalMode.EDIT).result
+        decide_permission(MCP_LIST_TOOL, {}, workspace=ws, mode=ApprovalMode.CONFIRM).result
         is ToolPermission.ALLOW
     )
     assert (
-        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.EDIT).result
-        is ToolPermission.CONFIRM
+        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.CONFIRM).result
+        is ToolPermission.ALLOW
     )
     assert (
-        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.AUTO).result
+        decide_permission(MCP_CALL_TOOL, call_args, workspace=ws, mode=ApprovalMode.TRUST).result
         is ToolPermission.ALLOW
     )
 

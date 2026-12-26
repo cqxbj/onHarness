@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from ...state.types import DEFAULT_SUBAGENT_DESCRIPTIONS, ToolCapability
-from ._base import SessionToolView, Tool, ToolSchedule
+from ....state.types import DEFAULT_SUBAGENT_DESCRIPTIONS, ToolCapability
+from .._base import SessionToolView, Tool, ToolMode
 
 # Owned by the tool layer; other modules import this instead of defining a copy.
 SUBAGENT_TOOL_NAME = "subagent"
+_SUBAGENT_MODES = (ToolMode.PARALLEL, ToolMode.BACKGROUND)
 
 _SUBAGENT_NAMES = tuple(DEFAULT_SUBAGENT_DESCRIPTIONS)
 _SUBAGENT_CHOICES = "; ".join(
@@ -40,22 +41,32 @@ async def run_subagent(
     description: str,
     prompt: str,
     agent: str | None = None,
+    mode: str = ToolMode.PARALLEL.value,
     *,
     view: SessionToolView,
 ) -> str:
-    """Validate and delegate one isolated child session."""
+    """Validate and delegate one isolated child session (parallel or background)."""
     agent_name, task = _delegated_prompt(description, prompt, agent)
-    return await view.run_subagent(agent=agent_name, prompt=task)
+    if not isinstance(mode, str) or mode not in _SUBAGENT_MODES:
+        choices = ", ".join(item.value for item in _SUBAGENT_MODES)
+        raise ValueError(f"mode must be one of: {choices}")
+    return await view.run_subagent(
+        agent=agent_name,
+        description=description.strip(),
+        prompt=task,
+        background=(mode == ToolMode.BACKGROUND),
+    )
 
 
 SUBAGENT_TOOL = Tool(
     name=SUBAGENT_TOOL_NAME,
     description=(
-        "Read-only. Delegate a focused, self-contained task to an independent "
-        "subagent. For independent tasks emit multiple calls in one response; "
-        "they run in concurrent batches after ordinary tools. Do not mix with "
-        f"ordinary tool calls. Agents: {_SUBAGENT_CHOICES}. Final report is "
-        "returned as the tool result."
+        "Read-only. Use for broad, self-contained read-only exploration that "
+        "would clutter this context (use read/glob/grep directly for targeted "
+        f"lookups). Agents: {_SUBAGENT_CHOICES}. Choose `mode`: 'parallel' "
+        "(default — runs with adjacent parallel calls and waits for the report) "
+        "or 'background' (returns a task id immediately; report returns "
+        "automatically when finished, or check/cancel via `tasks`)."
     ),
     parameters={
         "type": "object",
@@ -79,11 +90,22 @@ SUBAGENT_TOOL = Tool(
                 "default": _SUBAGENT_NAMES[0],
                 "description": "Subagent profile to use",
             },
+            "mode": {
+                "type": "string",
+                "enum": [item.value for item in _SUBAGENT_MODES],
+                "default": ToolMode.PARALLEL.value,
+                "description": (
+                    "Execution mode: 'parallel' (default, wait with batch) or "
+                    "'background' (non-blocking task, auto-reports on finish; "
+                    "check/cancel via `tasks`)."
+                ),
+            },
         },
         "required": ["description", "prompt"],
     },
     func=run_subagent,
     needs_view=True,
+    controlled=True,
     capability=ToolCapability.READ,
-    schedule=ToolSchedule.DEFERRED_BATCH,
+    modes=_SUBAGENT_MODES,
 )

@@ -113,8 +113,8 @@ def tool_summary(name: str, args: dict[str, Any]) -> str:
         return truncate(str(args.get("description") or "Delegated task"), 60)
     if name == "ask_user":
         return truncate(str(args.get("question") or "Question"), 72)
-    if name == "todo":
-        raw = args.get("todos")
+    if name == "checklist":
+        raw = args.get("items")
         if isinstance(raw, list):
             total = len(raw)
             if total == 0:

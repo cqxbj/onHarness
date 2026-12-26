@@ -245,8 +245,10 @@ class Session:
                         add_notice(text)
                     case events.UsageUpdatedSessionEvent(usage=usage):
                         show_usage(usage)
-                    case events.TodosUpdatedSessionEvent(todos=todos):
-                        show_todos(todos)
+                    case events.ChecklistUpdatedSessionEvent(checklist=checklist):
+                        show_checklist(checklist)
+                    case events.TasksUpdatedSessionEvent(tasks=tasks):
+                        show_tasks(tasks)
                     case events.TurnFinishedSessionEvent(cancelled=cancelled, error=error):
                         end_turn(cancelled, error)
 
@@ -411,8 +413,13 @@ class Session:
             message=message,
         )
 
+    async def cancel_background_tasks(self) -> None:
+        """Cancel all running background tasks, drop queued completions, and await cleanup."""
+        self._require_started()
+        await self._session_orchestrator.cancel_background_tasks()
+
     def clear_conversation(self) -> None:
-        """Clear history, todos, and scratch outputs in this session.
+        """Clear history, checklist, and scratch outputs in this session.
 
         Session-scoped tool allows stay with the session. Requires the session
         to be started and no turn/compaction operation to be executing; a frontend
@@ -429,20 +436,20 @@ class Session:
         """Switch the active agent mode/profile; allowed before start or while busy.
 
         A running turn keeps the profile it started with; the next turn uses
-        the new profile. Built-in modes (default ``"edit"``):
+        the new profile. Built-in modes (default ``"confirm"``):
 
-        - ``"plan"``: read-only mode (blocks file writes, memory_write, shell
-          commands, and MCP calls).
-        - ``"edit"``: reads, in-workspace file writes, and project memories
-          run automatically; outside-workspace file writes, user memories,
-          shell commands, and MCP calls ask via ``on_confirm`` (denied when
-          unbound).
-        - ``"auto"``: allowed by default; ``permissions.json`` shell
-          ``deny``/``confirm`` rules still apply.
+        - ``"plan"``: read-only mode (only controlled read tools run; writes,
+          MCP calls, and shell commands are denied).
+        - ``"confirm"``: controlled tools (file writes stay in workspace) and
+          enabled MCP servers run automatically; shell commands ask via
+          ``on_confirm`` (denied when unbound).
+        - ``"trust"``: controlled tools, enabled MCP servers, and shell commands
+          run without prompting; outside-workspace file writes remain denied and
+          ``permissions.json`` shell ``deny``/``confirm`` rules still apply.
 
         Args:
-            agent_name: Mode name (built-ins: ``"plan"``, ``"edit"``,
-                ``"auto"``; full list in ``snapshot().agent_names``).
+            agent_name: Mode name (built-ins: ``"plan"``, ``"confirm"``,
+                ``"trust"``; full list in ``snapshot().agent_names``).
 
         Raises:
             RuntimeError: If the session is closed.
@@ -481,6 +488,19 @@ class Session:
         """
         self._require_mutable()
         self._session_orchestrator.set_web_search_enabled(enabled)
+
+    def set_sandbox_enabled(self, enabled: bool) -> None:
+        """Toggle the OS shell sandbox for this session (when available on the host).
+
+        Allowed while busy; takes effect on the next shell command. No-op on
+        hosts without an available sandbox backend.
+
+        Raises:
+            RuntimeError: If the session is closed.
+            ValueError: If ``enabled`` is not a boolean.
+        """
+        self._require_mutable()
+        self._session_orchestrator.set_sandbox_enabled(enabled)
 
     def has_tool(self, name: str) -> bool:
         """Whether this session's current model toolset includes ``name``.
@@ -582,13 +602,23 @@ class Session:
             ``views.SessionSnapshotOutput`` with ``agent_names``, ``agent_name``,
             ``model``, ``connection_name``, ``reasoning_effort``, ``workspace``,
             ``web_search_enabled``, ``approval_mode``
-            ("plan" | "edit" | "auto"), and ``todos`` (tuple of
-            ``views.TodoItemOutput``).
+            ("plan" | "confirm" | "trust"), ``checklist`` (tuple of
+            ``views.ChecklistItemOutput``), and ``tasks`` (tuple of
+            ``views.TaskOutput``).
         """
         snapshot = self._session_orchestrator.snapshot()
-        todos = tuple(
-            views.TodoItemOutput(content=item.content, status=item.status)
-            for item in snapshot.todos
+        checklist = tuple(
+            views.ChecklistItemOutput(content=item.content, status=item.status)
+            for item in snapshot.checklist
+        )
+        tasks = tuple(
+            views.TaskOutput(
+                id=item.id,
+                kind=item.kind,
+                label=item.label,
+                started_at=item.started_at,
+            )
+            for item in snapshot.tasks
         )
         return views.SessionSnapshotOutput(
             agent_names=snapshot.agent_names,
@@ -599,7 +629,9 @@ class Session:
             workspace=str(snapshot.workspace),
             web_search_enabled=snapshot.web_search_enabled,
             approval_mode=snapshot.approval.value,
-            todos=todos,
+            checklist=checklist,
+            tasks=tasks,
+            sandbox_enabled=snapshot.sandbox_enabled,
         )
 
     def context_usage(self) -> views.ContextUsageOutput:

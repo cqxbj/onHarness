@@ -17,7 +17,7 @@ model and let the agent work alongside you.
 development.*
 
 <p align="center">
-  <img src="assets/home.png" alt="onHarness desktop app" width="860">
+  <img src="doc_assets/home.png" alt="onHarness desktop app" width="860">
 </p>
 
 ## Architecture
@@ -64,11 +64,15 @@ or [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md) for details.
 
 ## Features
 
-- **Agent loop & tools.** Streaming agent loop with file, shell, web, todo,
-  skill, memory, MCP, and subagent tools.
-- **Modes & permissions.** Plan (read-only), confirm (asks before shell, MCP,
-  and outside-workspace actions), and auto (runs unless an ask/deny shell rule
-  applies).
+- **Agent loop & tools.** Streaming agent loop with controlled built-in tools
+  (files, web, checklist, tasks, skill, memory, MCP discovery, subagent) and
+  uncontrolled execution tools (`shell`, `mcp_call`).
+- **Modes & permissions.** `plan` (controlled read-only), `confirm` (built-in
+  tools + enabled MCP servers run automatically; file writes stay in workspace;
+  `shell` asks), and `trust` (runs without prompting unless a static shell
+  deny/ask rule applies). Optional
+  OS shell sandboxes (macOS Seatbelt, Linux Bubblewrap, Windows MXC) limit shell
+  writes to the project and temp dirs.
 - **Memory & skills.** User/project long-term memory, project instructions,
   and on-demand skills.
 - **Subagents & hooks.** Read-only `explore` subagent and app-global lifecycle

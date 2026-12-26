@@ -16,9 +16,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from .views import ContextUsageOutput, TodoItemOutput, TodoStatus
+from .views import ChecklistItemOutput, ChecklistStatus, ContextUsageOutput, TaskOutput
 
 __all__ = [
+    "ChecklistUpdatedSessionEvent",
     "HookEvent",
     "NoticeSessionEvent",
     "PostToolUseHookEvent",
@@ -28,9 +29,9 @@ __all__ = [
     "SessionStartHookEvent",
     "SessionStopHookEvent",
     "StopHookEvent",
+    "TasksUpdatedSessionEvent",
     "TextDeltaSessionEvent",
     "ThinkingDeltaSessionEvent",
-    "TodosUpdatedSessionEvent",
     "ToolCallSessionEvent",
     "ToolResultSessionEvent",
     "ToolStreamSessionEvent",
@@ -92,9 +93,15 @@ class UsageUpdatedSessionEvent:
 
 
 @dataclass(frozen=True, slots=True)
-class TodosUpdatedSessionEvent:
-    todos: tuple[TodoItemOutput, ...]
-    EVENT_NAME: ClassVar[str] = "todos"
+class ChecklistUpdatedSessionEvent:
+    checklist: tuple[ChecklistItemOutput, ...]
+    EVENT_NAME: ClassVar[str] = "checklist"
+
+
+@dataclass(frozen=True, slots=True)
+class TasksUpdatedSessionEvent:
+    tasks: tuple[TaskOutput, ...]
+    EVENT_NAME: ClassVar[str] = "tasks"
 
 
 def _make_usage_updated(
@@ -122,9 +129,24 @@ def _make_usage_updated(
     )
 
 
-def _make_todos_updated(items: Sequence[tuple[str, TodoStatus]]) -> TodosUpdatedSessionEvent:
-    return TodosUpdatedSessionEvent(
-        todos=tuple(TodoItemOutput(content=content, status=status) for content, status in items)
+def _make_checklist_updated(
+    items: Sequence[tuple[str, ChecklistStatus]],
+) -> ChecklistUpdatedSessionEvent:
+    return ChecklistUpdatedSessionEvent(
+        checklist=tuple(
+            ChecklistItemOutput(content=content, status=status) for content, status in items
+        )
+    )
+
+
+def _make_tasks_updated(
+    items: Sequence[tuple[str, str, str, float]],
+) -> TasksUpdatedSessionEvent:
+    return TasksUpdatedSessionEvent(
+        tasks=tuple(
+            TaskOutput(id=task_id, kind=kind, label=label, started_at=started_at)
+            for task_id, kind, label, started_at in items
+        )
     )
 
 
@@ -149,7 +171,8 @@ SessionEvent = (
     | ToolResultSessionEvent
     | NoticeSessionEvent
     | UsageUpdatedSessionEvent
-    | TodosUpdatedSessionEvent
+    | ChecklistUpdatedSessionEvent
+    | TasksUpdatedSessionEvent
     | TurnStartedSessionEvent
     | TurnFinishedSessionEvent
 )

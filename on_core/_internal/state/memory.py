@@ -147,14 +147,6 @@ def project_memories_dir(workspace: str | Path) -> Path:
     return Path(normalize_project(workspace)) / PROJECT_MEMORIES_PATH
 
 
-def is_within_project(path: Path, project: str | Path) -> bool:
-    """Return True if ``path`` resolves inside ``project`` (fail-closed)."""
-    try:
-        return path.resolve().is_relative_to(Path(normalize_project(project)).resolve())
-    except (OSError, ValueError):
-        return False
-
-
 def resolve_memory_dir(
     user_dir: Path,
     scope: MemoryScope,
@@ -689,46 +681,6 @@ def _load_combined(
             dir_map[entry.id] = Path(user_dir)
 
     return entries_map, dir_map, tuple(warnings)
-
-
-def entry_scope_for_id(
-    user_dir: Path | None,
-    memory_id: object,
-    project: str | Path,
-) -> MemoryScope | None:
-    """Return the physical storage scope of ``memory_id`` for permission checks.
-
-    Returns ``MemoryScope.PROJECT`` only when the record actually resides in
-    ``<project>/.on-harness/memories/``. Returns ``MemoryScope.USER`` for
-    records stored under ``user_dir`` (including legacy project-tagged files
-    that live outside the workspace), and ``None`` when unknown.
-    """
-    if user_dir is None or not is_valid_memory_id(memory_id):
-        return None
-    assert isinstance(memory_id, str)
-    project_key = normalize_project(project)
-    proj_path = project_memories_dir(project_key) / f"{memory_id}.json"
-    if proj_path.is_file():
-        raw = _persistence.read_json_object(proj_path)
-        if raw is not None:
-            try:
-                entry = decode_record(raw, filename_id=memory_id)
-                if entry.scope is MemoryScope.PROJECT and entry.project == project_key:
-                    if is_within_project(proj_path, project_key):
-                        return MemoryScope.PROJECT
-                    return MemoryScope.USER
-            except ValueError:
-                pass
-    user_path = Path(user_dir) / f"{memory_id}.json"
-    if user_path.is_file():
-        raw = _persistence.read_json_object(user_path)
-        if raw is not None:
-            try:
-                decode_record(raw, filename_id=memory_id)
-                return MemoryScope.USER
-            except ValueError:
-                pass
-    return None
 
 
 def load_warnings(

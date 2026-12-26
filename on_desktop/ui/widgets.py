@@ -160,6 +160,38 @@ def provider_badge(
 
 BRAND_TAGLINE = "Harness the model. Own the loop."
 
+# Exact vector silhouette matching assets/icon.png & assets/icon_macos.png
+# (5-point rounded-fillet star, ~64.5% tile width, optically centered in 100x100).
+_BRAND_STAR_PATH = (
+    "M45.94,21.80 A4.53,4.53 0 0,1 54.06,21.80 "
+    "L60.85,35.54 A3.15,3.15 0 0,0 63.22,37.26 "
+    "L78.39,39.47 A4.53,4.53 0 0,1 80.90,47.20 "
+    "L69.92,57.89 A3.15,3.15 0 0,0 69.02,60.68 "
+    "L71.61,75.79 A4.53,4.53 0 0,1 65.03,80.57 "
+    "L51.47,73.43 A3.15,3.15 0 0,0 48.53,73.43 "
+    "L34.97,80.57 A4.53,4.53 0 0,1 28.39,75.79 "
+    "L30.98,60.68 A3.15,3.15 0 0,0 30.08,57.89 "
+    "L19.10,47.20 A4.53,4.53 0 0,1 21.61,39.47 "
+    "L36.78,37.26 A3.15,3.15 0 0,0 39.15,35.54 Z"
+)
+
+
+@functools.lru_cache(maxsize=4)
+def _brand_star_svg_bytes(*, is_dark: bool) -> bytes:
+    top, bottom = ("#b49bff", "#8b66ff") if is_dark else ("#7c5aff", "#613df0")
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        "<defs>"
+        '<linearGradient id="g" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="{top}"/>'
+        f'<stop offset="100%" stop-color="{bottom}"/>'
+        "</linearGradient>"
+        "</defs>"
+        f'<path fill="url(#g)" d="{_BRAND_STAR_PATH}"/>'
+        "</svg>"
+    )
+    return svg.encode("utf-8")
+
 
 def brand_mark(
     palette: Palette,
@@ -167,25 +199,52 @@ def brand_mark(
     size: int = 26,
     variant: str = "solid",
 ) -> ft.Container:
-    """Minimal single-star onHarness emblem inside a flat rounded square."""
+    """Single-star onHarness emblem matching the app icon geometry and gradient."""
     radius = round(size * 0.27)
-    icon_size = round(size * 0.58, 1)
     if variant == "solid":
-        bg = palette.accent
-        fg = palette.accent_text
+        bg = palette.surface
+        gradient = (
+            None
+            if palette.is_dark
+            else ft.LinearGradient(
+                begin=ft.Alignment.TOP_CENTER,
+                end=ft.Alignment.BOTTOM_CENTER,
+                colors=["#ffffff", "#f6f4ff"],
+            )
+        )
+        border = ft.Border.all(1, palette.border)
+        shadow = ft.BoxShadow(
+            blur_radius=4,
+            color=palette.shadow,
+            offset=ft.Offset(0, 1),
+        )
     else:
         bg = palette.accent_soft
-        fg = palette.accent
+        gradient = None
+        border = None
+        shadow = None
     return ft.Container(
         width=size,
         height=size,
         border_radius=radius,
         bgcolor=bg,
+        gradient=gradient,
+        border=border,
+        shadow=shadow,
         alignment=ft.Alignment.CENTER,
-        content=ft.Icon(
-            ft.Icons.STAR_ROUNDED,
-            size=icon_size,
-            color=fg,
+        content=ft.Image(
+            data="brand-mark-star",
+            src=_brand_star_svg_bytes(is_dark=palette.is_dark),
+            width=size,
+            height=size,
+            fit=ft.BoxFit.CONTAIN,
+            gapless_playback=True,
+            exclude_from_semantics=True,
+            error_content=ft.Icon(
+                ft.Icons.STAR_ROUNDED,
+                size=round(size * 0.64, 1),
+                color=palette.accent,
+            ),
         ),
     )
 
@@ -534,10 +593,12 @@ def setting_switch(
     scale: float | None = None,
     label_text_style: ft.TextStyle | None = None,
     data: str | None = None,
+    track_on_color: str | None = None,
 ) -> ft.Switch:
     """One switch style everywhere: theme track, contrasting knob."""
     selected = ft.ControlState.SELECTED
     default = ft.ControlState.DEFAULT
+    on_track = track_on_color or palette.accent
     return ft.Switch(
         data=data,
         label=label,
@@ -555,7 +616,7 @@ def setting_switch(
         # Knob and track must contrast in the on state: white/ink knob on the
         # accent track, never accent-on-accent.
         active_color=palette.accent_text,
-        active_track_color=palette.accent,
+        active_track_color=on_track,
         inactive_thumb_color=palette.text_secondary,
         inactive_track_color=palette.surface_hover,
         thumb_color={
@@ -563,14 +624,14 @@ def setting_switch(
             default: palette.text_secondary,
         },
         track_color={
-            selected: palette.accent,
+            selected: on_track,
             default: palette.surface_hover,
         },
         track_outline_color={
             selected: ft.Colors.TRANSPARENT,
             default: palette.border_strong,
         },
-        hover_color=ft.Colors.with_opacity(0.05, palette.accent),
+        hover_color=ft.Colors.with_opacity(0.05, on_track),
         disabled=disabled,
         on_change=on_change,
     )

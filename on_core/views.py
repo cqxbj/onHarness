@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 EngineState = Literal["created", "running", "terminated"]
 SessionState = Literal["created", "started", "closed"]
-ApprovalMode = Literal["plan", "edit", "auto"]
+ApprovalMode = Literal["plan", "confirm", "trust"]
 ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 PermissionAction = Literal["allow", "confirm", "deny"]
 SkillScope = Literal["user", "project"]
@@ -29,7 +29,7 @@ MemoryKind = Literal["preference", "fact", "decision"]
 MemorySource = Literal["manual", "agent"]
 McpTransport = Literal["stdio", "streamable_http", "sse"]
 McpServerState = Literal["connected", "connecting", "disabled", "error"]
-TodoStatus = Literal["pending", "in_progress", "completed"]
+ChecklistStatus = Literal["pending", "in_progress", "completed"]
 
 SettingsDomain = Literal[
     "config",
@@ -42,11 +42,22 @@ SettingsDomain = Literal[
 
 
 @dataclass(frozen=True, slots=True)
+class SandboxStatusOutput:
+    """Availability and active backend of the OS-level shell sandbox."""
+
+    enabled: bool
+    backend: str = ""
+    reason: str = ""
+    installable: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class EngineStatusOutput:
     """Lifecycle and readiness snapshot of one Engine."""
 
     state: EngineState
     model_configured: bool
+    sandbox: SandboxStatusOutput = SandboxStatusOutput(enabled=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,8 +166,8 @@ class ShellPermissionPreviewOutput:
     """Preview of one shell command across all three approval modes."""
 
     plan: PermissionDecisionOutput
-    edit: PermissionDecisionOutput
-    auto: PermissionDecisionOutput
+    confirm: PermissionDecisionOutput
+    trust: PermissionDecisionOutput
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,11 +256,21 @@ class RestoreSessionsOutput:
 
 
 @dataclass(frozen=True, slots=True)
-class TodoItemOutput:
-    """One item in the session task list."""
+class ChecklistItemOutput:
+    """One item in the session checklist."""
 
     content: str
-    status: TodoStatus
+    status: ChecklistStatus
+
+
+@dataclass(frozen=True, slots=True)
+class TaskOutput:
+    """One currently running background task owned by a session."""
+
+    id: str
+    kind: str
+    label: str
+    started_at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +296,9 @@ class SessionSnapshotOutput:
     workspace: str
     web_search_enabled: bool
     approval_mode: ApprovalMode
-    todos: tuple[TodoItemOutput, ...]
+    checklist: tuple[ChecklistItemOutput, ...]
+    tasks: tuple[TaskOutput, ...] = ()
+    sandbox_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)

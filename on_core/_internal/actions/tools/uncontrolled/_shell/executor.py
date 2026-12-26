@@ -25,12 +25,13 @@ import shutil
 import signal
 import sys
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from ....primitives.shell_env import shell_environment
+from .....primitives.sandbox import wrap_command, wrap_windows_shell
+from .....primitives.shell_env import shell_environment
 
 # Bound taskkill cleanup so a wedged process tree cannot stall the turn.
 _TASKKILL_TIMEOUT_S = 5.0
@@ -464,19 +465,26 @@ async def run_local_shell(
     timeout_s: float,
     *,
     spill_path: Path | None = None,
+    writable_roots: Sequence[Path] | None = None,
+    sandbox_enabled: bool = True,
 ) -> ShellResult:
-    """Run one command in the local shell without OS sandboxing.
+    """Run one command in the local shell (wrapped with the shell sandbox when active).
 
-    On POSIX this uses non-interactive ``bash -c`` via ``_shell_argv()``.
-    On Windows it uses COMSPEC. The caller guarantees ``cwd`` exists and is
-    inside the workspace; this function owns spawning, timeout/cancellation
-    cleanup, and decoding, and never applies approval policy.
+    ``writable_roots`` defaults to ``(cwd,)``; callers pass the session
+    workspace so a custom ``workdir`` cannot widen sandbox writes.
+
+    - **Windows**: wrapped with MXC (``wxc-exec.exe --config-env``) when
+      available and ``sandbox_enabled`` is true, otherwise runs via COMSPEC.
+    - **POSIX**: runs non-interactive ``bash -c`` via ``_shell_argv()``,
+      wrapped with macOS Seatbelt (``sandbox-exec``) or Linux Bubblewrap
+      (``bwrap``) when available and enabled.
     """
     # start_new_session makes the shell a session leader, so timeout/Stop
     # can kill the whole process group; on Windows, _kill_process_group
     # uses taskkill /T instead. The environment is the cached login-shell
     # snapshot (or the inherited environment on Windows / when disabled).
     env = await shell_environment()
+    roots = writable_roots or (cwd,)
     kwargs = {
         "cwd": cwd,
         "stdout": asyncio.subprocess.PIPE,
@@ -484,8 +492,22 @@ async def run_local_shell(
         "env": env,
         "start_new_session": (sys.platform != "win32"),
     }
+
+    # --- Windows shell execution (optional MXC ProcessContainer sandbox) ---
     if sys.platform == "win32":
-        proc = await asyncio.create_subprocess_shell(command, **kwargs)
+        wrapped = wrap_windows_shell(command, cwd, roots, enabled=sandbox_enabled)
+        if wrapped is not None:
+            argv, extra_env = wrapped
+            kwargs["env"] = {**env, **extra_env}
+            proc = await asyncio.create_subprocess_exec(*argv, **kwargs)
+        else:
+            proc = await asyncio.create_subprocess_shell(command, **kwargs)
+    # --- POSIX shell execution (optional macOS Seatbelt / Linux bwrap sandbox) ---
     else:
-        proc = await asyncio.create_subprocess_exec(*_shell_argv(command, env), **kwargs)
+        argv = wrap_command(
+            _shell_argv(command, env),
+            roots,
+            enabled=sandbox_enabled,
+        )
+        proc = await asyncio.create_subprocess_exec(*argv, **kwargs)
     return await _wait_for_process(proc, timeout_s, spill_path=spill_path)

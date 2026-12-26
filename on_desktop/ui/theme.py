@@ -455,7 +455,7 @@ def build_palette(
 
 
 def resolve_palette(
-    accent_key: str,
+    accent_key: str = DEFAULT_ACCENT,
     font_size: str = DEFAULT_FONT_SIZE,
 ) -> Palette:
     """Build the light palette for the configured accent and font size."""

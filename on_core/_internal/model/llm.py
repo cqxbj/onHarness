@@ -26,7 +26,7 @@ from ...version import DISPLAY_VERSION
 from ..state.config import PROVIDER_CHOICES, ConnectionInternal, infer_provider_id
 from ..state.types import AssistantMessage, ChatMessage
 
-# The host may pass a versioned label such as "on-harness/preview-0.1.0".
+# The host may pass a versioned label such as "on-harness/dev-0.1.0".
 DEFAULT_USER_AGENT = "on-harness"
 
 # Segmented HTTP timeouts so wedged streams fail cleanly instead of hanging

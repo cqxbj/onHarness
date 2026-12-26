@@ -3,22 +3,23 @@
 from __future__ import annotations
 
 from ._base import Tool
-from .ask_user import ASK_USER_TOOL
-from .edit import EDIT_TOOL, WRITE_TOOL
-from .glob import GLOB_TOOL
-from .grep import GREP_TOOL
-from .mcp_call import MCP_CALL_TOOL
-from .mcp_list import MCP_LIST_TOOL
-from .memory_search import MEMORY_SEARCH_TOOL
-from .memory_write import MEMORY_WRITE_TOOL
-from .multi_edit import MULTI_EDIT_TOOL
-from .read import READ_TOOL
-from .shell import SHELL_TOOL
-from .skill import SKILL_TOOL
-from .subagent import SUBAGENT_TOOL
-from .todo import TODO_TOOL
-from .web_fetch import WEB_FETCH_TOOL
-from .web_search import WEB_SEARCH_TOOL
+from .controlled.ask_user import ASK_USER_TOOL
+from .controlled.checklist import CHECKLIST_TOOL
+from .controlled.edit import EDIT_TOOL, WRITE_TOOL
+from .controlled.glob import GLOB_TOOL
+from .controlled.grep import GREP_TOOL
+from .controlled.mcp_list import MCP_LIST_TOOL
+from .controlled.memory_search import MEMORY_SEARCH_TOOL
+from .controlled.memory_write import MEMORY_WRITE_TOOL
+from .controlled.multi_edit import MULTI_EDIT_TOOL
+from .controlled.read import READ_TOOL
+from .controlled.skill import SKILL_TOOL
+from .controlled.subagent import SUBAGENT_TOOL
+from .controlled.tasks import TASKS_TOOL
+from .controlled.web_fetch import WEB_FETCH_TOOL
+from .controlled.web_search import WEB_SEARCH_TOOL
+from .uncontrolled.mcp_call import MCP_CALL_TOOL
+from .uncontrolled.shell import SHELL_TOOL
 
 PRIMARY_TOOLS: tuple[Tool, ...] = (
     READ_TOOL,
@@ -31,11 +32,12 @@ PRIMARY_TOOLS: tuple[Tool, ...] = (
     WRITE_TOOL,
     SHELL_TOOL,
     SKILL_TOOL,
-    TODO_TOOL,
+    CHECKLIST_TOOL,
     MEMORY_SEARCH_TOOL,
     MEMORY_WRITE_TOOL,
     ASK_USER_TOOL,
     SUBAGENT_TOOL,
+    TASKS_TOOL,
     MCP_LIST_TOOL,
     MCP_CALL_TOOL,
 )

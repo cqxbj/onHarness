@@ -25,7 +25,7 @@ class AgentProfile:
 
     prompt_template: str
     max_steps: int
-    approval: ApprovalMode = ApprovalMode.EDIT
+    approval: ApprovalMode = ApprovalMode.CONFIRM
     description: str = ""
 
 
@@ -33,25 +33,27 @@ def default_agent_profiles(
     prompt_template: str,
     max_steps: int,
 ) -> dict[str, AgentProfile]:
-    """Build the built-in auto/edit/plan roster from caller-supplied inputs."""
+    """Build the built-in trust/confirm/plan roster from caller-supplied inputs."""
     return {
-        "auto": AgentProfile(
+        "trust": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
-            approval=ApprovalMode.AUTO,
+            approval=ApprovalMode.TRUST,
             description=(
-                "Autonomous mode: reads, file writes, shell commands, and MCP "
-                "calls run automatically unless a shell deny/confirm rule applies."
+                "Trusted mode: all controlled tools, enabled MCP servers, "
+                "and shell commands run without asking unless a static shell "
+                "deny/confirm rule applies. File write tools remain restricted "
+                "to the workspace."
             ),
         ),
-        "edit": AgentProfile(
+        "confirm": AgentProfile(
             prompt_template=prompt_template,
             max_steps=max_steps,
-            approval=ApprovalMode.EDIT,
+            approval=ApprovalMode.CONFIRM,
             description=(
-                "Default mode: reads, in-workspace file writes, and project "
-                "memories run automatically; outside-workspace file writes, "
-                "user memories, shell commands, and MCP calls ask for confirmation."
+                "Default mode: all controlled tools (outside-workspace file "
+                "writes are denied) and enabled MCP servers run automatically; "
+                "shell commands ask for confirmation."
             ),
         ),
         "plan": AgentProfile(
@@ -59,8 +61,8 @@ def default_agent_profiles(
             max_steps=max_steps,
             approval=ApprovalMode.PLAN,
             description=(
-                "Read-only mode: file writes, memory_write, shell commands, "
-                "and MCP calls are denied; read-only tools run freely."
+                "Read-only mode: only controlled read tools run freely; "
+                "writes, MCP calls, and shell commands are denied."
             ),
         ),
     }

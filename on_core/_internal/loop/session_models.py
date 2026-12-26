@@ -17,7 +17,7 @@ from ..input.messages import (
     tool_result_message,
     user_message,
 )
-from ..state.todo import TodoInternal, parse_todo_items
+from ..state.checklist import ChecklistItemInternal, parse_checklist_items
 from ..state.types import ChatMessage, ToolCall
 
 __all__ = [
@@ -65,8 +65,8 @@ class SessionArchive:
     agent: str = ""
     messages: tuple[ChatMessage, ...] = ()
     usage: ArchiveUsage = field(default_factory=lambda: ArchiveUsage())
-    # Session task list; preserved across compaction and persisted per session.
-    todos: tuple[TodoInternal, ...] = ()
+    # Session step checklist; preserved across compaction and persisted per session.
+    checklist: tuple[ChecklistItemInternal, ...] = ()
     # Saved endpoint selection owned by this session (no secrets).
     connection_name: str = ""
     model: str = ""
@@ -98,7 +98,9 @@ def encode_archive(archive: SessionArchive) -> dict[str, object]:
         "agent": archive.agent,
         "messages": copy.deepcopy(list(archive.messages)),
         "usage": dict(archive.usage),
-        "todos": [{"content": item.content, "status": item.status} for item in archive.todos],
+        "checklist": [
+            {"content": item.content, "status": item.status} for item in archive.checklist
+        ],
     }
     if archive.connection_name:
         encoded["connection_name"] = archive.connection_name
@@ -131,10 +133,10 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
     if not isinstance(agent, str) or not agent:
         raise SessionArchiveError("agent must be a non-empty string")
     # Normalize legacy mode names at the persistence boundary.
-    if agent in ("confirm", "ask"):
-        agent = "edit"
-    elif agent == "build":
-        agent = "auto"
+    if agent in ("edit", "ask", "guarded"):
+        agent = "confirm"
+    elif agent in ("auto", "build"):
+        agent = "trust"
 
     raw_messages = raw.get("messages")
     if not isinstance(raw_messages, list) or not raw_messages:
@@ -145,9 +147,11 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
     _validate_message_sequence(messages)
 
     try:
-        todos = parse_todo_items(raw.get("todos", []))
+        # Accept legacy ``todos`` archives seamlessly.
+        raw_checklist = raw["checklist"] if "checklist" in raw else raw.get("todos", [])
+        checklist = parse_checklist_items(raw_checklist)
     except ValueError as exc:
-        raise SessionArchiveError(f"todos: {exc}") from exc
+        raise SessionArchiveError(f"checklist: {exc}") from exc
 
     # Legacy `session_allows` fields are ignored; approvals are now in-memory only.
     raw_conn_name = raw.get("connection_name", "")
@@ -167,7 +171,7 @@ def decode_archive(raw: Mapping[str, object]) -> SessionArchive:
         agent=agent,
         messages=messages,
         usage=_decode_usage(raw.get("usage")),
-        todos=todos,
+        checklist=checklist,
         connection_name=conn_name,
         model=model,
         context_window=context_window,

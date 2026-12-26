@@ -10,7 +10,10 @@ from conftest import FakeLLM
 
 from on_core import Engine, views
 from on_core._internal.actions.tools import PRIMARY_TOOLS, SUBAGENT_TOOLS
-from on_core._internal.actions.tools.multi_edit import MULTI_EDIT_TOOL, multi_edit_file
+from on_core._internal.actions.tools.controlled.multi_edit import (
+    MULTI_EDIT_TOOL,
+    multi_edit_file,
+)
 from on_core._internal.guards.permissions import decide_permission
 from on_core._internal.loop.tool_dispatch import validate_tool_args
 from on_core._internal.state.types import ApprovalMode, ToolCapability, ToolPermission
@@ -138,7 +141,7 @@ def test_multi_edit_tool_registration_and_permissions(tmp_path: Path) -> None:
     assert tools["multi_edit"] is MULTI_EDIT_TOOL
     assert MULTI_EDIT_TOOL.capability is ToolCapability.WRITE
     assert MULTI_EDIT_TOOL.path_args == ("path",)
-    assert any(tool.name == "multi_edit" for tool in SUBAGENT_TOOLS)
+    assert all(tool.name != "multi_edit" for tool in SUBAGENT_TOOLS)
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -162,19 +165,19 @@ def test_multi_edit_tool_registration_and_permissions(tmp_path: Path) -> None:
             MULTI_EDIT_TOOL,
             {"path": str(inside), "edits": edits},
             workspace=ws,
-            mode=ApprovalMode.EDIT,
+            mode=ApprovalMode.CONFIRM,
         ).result
         is ToolPermission.ALLOW
     )
-    assert (
-        decide_permission(
+    for mode in (ApprovalMode.CONFIRM, ApprovalMode.TRUST):
+        decision = decide_permission(
             MULTI_EDIT_TOOL,
             {"path": str(outside), "edits": edits},
             workspace=ws,
-            mode=ApprovalMode.EDIT,
-        ).result
-        is ToolPermission.CONFIRM
-    )
+            mode=mode,
+        )
+        assert decision.result is ToolPermission.DENY
+        assert decision.stage == "workspace_gate"
 
 
 def test_desktop_multi_edit_helpers() -> None:

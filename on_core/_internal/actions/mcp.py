@@ -47,7 +47,7 @@ class McpServerInternal:
     cwd: str | None = None
     url: str = ""
     headers: tuple[tuple[str, str], ...] = ()
-    enabled: bool = True
+    enabled: bool = False
     timeout_s: float = MCP_TIMEOUT_DEFAULT
     connect_timeout_s: float = MCP_CONNECT_TIMEOUT_DEFAULT
 
@@ -160,7 +160,7 @@ def _parse_server(name: str, raw: object) -> McpServerInternal:
         raise ValueError("cwd must be a string")
     cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
 
-    enabled = raw.get("enabled", True)
+    enabled = raw.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be a boolean")
 
@@ -249,7 +249,7 @@ def parse_mcp_server_spec(spec: Mapping[str, object]) -> McpServerInternal:
         cwd=cwd if transport == "stdio" else None,
         url=str(spec.get("url", "")).strip() if transport != "stdio" else "",
         headers=(_parse_pairs(spec.get("headers"), "headers") if transport != "stdio" else ()),
-        enabled=bool(spec.get("enabled", True)),
+        enabled=bool(spec.get("enabled", False)),
         timeout_s=float(raw_timeout),
     )
 

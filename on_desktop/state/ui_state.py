@@ -102,7 +102,9 @@ class UiState:
     effort: str = ""
     web_search_enabled: bool = False
     usage: Any | None = None
-    todos: tuple[Any, ...] = ()
+    checklist: tuple[Any, ...] = ()
+    tasks: tuple[Any, ...] = ()
+    tasks_now: int = 0
     # Raw composer inputs waiting behind the running turn, in FIFO order.
     pending_inputs: tuple[str, ...] = ()
     activity: ActivitySnapshot = ActivitySnapshot()
@@ -123,6 +125,8 @@ class UiState:
     mcp_servers: tuple[Any, ...] = ()
     mcp_config_path: str = ""
     permissions: Any | None = None
+    sandbox: Any | None = None
+    sandbox_enabled: bool = True
 
 
 @dataclass(frozen=True)

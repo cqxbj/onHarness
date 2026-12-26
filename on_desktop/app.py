@@ -25,7 +25,6 @@ from .ui.sidebar import SidebarView
 from .ui.theme import (
     content_width_for,
     input_max_lines_for,
-    normalize_accent,
     normalize_font_size,
     resolve_palette,
 )
@@ -42,27 +41,38 @@ def App(host: DesktopHost):
     # (nonce, text): a new nonce remounts the composer input, which is how the
     # host clears or fills it without patching live (IME-sensitive) text.
     seed, set_seed = ft.use_state((0, ""))
-    todo_expanded, set_todo_expanded = ft.use_state(False)
+    checklist_expanded, set_checklist_expanded = ft.use_state(False)
+    tasks_expanded, set_tasks_expanded = ft.use_state(False)
 
-    toggle_todo_expanded = ft.use_callback(
-        lambda: set_todo_expanded(lambda cur: not cur),
-        [],
-    )
+    def _toggle_checklist() -> None:
+        set_tasks_expanded(False)
+        set_checklist_expanded(lambda cur: not cur)
 
-    def _reset_todo_expanded() -> None:
-        set_todo_expanded(False)
+    def _toggle_tasks() -> None:
+        set_checklist_expanded(False)
+        set_tasks_expanded(lambda cur: not cur)
+
+    toggle_checklist_expanded = ft.use_callback(_toggle_checklist, [])
+    toggle_tasks_expanded = ft.use_callback(_toggle_tasks, [])
+
+    def _reset_checklist_expanded() -> None:
+        set_checklist_expanded(False)
+
+    def _reset_tasks_expanded() -> None:
+        set_tasks_expanded(False)
 
     ft.use_effect(
-        _reset_todo_expanded,
-        [ui.active_session_id, bool(ui.todos), ui.page != "chat"],
+        _reset_checklist_expanded,
+        [ui.active_session_id, bool(ui.checklist), ui.page != "chat"],
+    )
+    ft.use_effect(
+        _reset_tasks_expanded,
+        [ui.active_session_id, bool(ui.tasks), ui.page != "chat"],
     )
 
     palette = ft.use_memo(
-        lambda: resolve_palette(
-            normalize_accent(desktop.accent),
-            normalize_font_size(desktop.font_size),
-        ),
-        [desktop.accent, desktop.font_size],
+        lambda: resolve_palette(font_size=normalize_font_size(desktop.font_size)),
+        [desktop.font_size],
     )
     content_width = ft.use_memo(
         lambda: content_width_for(ui.viewport_width, sidebar_open=ui.sidebar_open),
@@ -99,6 +109,10 @@ def App(host: DesktopHost):
     )
     new_chat = ft.use_callback(
         lambda workspace=None: host.page.run_task(host.new_chat, workspace),
+        [host],
+    )
+    open_sandbox_settings = ft.use_callback(
+        lambda: host.open_settings(panel="permissions"),
         [host],
     )
     page = ui.page
@@ -140,6 +154,10 @@ def App(host: DesktopHost):
             on_delete_mcp_server=host.delete_mcp_server,
             on_reload_mcp=host.reload_mcp,
             permissions=ui.permissions,
+            sandbox=ui.sandbox,
+            sandbox_enabled=ui.sandbox_enabled,
+            on_sandbox=host.set_sandbox,
+            on_install_sandbox=host.install_sandbox,
             on_save_permissions=host.save_permissions,
             on_reload_permissions=host.reload_permissions,
             on_preview_shell_permission=host.preview_shell_permission,
@@ -158,15 +176,22 @@ def App(host: DesktopHost):
             markdown=desktop.markdown,
             preview_chars=desktop.tool_result_preview_chars,
             workspace_name=ui.workspace_name,
+            has_projects=bool(ui.projects),
             on_prompt=host.fill_composer,
             configured=(ui.configured or bool(ui.connections)),
             on_connect=host.open_settings,
+            on_open_project=pick_workspace,
+            on_create_project=host.open_new_project_dialog,
             busy=ui.busy,
             activity=ui.activity,
-            todos=ui.todos,
+            checklist=ui.checklist,
             pending_inputs=ui.pending_inputs,
-            todo_expanded=todo_expanded,
-            on_close_todo=lambda: set_todo_expanded(False),
+            checklist_expanded=checklist_expanded,
+            on_close_checklist=lambda: set_checklist_expanded(False),
+            tasks=ui.tasks,
+            tasks_now=ui.tasks_now,
+            tasks_expanded=tasks_expanded,
+            on_close_tasks=lambda: set_tasks_expanded(False),
             show_work=desktop.show_work,
         )
         title, subtitle = ui.title, ui.workspace_name
@@ -174,6 +199,8 @@ def App(host: DesktopHost):
     macos_inset = sys.platform == "darwin" and not ui.window_fullscreen
 
     is_chat = page == "chat"
+    has_project = bool(ui.workspace_name)
+    has_projects = bool(ui.projects)
     if is_chat:
         back_handler = lambda: new_chat(None)  # noqa: E731
         back_tooltip = "Back to new session"
@@ -191,7 +218,7 @@ def App(host: DesktopHost):
             content_width=content_width,
             title=title,
             subtitle=subtitle,
-            show_back=(not is_chat) or (not ui.is_draft),
+            show_back=(not is_chat) or (has_project and not ui.is_draft),
             on_back=back_handler,
             back_tooltip=back_tooltip,
             is_chat=is_chat,
@@ -237,14 +264,21 @@ def App(host: DesktopHost):
                 workspace_path=ui.workspace_path,
                 workspaces=workspaces,
                 is_draft=ui.is_draft,
-                todos=ui.todos,
-                todo_expanded=todo_expanded,
-                on_toggle_todo=toggle_todo_expanded,
+                checklist=ui.checklist,
+                checklist_expanded=checklist_expanded,
+                on_toggle_checklist=toggle_checklist_expanded,
+                tasks=ui.tasks,
+                tasks_expanded=tasks_expanded,
+                on_toggle_tasks=toggle_tasks_expanded,
+                sandbox=ui.sandbox,
+                sandbox_enabled=ui.sandbox_enabled,
+                on_sandbox=host.set_sandbox,
+                on_open_sandbox_settings=open_sandbox_settings,
                 on_select_workspace=new_chat,
                 on_open_workspace=pick_workspace,
                 on_create_workspace=host.open_new_project_dialog,
             ),
-            visible=page == "chat",
+            visible=(page == "chat" and (has_project or has_projects)),
         ),
     ]
     root_controls: list[ft.Control] = [
@@ -310,23 +344,12 @@ def main() -> None:
         # restorable. Restore policy lives in .restore, lifecycle in .host.
         engine, desktop_path, desktop_config = boot_state.pop(id(page), None) or _prepare_runtime()
 
-        workspace = Path.cwd()
-        saved_candidates = (
-            desktop_config.workspace,
-            *desktop_config.projects,
-        )
-        for saved_path in saved_candidates:
-            if not saved_path:
-                continue
-            saved = Path(saved_path).expanduser()
-            if saved.is_dir():
-                workspace = saved
-                break
-        if workspace == Path("/") and not desktop_config.workspace:
-            workspace = Path.home()
+        # Only used by restore_sessions if a saved session's folder vanished;
+        # launch never auto-opens or tracks a default project.
+        fallback_workspace = Path.home()
 
         startup_warnings = list(await engine.start())
-        restored, warnings = load_restored(engine, workspace)
+        restored, warnings = load_restored(engine, fallback_workspace)
         warnings = [*startup_warnings, *warnings]
         host = DesktopHost(
             page,
@@ -335,7 +358,7 @@ def main() -> None:
             desktop_path,
             restored=restored,
             startup_warnings=warnings,
-            fallback_workspace=workspace,
+            fallback_workspace=fallback_workspace,
         )
         await host.mount()
         page.render(App, host=host)

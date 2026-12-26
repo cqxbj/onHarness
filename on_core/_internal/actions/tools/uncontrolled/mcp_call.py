@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-from ...state.types import ToolCapability
-from ._base import SessionToolView, Tool, ToolSchedule
+from ....state.types import ToolCapability
+from .._base import SessionToolView, Tool, ToolMode
 
 MCP_CALL_TOOL_NAME = "mcp_call"
+_MCP_CALL_MODES = (ToolMode.SERIAL, ToolMode.PARALLEL)
 
 
 async def call_mcp_tool(
     server: str,
     tool: str,
     arguments: dict[str, object] | None = None,
-    parallel: bool = False,
+    mode: str = ToolMode.SERIAL.value,
     *,
     view: SessionToolView,
 ) -> str:
-    """Invoke one MCP tool through the bound manager.
-
-    ``parallel`` is only a dispatch scheduling opt-in; it does not change how
-    the MCP tool is called.
-    """
+    """Invoke one MCP tool through the bound manager."""
+    if not isinstance(mode, str) or mode not in _MCP_CALL_MODES:
+        choices = ", ".join(item.value for item in _MCP_CALL_MODES)
+        raise ValueError(f"mode must be one of: {choices}")
     mcp_manager = view.mcp_manager
     if mcp_manager is None:
         return "Error: no MCP servers configured."
@@ -36,10 +36,11 @@ async def call_mcp_tool(
 MCP_CALL_TOOL = Tool(
     name=MCP_CALL_TOOL_NAME,
     description=(
-        "Invoke a tool on a connected external MCP server. Call mcp_list first "
-        "for exact server/tool names and schema. Set `parallel=true` only for "
-        "independent calls that can run concurrently with other parallel=true "
-        "calls in the same reply."
+        "Invoke a tool on an enabled external MCP server (runs automatically "
+        "in confirm/trust modes; denied in plan mode). Call mcp_list first for "
+        "exact server/tool names and schema. Choose `mode`: 'serial' (default) "
+        "or 'parallel' (only for independent calls that can run concurrently "
+        "with other parallel calls in the same reply)."
     ),
     parameters={
         "type": "object",
@@ -58,13 +59,13 @@ MCP_CALL_TOOL = Tool(
                 "type": "object",
                 "description": "JSON object of tool arguments matching its schema.",
             },
-            "parallel": {
-                "type": "boolean",
+            "mode": {
+                "type": "string",
+                "enum": [item.value for item in _MCP_CALL_MODES],
+                "default": ToolMode.SERIAL.value,
                 "description": (
-                    "Opt this call into concurrent execution with other "
-                    "parallel=true calls in the same reply (default false). "
-                    "Set true only for independent/read-like calls; leave "
-                    "false for dependent calls or calls that may share state."
+                    "Execution mode: 'serial' (default) or 'parallel' "
+                    "(independent/read-like calls in the same reply)."
                 ),
             },
         },
@@ -73,6 +74,5 @@ MCP_CALL_TOOL = Tool(
     func=call_mcp_tool,
     needs_view=True,
     capability=ToolCapability.EXEC,
-    schedule=ToolSchedule.SERIAL,
-    parallel_arg="parallel",
+    modes=_MCP_CALL_MODES,
 )

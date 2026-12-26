@@ -1,12 +1,18 @@
 """Tool layer: tool definitions plus the static catalog that dispatches them.
 
-Naming rule: a bare filename is one model-facing tool (read.py, glob.py,
-grep.py, shell.py, skill.py, todo.py, ask_user.py, subagent.py,
-web_search.py, web_fetch.py, multi_edit.py); an underscore filename or package
-is machinery behind those tools (_base.py, _lines.py, _line_endings.py,
-_toolset.py, _shell/, _web/). Each tool file
+Naming rule: tools are split into two packages by boundary control:
+- ``controlled/``: tools implemented directly in Python whose exact boundaries
+  our code enforces (session-only, local read, workspace-gated file writes,
+  fixed-directory memory writes, and read-only public-web tools with ``_web/``).
+- ``uncontrolled/``: tools that delegate arbitrary execution outside our
+  Python code (``shell`` with ``_shell/``, and ``mcp_call``).
+
+Within each package, a bare filename is one model-facing tool; an underscore
+filename or package is machinery behind those tools (``_base.py``,
+``_toolset.py``, ``controlled/_lines.py``, ``controlled/_line_endings.py``,
+``controlled/_web/``, ``uncontrolled/_shell/``). Each tool file
 writes its complete ``Tool`` declaration (description, schema, path rule,
-schedule, and implementation func) next to that implementation. Every tool
+modes, and implementation func) next to that implementation. Every tool
 function receives model arguments plus, when needed, a keyword-only
 ``view: SessionToolView`` supplied by tool dispatch, and returns text or an
 awaitable text result.
@@ -17,12 +23,11 @@ open.
 ``_web/`` owns web search (ddgs), fetch transport (httpx), and HTML extraction
 (trafilatura); the web tool modules only see its normalized results.
 ``_toolset.py`` holds only the static ``PRIMARY_TOOLS`` / ``SUBAGENT_TOOLS``
-roster; turn execution lives in ``session/turn.py``.
+roster; turn execution lives in ``loop/turn.py``.
 
-This package root re-exports the layer's public surface (Tool, ToolSchedule,
-tool lists, the tool-name
-constants, and shared constants). Tool functions and per-tool constants are
-imported from their own modules.
+This package root re-exports the layer's public surface (``Tool``,
+``ToolMode``, tool lists, tool-name constants, and shared constants). Tool
+functions and per-tool constants are imported from their own modules.
 
 read / write / edit / multi_edit / shell / glob / grep / web_search /
 web_fetch. ``read`` handles both files and non-recursive directory listings;
@@ -30,21 +35,24 @@ web_fetch. ``read`` handles both files and non-recursive directory listings;
 Names, parameters, and output style follow OpenCode's core tool set.
 """
 
-from ._base import MAX_OUTPUT_CHARS, SessionToolView, Tool, ToolSchedule, spill_file_path
+from ._base import MAX_OUTPUT_CHARS, SessionToolView, Tool, ToolMode, spill_file_path
 from ._toolset import PRIMARY_TOOLS, SUBAGENT_TOOLS
-from .ask_user import ASK_USER_TOOL, ASK_USER_TOOL_NAME
-from .mcp_call import MCP_CALL_TOOL, MCP_CALL_TOOL_NAME
-from .mcp_list import MCP_LIST_TOOL, MCP_LIST_TOOL_NAME
-from .memory_search import MEMORY_SEARCH_TOOL, MEMORY_SEARCH_TOOL_NAME
-from .memory_write import MEMORY_WRITE_TOOL, MEMORY_WRITE_TOOL_NAME
-from .shell import SHELL_TOOL_NAME
-from .skill import SKILL_TOOL_NAME
-from .subagent import SUBAGENT_TOOL, SUBAGENT_TOOL_NAME
-from .todo import TODO_TOOL, TODO_TOOL_NAME
+from .controlled.ask_user import ASK_USER_TOOL, ASK_USER_TOOL_NAME
+from .controlled.checklist import CHECKLIST_TOOL, CHECKLIST_TOOL_NAME
+from .controlled.mcp_list import MCP_LIST_TOOL, MCP_LIST_TOOL_NAME
+from .controlled.memory_search import MEMORY_SEARCH_TOOL, MEMORY_SEARCH_TOOL_NAME
+from .controlled.memory_write import MEMORY_WRITE_TOOL, MEMORY_WRITE_TOOL_NAME
+from .controlled.skill import SKILL_TOOL_NAME
+from .controlled.subagent import SUBAGENT_TOOL, SUBAGENT_TOOL_NAME
+from .controlled.tasks import TASKS_TOOL, TASKS_TOOL_NAME
+from .uncontrolled.mcp_call import MCP_CALL_TOOL, MCP_CALL_TOOL_NAME
+from .uncontrolled.shell import SHELL_TOOL_NAME
 
 __all__ = [
     "ASK_USER_TOOL",
     "ASK_USER_TOOL_NAME",
+    "CHECKLIST_TOOL",
+    "CHECKLIST_TOOL_NAME",
     "MAX_OUTPUT_CHARS",
     "MCP_CALL_TOOL",
     "MCP_CALL_TOOL_NAME",
@@ -60,10 +68,10 @@ __all__ = [
     "SUBAGENT_TOOL",
     "SUBAGENT_TOOL_NAME",
     "SUBAGENT_TOOLS",
-    "TODO_TOOL",
-    "TODO_TOOL_NAME",
+    "TASKS_TOOL",
+    "TASKS_TOOL_NAME",
     "SessionToolView",
     "Tool",
-    "ToolSchedule",
+    "ToolMode",
     "spill_file_path",
 ]

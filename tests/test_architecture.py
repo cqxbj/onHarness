@@ -45,7 +45,7 @@ def test_required_layers_and_single_file_modules_exist() -> None:
         "state/config.py",
         "state/memory.py",
         "state/skills.py",
-        "state/todo.py",
+        "state/checklist.py",
         "actions/mcp.py",
         "actions/tools/_base.py",
         "model/llm.py",
@@ -178,3 +178,30 @@ def test_permission_decision_has_no_io_imports() -> None:
         elif isinstance(node, ast.ImportFrom):
             parts = set((node.module or "").split("."))
             assert not (forbidden & parts), node.module
+
+
+def test_tool_controlled_flag_matches_directory() -> None:
+    from on_core._internal.actions.tools import PRIMARY_TOOLS
+
+    tools_root = INTERNAL / "actions" / "tools"
+    for tool in PRIMARY_TOOLS:
+        assert tool.func is not None, tool.name
+        rel = Path(tool.func.__code__.co_filename).resolve().relative_to(tools_root)
+        bucket = rel.parts[0]
+        if bucket == "controlled":
+            assert tool.controlled is True, f"{tool.name} in controlled/ must set controlled=True"
+        elif bucket == "uncontrolled":
+            assert tool.controlled is False, (
+                f"{tool.name} in uncontrolled/ must keep controlled=False"
+            )
+        else:
+            raise AssertionError(f"{tool.name} must live under controlled/ or uncontrolled/: {rel}")
+
+
+def test_subagent_tools_are_controlled_read_only() -> None:
+    from on_core._internal.actions.tools import SUBAGENT_TOOLS
+    from on_core._internal.state.types import ToolCapability
+
+    for tool in SUBAGENT_TOOLS:
+        assert tool.controlled is True, f"subagent tool {tool.name} must be controlled"
+        assert tool.capability is ToolCapability.READ, f"subagent tool {tool.name} must be READ"

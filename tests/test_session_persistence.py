@@ -18,7 +18,7 @@ from on_core._internal.loop.session_models import (
     encode_archive,
 )
 from on_core._internal.primitives import persistence as _persistence
-from on_core._internal.state.todo import TodoInternal
+from on_core._internal.state.checklist import ChecklistItemInternal
 
 
 def test_session_archive_round_trip_and_validation(tmp_path: Path) -> None:
@@ -32,7 +32,7 @@ def test_session_archive_round_trip_and_validation(tmp_path: Path) -> None:
             {"role": "assistant", "content": "hello"},
         ),
         usage={"last_prompt_tokens": 12, "last_completion_tokens": 3},
-        todos=(TodoInternal(content="step 1", status="in_progress"),),
+        checklist=(ChecklistItemInternal(content="step 1", status="in_progress"),),
     )
     encoded = encode_archive(archive)
     # Mutating encoded copy must not affect original dataclass fields.
@@ -41,8 +41,13 @@ def test_session_archive_round_trip_and_validation(tmp_path: Path) -> None:
 
     restored = decode_archive(encode_archive(archive))
     assert restored.session_id == archive.session_id
-    assert restored.todos == archive.todos
+    assert restored.checklist == archive.checklist
     assert restored.usage["last_prompt_tokens"] == 12
+
+    # Legacy archives using "todos" still decode into checklist cleanly.
+    legacy_payload = encode_archive(archive)
+    legacy_payload["todos"] = legacy_payload.pop("checklist")
+    assert decode_archive(legacy_payload).checklist == archive.checklist
 
     with pytest.raises(SessionArchiveError):
         decode_archive({"version": 999})
@@ -142,4 +147,4 @@ async def test_closed_session_becomes_inert_tombstone(tmp_path: Path) -> None:
         with pytest.raises(RuntimeError, match="closed"):
             session.set_reasoning_effort("high")
         with pytest.raises(RuntimeError, match="closed"):
-            session.switch_agent("auto")
+            session.switch_agent("trust")

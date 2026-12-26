@@ -277,6 +277,9 @@ def build_input_interpreter(
         return InputOutcome(note=f"Reasoning effort set to '{level}'")
 
     async def clear() -> InputOutcome:
+        cancel_tasks = getattr(host, "cancel_background_tasks", None)
+        if callable(cancel_tasks):
+            await cancel_tasks()
         host.clear_conversation()
         return InputOutcome(note="Conversation cleared")
 

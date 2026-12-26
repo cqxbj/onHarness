@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 
-from ...state import skills as _skills
-from ...state.constants import READ_DEFAULT_LIMIT
-from ...state.types import ToolCapability
-from ._base import SessionToolView, Tool, ToolSchedule
+from ....state import skills as _skills
+from ....state.constants import READ_DEFAULT_LIMIT
+from ....state.types import ToolCapability
+from .._base import SessionToolView, Tool, ToolMode
 
 SKILL_TOOL_NAME = "skill"
 
@@ -62,13 +62,13 @@ async def run_skill(
 SKILL_TOOL = Tool(
     name=SKILL_TOOL_NAME,
     description=(
-        "Read-only. List skills (omit `name`), load a skill's instructions + "
-        "bounded bundled-file structure (name, omit `file`), or read one "
-        "bundled file (`name` + `file` relative to its base dir; instructions "
-        "and structure are not repeated). Long content is paged via "
-        "`offset`/`limit`; a truncated result gives the next offset. `file` "
-        "only reads text—run scripts with shell using an absolute path under "
-        "the base dir."
+        "Read-only. Use when a task matches a skill listed in the prompt (load "
+        "its instructions before following it) or to list skills. Omit `name` "
+        "to list; pass `name` to load instructions + bounded bundled-file "
+        "structure; pass `name` + `file` (relative to its base dir) to read one "
+        "bundled file. Long content pages via `offset`/`limit`. `file` only "
+        "reads text—run scripts with shell using an absolute path under the "
+        "base dir."
     ),
     parameters={
         "type": "object",
@@ -105,7 +105,8 @@ SKILL_TOOL = Tool(
     },
     func=run_skill,
     needs_view=True,
+    controlled=True,
     capability=ToolCapability.READ,
-    schedule=ToolSchedule.PARALLEL,
+    modes=(ToolMode.PARALLEL,),
     allow_in_subagent=True,
 )

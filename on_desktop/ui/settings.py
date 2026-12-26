@@ -24,8 +24,6 @@ from .memory import MemoryPanel
 from .permissions import PermissionsPanel
 from .skills import SkillsPanel
 from .theme import (
-    ACCENT_NAMES,
-    ACCENTS,
     DEFAULT_CONTENT_WIDTH,
     FONT_SIZE_CHOICES,
     HOVER_ANIM,
@@ -34,10 +32,8 @@ from .theme import (
     RADIUS_CONTROL,
     UI_FONT_CHOICES,
     Palette,
-    accent_label,
     font_size_label,
     mono_style,
-    normalize_accent,
     normalize_font_size,
     resolve_ui_font,
     segmented_button_style,
@@ -265,6 +261,11 @@ def SettingsView(
     on_delete_mcp_server: Callable[[str], Awaitable[tuple[str, bool]]] | None = None,
     on_reload_mcp: Callable[[], Awaitable[tuple[str, bool]]] | None = None,
     permissions: Any | None = None,
+    sandbox: Any | None = None,
+    sandbox_enabled: bool = True,
+    on_sandbox: Callable[[bool], None] | None = None,
+    on_install_sandbox: Callable[[Callable[[str], None] | None], Awaitable[tuple[str, bool]]]
+    | None = None,
     on_save_permissions: Callable[[Mapping[str, Sequence[str]]], tuple[str, bool]] | None = None,
     on_reload_permissions: Callable[[], tuple[str, bool]] | None = None,
     on_preview_shell_permission: Callable[[str, Mapping[str, Sequence[str]]], Any] | None = None,
@@ -378,11 +379,6 @@ def SettingsView(
         if on_refresh_skills is not None:
             set_skills_status(on_refresh_skills())
 
-    def accent_clicked(key: str) -> None:
-        accent = normalize_accent(key)
-        if accent != desktop.accent:
-            on_appearance(replace(desktop, accent=accent))
-
     def font_size_changed(event: ft.Event[ft.SegmentedButton]) -> None:
         selected = list(event.control.selected or [])
         if not selected:
@@ -398,63 +394,6 @@ def SettingsView(
         font_family = resolve_ui_font(selected[0])
         if font_family != resolve_ui_font(desktop.font_family):
             on_appearance(replace(desktop, font_family=font_family))
-
-    accent_row: list[ft.Control] = []
-    selected_accent = normalize_accent(desktop.accent)
-    for key in ACCENT_NAMES:
-        accent = ACCENTS[key]
-        active = key == selected_accent
-        swatch_color = accent.light if not palette.is_dark else accent.dark
-        swatch_soft = accent.light_soft if not palette.is_dark else accent.dark_soft
-        accent_row.append(
-            ft.Container(
-                width=68,
-                bgcolor=(
-                    swatch_soft
-                    if active
-                    else (palette.surface_raised if palette.is_dark else palette.surface)
-                ),
-                border=ft.Border.all(
-                    1,
-                    (
-                        ft.Colors.with_opacity(0.4, palette.accent)
-                        if active
-                        else palette.border
-                    ),
-                ),
-                border_radius=9,
-                padding=ft.Padding.symmetric(horizontal=6, vertical=9),
-                animate=HOVER_ANIM,
-                ink=True,
-                on_click=lambda _e, k=key: accent_clicked(k),
-                content=ft.Column(
-                    [
-                        ft.Container(
-                            width=24,
-                            height=24,
-                            bgcolor=swatch_color,
-                            border_radius=999,
-                            alignment=ft.Alignment.CENTER,
-                            content=ft.Icon(
-                                ft.Icons.CHECK_ROUNDED,
-                                size=14,
-                                color=palette.accent_text,
-                                visible=active,
-                            ),
-                        ),
-                        ft.Text(
-                            accent_label(key),
-                            size=palette.fs(11),
-                            weight=(ft.FontWeight.W_600 if active else ft.FontWeight.W_500),
-                            color=(swatch_color if active else palette.text_secondary),
-                        ),
-                    ],
-                    spacing=6,
-                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                    tight=True,
-                ),
-            )
-        )
 
     def save_button(label: str, on_click) -> ft.FilledButton:
         return ft.FilledButton(
@@ -654,15 +593,8 @@ def SettingsView(
             palette,
             icon=ft.Icons.PALETTE_OUTLINED,
             title="Appearance",
-            description="Accent color, font size, and UI font.",
+            description="Font size and UI font.",
             controls=[
-                ft.Row(
-                    accent_row,
-                    spacing=8,
-                    wrap=True,
-                    alignment=ft.MainAxisAlignment.START,
-                    vertical_alignment=ft.CrossAxisAlignment.START,
-                ),
                 ft.Column(
                     [
                         ft.Text(
@@ -922,6 +854,10 @@ def SettingsView(
             PermissionsPanel(
                 palette,
                 permissions=permissions,
+                sandbox=sandbox,
+                sandbox_enabled=sandbox_enabled,
+                on_sandbox=on_sandbox,
+                on_install_sandbox=on_install_sandbox,
                 on_open_config_folder=on_open_config_folder,
                 on_save=on_save_permissions,
                 on_reload=on_reload_permissions,

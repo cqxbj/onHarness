@@ -8,8 +8,8 @@ import os
 import threading
 from pathlib import Path
 
-from ...state.types import ToolCapability
-from ._base import Tool, ToolSchedule, absolute_path
+from ....state.types import ToolCapability
+from .._base import Tool, ToolMode, absolute_path
 
 GLOB_DEFAULT_LIMIT = 100  # default max files returned by glob
 # A result page never needs more than this; larger requests are clamped so a
@@ -193,9 +193,9 @@ async def run_glob(
 GLOB_TOOL = Tool(
     name="glob",
     description=(
-        "Read-only. Find files by glob (e.g. **/*.py, src/**/*.ts); files only. "
-        "`hidden` includes hidden entries; `limit` caps results. Prefer over "
-        "shell find/ls."
+        "Read-only. Use to find files by name or path pattern (e.g. **/*.py, "
+        "src/**/*.ts; files only—use grep for content). `hidden` includes "
+        "hidden entries; `limit` caps results. Prefer over shell find/ls."
     ),
     parameters={
         "type": "object",
@@ -224,8 +224,9 @@ GLOB_TOOL = Tool(
         "required": ["pattern", "path"],
     },
     func=run_glob,
+    controlled=True,
     capability=ToolCapability.READ,
-    schedule=ToolSchedule.PARALLEL,
+    modes=(ToolMode.PARALLEL,),
     path_args=("path",),
     allow_in_subagent=True,
 )

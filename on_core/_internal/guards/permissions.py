@@ -1,24 +1,27 @@
-"""Minimal permission model, shell wildcard matcher, and 5-step decision engine.
+"""Minimal permission model, shell wildcard matcher, and 6-step decision engine.
 
-This is a cooperative guardrail for an educational harness — NOT an OS sandbox.
+This is a cooperative guardrail for an educational harness — NOT a shell sandbox.
 Shell rules match command text only (bypassable via scripts, quoting, or other
 tools) and are meant to catch accidental destructive commands.
 
 Modes (``ApprovalMode``):
-- ``plan``:  read-only; ``write`` and ``exec`` are denied.
-- ``edit``:  ``read``, in-workspace file writes, and project memories
-             (``<workspace>/.on-harness/memories/``) run automatically;
-             outside-workspace file writes, user memories, ``shell``,
-             and ``mcp_call`` ask for confirmation.
-- ``auto``:  allowed by default; ``permissions.json`` shell ``deny`` /
-             ``confirm`` rules still apply.
+- ``plan``: read-only; only controlled ``read`` tools are allowed (``write``
+            and uncontrolled tools are denied).
+- ``confirm``: all controlled tools run automatically (file writes remain
+            restricted to the workspace; ``memory_write`` writes only to its
+            fixed project/user memory directories). Enabled MCP servers
+            (``mcp_call``) run automatically; ``shell`` asks for confirmation.
+- ``trust``: allowed without prompting (outside-workspace file writes are still
+            denied; static ``permissions.json`` shell ``deny`` / ``confirm``
+            rules still apply).
 
 Decision pipeline (``decide_permission``):
-1. Feature gate  — ``requires_web`` tools denied when ``web_search_enabled`` is off.
-2. Mode gate     — ``plan`` denies non-``read`` tools.
-3. Shell rules   — ``deny`` blocks, ``confirm`` asks (never memorizable).
-4. Session allow — exact in-memory ``(tool_name, target)`` grants skip asking.
-5. Mode default  — consult the mode table above.
+1. Feature gate   — ``requires_web`` tools denied when ``web_search_enabled`` is off.
+2. Mode gate      — ``plan`` allows only controlled ``read`` tools.
+3. Workspace gate — file ``write`` tools denied outside the workspace in every mode.
+4. Shell rules    — ``deny`` blocks, ``confirm`` asks (never memorizable).
+5. Session allow  — exact in-memory ``(tool_name, target)`` grants skip asking.
+6. Mode default   — consult the mode table above.
 """
 
 from __future__ import annotations
@@ -308,17 +311,6 @@ def _resolve_path(raw: str) -> Path:
     return Path(raw).expanduser().resolve()
 
 
-def _is_broad_root_or_home_dir(resolved: Path) -> bool:
-    """Return True if ``resolved`` is filesystem root, HOME, or a parent of HOME."""
-    if resolved == resolved.parent:
-        return True
-    try:
-        home_dir = Path.home().resolve()
-    except RuntimeError:
-        return False
-    return resolved == home_dir or resolved in home_dir.parents
-
-
 def _tool_file_paths(tool, args: Mapping[str, object]) -> tuple[Path, ...]:
     """Extract resolved absolute path arguments declared on ``tool.path_args``."""
     resolved: list[Path] = []
@@ -352,21 +344,10 @@ def session_allow_key(
 ) -> tuple[str, str] | None:
     """Return the exact in-memory ``(tool_name, target)`` key, or ``None``.
 
-    - File write tools (``write``/``edit``/``multi_edit``): exact non-directory
-      file path only (never widens to a directory or another tool).
     - ``shell``: resolved workdir + exact trimmed command.
-    - ``mcp_call``: exact ``server/tool``.
-    - Everything else (e.g. ``memory_write``): not memorizable.
+    - Everything else (controlled tools and enabled MCP servers run
+      automatically in ``confirm`` mode): ``None``.
     """
-    if tool.capability is ToolCapability.WRITE and tool.path_args:
-        paths = _tool_file_paths(tool, args)
-        if len(paths) != 1:
-            return None
-        target = paths[0]
-        if target.is_dir() or _is_broad_root_or_home_dir(target):
-            return None
-        return (tool.name, target.as_posix())
-
     if tool.name == "shell":
         raw_cmd = args.get("command")
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
@@ -378,23 +359,11 @@ def session_allow_key(
             workdir = workspace.resolve().as_posix()
         return ("shell", f"{workdir}::{raw_cmd.strip()}")
 
-    if tool.name == "mcp_call":
-        server = args.get("server")
-        mcp_tool = args.get("tool")
-        if (
-            isinstance(server, str)
-            and server.strip()
-            and isinstance(mcp_tool, str)
-            and mcp_tool.strip()
-        ):
-            return ("mcp_call", f"{server.strip()}/{mcp_tool.strip()}")
-        return None
-
     return None
 
 
 # ---------------------------------------------------------------------------
-# 5-step decision engine
+# 6-step decision engine
 # ---------------------------------------------------------------------------
 
 
@@ -408,9 +377,8 @@ def decide_permission(
     session_allows: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset(),
     web_search_enabled: bool = True,
     workspace_is_resolved: bool = False,
-    memory_scope: str | None = None,
 ) -> PermissionDecision:
-    """Evaluate one tool call through the 5-step permission pipeline."""
+    """Evaluate one tool call through the 6-step permission pipeline."""
     # Step 1: feature gate (web tools require web_search_enabled).
     if tool.requires_web and not web_search_enabled:
         return PermissionDecision(
@@ -421,20 +389,46 @@ def decide_permission(
             memorizable=False,
         )
 
-    # Step 2: mode gate (plan is strictly read-only).
-    if mode is ApprovalMode.PLAN and tool.capability is not ToolCapability.READ:
+    # Step 2: mode gate (plan allows only controlled read tools).
+    if mode is ApprovalMode.PLAN and not (
+        tool.controlled and tool.capability is ToolCapability.READ
+    ):
         return PermissionDecision(
             ToolPermission.DENY,
             (
                 f"tool '{tool.name}' is not available in plan mode. "
-                "Switch to edit or build to make changes."
+                "Switch to confirm or auto to make changes."
             ),
             "mode.plan_readonly",
             stage="mode_gate",
             memorizable=False,
         )
 
-    # Step 3: shell rules (deny blocks, confirm always asks and is not memorizable).
+    # Step 3: workspace gate (file write tools are workspace-only in every mode).
+    if tool.capability is ToolCapability.WRITE and tool.path_args:
+        file_paths = _tool_file_paths(tool, args)
+        if not file_paths:
+            return PermissionDecision(
+                ToolPermission.DENY,
+                "target path is missing or invalid",
+                "workspace.invalid_target",
+                stage="workspace_gate",
+                memorizable=False,
+            )
+        workspace_root = workspace if workspace_is_resolved else workspace.resolve()
+        if not all(path.is_relative_to(workspace_root) for path in file_paths):
+            return PermissionDecision(
+                ToolPermission.DENY,
+                (
+                    f"tool '{tool.name}' may only write inside the workspace "
+                    f"({workspace_root}). Use shell if you must modify files outside."
+                ),
+                "workspace.outside",
+                stage="workspace_gate",
+                memorizable=False,
+            )
+
+    # Step 4: shell rules (deny blocks, confirm always asks and is not memorizable).
     if tool.name == "shell":
         raw_cmd = args.get("command")
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
@@ -456,20 +450,7 @@ def decide_permission(
                 memorizable=False,
             )
 
-    # Fail-closed if a file write tool lacks a valid absolute path.
-    file_paths: tuple[Path, ...] = ()
-    if tool.capability is ToolCapability.WRITE and tool.path_args:
-        file_paths = _tool_file_paths(tool, args)
-        if not file_paths:
-            return PermissionDecision(
-                ToolPermission.CONFIRM,
-                "target path is missing or invalid",
-                "default.missing_target",
-                stage="mode_default",
-                memorizable=False,
-            )
-
-    # Step 4: in-memory session allow for exact (tool_name, target).
+    # Step 5: in-memory session allow for exact (tool_name, target).
     allow_key = session_allow_key(tool, args, workspace)
     if allow_key is not None and allow_key in session_allows:
         return PermissionDecision(
@@ -480,8 +461,8 @@ def decide_permission(
             memorizable=False,
         )
 
-    # Step 5: mode default table.
-    if tool.capability is ToolCapability.READ:
+    # Step 6: mode default table.
+    if tool.controlled and tool.capability is ToolCapability.READ:
         return PermissionDecision(
             ToolPermission.ALLOW,
             "read-only tool",
@@ -490,54 +471,36 @@ def decide_permission(
             memorizable=False,
         )
 
-    if mode is ApprovalMode.AUTO:
+    if mode is ApprovalMode.TRUST:
         return PermissionDecision(
             ToolPermission.ALLOW,
-            "allowed in auto mode",
-            "mode.auto_allow",
+            "allowed in trust mode",
+            "mode.trust_allow",
             stage="mode_default",
             memorizable=False,
         )
 
-    # Remaining mode is EDIT.
-    if tool.capability is ToolCapability.WRITE and file_paths:
-        workspace_root = workspace if workspace_is_resolved else workspace.resolve()
-        if all(path.is_relative_to(workspace_root) for path in file_paths):
-            return PermissionDecision(
-                ToolPermission.ALLOW,
-                "file target inside the workspace",
-                "default.inside_workspace",
-                stage="mode_default",
-                memorizable=False,
-            )
+    # Remaining mode is CONFIRM: controlled tools (workspace-gated for file
+    # writes) and enabled MCP servers run automatically; shell and other
+    # uncontrolled tools ask for confirmation.
+    if tool.controlled:
         return PermissionDecision(
-            ToolPermission.CONFIRM,
-            "file target outside the workspace",
-            "default.outside_workspace",
-            stage="mode_default",
-            memorizable=allow_key is not None,
-        )
-
-    if tool.capability is ToolCapability.WRITE:
-        # Project-scoped memories live under <workspace>/.on-harness/memories/.
-        if memory_scope == "project":
-            return PermissionDecision(
-                ToolPermission.ALLOW,
-                "project memory inside the workspace",
-                "default.project_memory",
-                stage="mode_default",
-                memorizable=False,
-            )
-        # User-wide or unknown-scope memories ask every time in edit mode.
-        return PermissionDecision(
-            ToolPermission.CONFIRM,
-            "changing user-wide memories requires confirmation",
-            "default.memory_write",
+            ToolPermission.ALLOW,
+            "controlled tool",
+            "default.controlled",
             stage="mode_default",
             memorizable=False,
         )
 
-    # EXEC tools (shell / mcp_call) always ask in edit mode.
+    if tool.name == "mcp_call":
+        return PermissionDecision(
+            ToolPermission.ALLOW,
+            "enabled MCP server",
+            "default.mcp_enabled",
+            stage="mode_default",
+            memorizable=False,
+        )
+
     if tool.name == "shell":
         return PermissionDecision(
             ToolPermission.CONFIRM,
@@ -548,8 +511,8 @@ def decide_permission(
         )
     return PermissionDecision(
         ToolPermission.CONFIRM,
-        "external MCP tool call",
-        "default.mcp_call",
+        "uncontrolled tool requires confirmation",
+        "default.uncontrolled",
         stage="mode_default",
         memorizable=allow_key is not None,
     )

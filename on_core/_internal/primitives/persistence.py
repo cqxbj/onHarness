@@ -18,7 +18,9 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-APP_DIR = ".on-harness"  # user-level directory on every platform
+APP_DIR = ".on-harness"  # checkout-local dir in dev and per-project data
+APP_NAME = "onHarness"  # packaged per-user dir on macOS / Windows
+XDG_APP_NAME = "on-harness"  # packaged per-user dir on Linux
 CONFIG_NAME = "config.json"
 PERMISSIONS_NAME = "permissions.json"
 MCP_NAME = "mcp.json"
@@ -53,9 +55,11 @@ def user_dir() -> Path:
 
     Anything that is not a packaged build is a development run
     (``python -m on_desktop``, ``python main.py``, tests, scripts) and keeps
-    its files in ``<repo>/.on-harness``. Packaged builds use the platform
-    user directory: ``~/.on-harness`` on macOS/Linux,
-    ``%APPDATA%\\.on-harness`` on Windows.
+    its files in ``<repo>/.on-harness``. Packaged builds use the per-user
+    platform data directory (never inside the app bundle):
+    - macOS: ``~/Library/Application Support/onHarness``
+    - Windows: ``%APPDATA%\\onHarness``
+    - Linux/other: ``$XDG_DATA_HOME/on-harness`` (or ``~/.local/share/on-harness``)
     """
     if not _is_packaged():
         # Locate the checkout root by its project metadata, not by a fixed
@@ -66,12 +70,15 @@ def user_dir() -> Path:
             here.parents[3],
         )
         return root / APP_DIR
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / APP_NAME
     if _is_windows():
         appdata = os.environ.get("APPDATA")
         base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
-    else:
-        base = Path.home()
-    return base / APP_DIR
+        return base / APP_NAME
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".local" / "share"
+    return base / XDG_APP_NAME
 
 
 def config_path() -> Path:

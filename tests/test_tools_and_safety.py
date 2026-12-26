@@ -8,15 +8,15 @@ import httpx
 import pytest
 
 from on_core import Engine
-from on_core._internal.actions.tools._shell.executor import run_local_shell
-from on_core._internal.actions.tools._web.fetch import (
+from on_core._internal.actions.tools.controlled._web.fetch import (
     MAX_REDIRECTS,
     _assert_public_host,
     _is_public_address,
     _validate_url,
     fetch_page,
 )
-from on_core._internal.actions.tools.edit import edit_file
+from on_core._internal.actions.tools.controlled.edit import edit_file
+from on_core._internal.actions.tools.uncontrolled._shell.executor import run_local_shell
 from on_core._internal.loop.tool_dispatch import call_tool_function
 from on_core._internal.state.constants import MAX_OUTPUT_CHARS
 
@@ -170,7 +170,7 @@ async def test_web_fetch_renders_html_off_event_loop(
     import threading
     import time
 
-    from on_core._internal.actions.tools._web import fetch as fetch_mod
+    from on_core._internal.actions.tools.controlled._web import fetch as fetch_mod
 
     loop_thread = threading.get_ident()
     render_threads: list[int] = []

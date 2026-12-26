@@ -25,47 +25,35 @@ FONT_SIZE_SCALES: dict[str, float] = {
 SIDEBAR_WIDTH = 248
 
 
-@dataclass(frozen=True, slots=True)
-class UiFontChoice:
-    """One selectable UI font family (an OS-installed system font)."""
-
-    family: str
-    label: str
-
-
-# Platform-native UI typography. Only fonts already installed by the operating
-# system are referenced by family name (no font files are bundled or
-# redistributed); missing glyphs fall back through Flutter's system fallback.
+# Fixed platform-native typography (zero bundled font files).
+# Each platform pairs one crisp UI sans-serif with explicit CJK fallbacks so
+# Flutter on Windows never falls back to serif SimSun or jagged Courier New.
 if sys.platform == "darwin":
-    UI_FONT_CHOICES: tuple[UiFontChoice, ...] = (
-        UiFontChoice("Helvetica Neue", "Helvetica Neue"),
-        UiFontChoice("Avenir Next", "Avenir Next"),
-        UiFontChoice("PingFang SC", "PingFang SC"),
-        UiFontChoice("Hiragino Sans GB", "Hiragino Sans GB"),
-    )
+    UI_FONT = "Helvetica Neue"
+    UI_FONT_FALLBACK: list[str] = ["PingFang SC", "Hiragino Sans GB"]
+    MONO_FONT = "Menlo"
+    MONO_FALLBACK: list[str] = ["SF Mono", "Monaco", "PingFang SC", "monospace"]
 elif sys.platform == "win32":
-    UI_FONT_CHOICES = (
-        UiFontChoice("Segoe UI", "Segoe UI"),
-        UiFontChoice("Microsoft YaHei UI", "Microsoft YaHei UI"),
-        UiFontChoice("Arial", "Arial"),
-        UiFontChoice("Tahoma", "Tahoma"),
-    )
+    UI_FONT = "Segoe UI"
+    UI_FONT_FALLBACK = ["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Emoji"]
+    MONO_FONT = "Consolas"
+    MONO_FALLBACK = ["Cascadia Mono", "Microsoft YaHei UI", "Microsoft YaHei", "monospace"]
 else:
-    UI_FONT_CHOICES = (
-        UiFontChoice("Noto Sans", "Noto Sans"),
-        UiFontChoice("Noto Sans CJK SC", "Noto Sans CJK SC"),
-        UiFontChoice("DejaVu Sans", "DejaVu Sans"),
-        UiFontChoice("Liberation Sans", "Liberation Sans"),
-    )
-
-UI_FONT = UI_FONT_CHOICES[0].family
-
-# Crisp platform-native monospace with CJK fallback so paths, diffs, and code
-# blocks stay legible across English and Chinese workspaces alike.
-MONO_FONT = "Menlo" if sys.platform == "darwin" else "monospace"
-MONO_FALLBACK: list[str] = (
-    ["SF Mono", "Monaco", "PingFang SC", "monospace"] if sys.platform == "darwin" else ["monospace"]
-)
+    UI_FONT = "Noto Sans"
+    UI_FONT_FALLBACK = [
+        "Noto Sans CJK SC",
+        "WenQuanYi Micro Hei",
+        "DejaVu Sans",
+        "Liberation Sans",
+    ]
+    MONO_FONT = "DejaVu Sans Mono"
+    MONO_FALLBACK = [
+        "Noto Sans Mono",
+        "Ubuntu Mono",
+        "Liberation Mono",
+        "Noto Sans CJK SC",
+        "monospace",
+    ]
 
 # Shared micro-interaction timing for flat hover/active transitions.
 HOVER_ANIM = ft.Animation(110, ft.AnimationCurve.EASE_OUT)
@@ -332,35 +320,53 @@ def segmented_button_style(palette: Palette) -> ft.ButtonStyle:
         },
         text_style={
             ft.ControlState.SELECTED: ft.TextStyle(
+                font_family_fallback=UI_FONT_FALLBACK,
                 size=palette.fs(12.5),
                 weight=ft.FontWeight.W_600,
                 letter_spacing=-0.1,
             ),
             ft.ControlState.DEFAULT: ft.TextStyle(
-                size=palette.fs(12.5), weight=ft.FontWeight.W_500
+                font_family_fallback=UI_FONT_FALLBACK,
+                size=palette.fs(12.5),
+                weight=ft.FontWeight.W_500,
             ),
         },
         overlay_color=ft.Colors.with_opacity(0.05, palette.accent),
     )
 
 
-def resolve_ui_font(font_family: str = "") -> str:
-    """Return a supported UI font family, falling back to the platform default."""
-    if any(choice.family == font_family for choice in UI_FONT_CHOICES):
-        return font_family
-    return UI_FONT
+def _ui_text_theme() -> ft.TextTheme:
+    """Apply the fixed platform UI font and CJK fallback across all Material slots."""
+    base = ft.TextStyle(font_family=UI_FONT, font_family_fallback=UI_FONT_FALLBACK)
+    return ft.TextTheme(
+        display_large=base,
+        display_medium=base,
+        display_small=base,
+        headline_large=base,
+        headline_medium=base,
+        headline_small=base,
+        title_large=base,
+        title_medium=base,
+        title_small=base,
+        body_large=base,
+        body_medium=base,
+        body_small=base,
+        label_large=base,
+        label_medium=base,
+        label_small=base,
+    )
 
 
-def build_flet_theme(
-    palette: Palette,
-    font_family: str = "",
-) -> ft.Theme:
+def build_flet_theme(palette: Palette) -> ft.Theme:
     """Build a flat Material 3 theme aligned with ``palette``."""
     tooltip_bg = "#1c2029" if palette.is_dark else "#12151c"
     tooltip_border = "#333947" if palette.is_dark else "#272c38"
+    text_theme = _ui_text_theme()
     return ft.Theme(
         color_scheme_seed=palette.accent,
-        font_family=resolve_ui_font(font_family),
+        font_family=UI_FONT,
+        text_theme=text_theme,
+        primary_text_theme=text_theme,
         use_material3=True,
         scaffold_bgcolor=palette.sidebar,
         canvas_color=palette.bg,
@@ -400,6 +406,7 @@ def build_flet_theme(
         ),
         tooltip_theme=ft.TooltipTheme(
             text_style=ft.TextStyle(
+                font_family_fallback=UI_FONT_FALLBACK,
                 size=palette.fs(11.5),
                 color="#f2f4f8",
                 weight=ft.FontWeight.W_400,

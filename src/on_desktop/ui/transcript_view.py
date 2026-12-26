@@ -40,6 +40,7 @@ from .theme import (
     MONO_FONT,
     RADIUS_CARD,
     RADIUS_CONTROL,
+    UI_FONT_FALLBACK,
     Palette,
     mono_style,
 )
@@ -117,11 +118,13 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
     """Render one answer body as crisp flat editorial Markdown."""
     style = ft.MarkdownStyleSheet(
         p_text_style=ft.TextStyle(
+            font_family_fallback=UI_FONT_FALLBACK,
             color=palette.text,
             size=palette.fs(14),
             height=1.65,
         ),
         h1_text_style=ft.TextStyle(
+            font_family_fallback=UI_FONT_FALLBACK,
             color=palette.text,
             size=palette.fs(21),
             weight=ft.FontWeight.W_700,
@@ -130,6 +133,7 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
         ),
         h1_padding=ft.Padding.only(top=12, bottom=4),
         h2_text_style=ft.TextStyle(
+            font_family_fallback=UI_FONT_FALLBACK,
             color=palette.text,
             size=palette.fs(17.5),
             weight=ft.FontWeight.W_600,
@@ -138,6 +142,7 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
         ),
         h2_padding=ft.Padding.only(top=10, bottom=4),
         h3_text_style=ft.TextStyle(
+            font_family_fallback=UI_FONT_FALLBACK,
             color=palette.text,
             size=palette.fs(15),
             weight=ft.FontWeight.W_600,
@@ -146,6 +151,7 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
         ),
         h3_padding=ft.Padding.only(top=8, bottom=2),
         strong_text_style=ft.TextStyle(
+            font_family_fallback=UI_FONT_FALLBACK,
             color=palette.text,
             weight=ft.FontWeight.W_600,
         ),
@@ -173,6 +179,7 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
         ),
         codeblock_padding=14,
         blockquote_text_style=ft.TextStyle(
+            font_family_fallback=UI_FONT_FALLBACK,
             color=palette.text_secondary,
             size=palette.fs(13.5),
             height=1.58,
@@ -187,11 +194,13 @@ def _markdown_control(text: str, palette: Palette) -> ft.Markdown:
             border=ft.Border.only(top=ft.BorderSide(1, palette.border)),
         ),
         table_head_text_style=ft.TextStyle(
+            font_family_fallback=UI_FONT_FALLBACK,
             color=palette.text,
             size=palette.fs(12.5),
             weight=ft.FontWeight.W_600,
         ),
         table_body_text_style=ft.TextStyle(
+            font_family_fallback=UI_FONT_FALLBACK,
             color=palette.text,
             size=palette.fs(12.5),
         ),

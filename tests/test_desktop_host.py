@@ -639,3 +639,28 @@ async def test_desktop_host_starts_without_default_project_and_clears_on_last_re
             assert snap.projects == ()
         finally:
             await host._shutdown()
+
+
+def test_fixed_platform_typography_and_legacy_font_family_ignored() -> None:
+    from on_desktop.ui.theme import (
+        MONO_FALLBACK,
+        MONO_FONT,
+        UI_FONT,
+        UI_FONT_FALLBACK,
+        build_flet_theme,
+        build_palette,
+    )
+
+    cfg = DesktopConfig.from_mapping({"font_size": "large", "font_family": "Helvetica Neue"})
+    assert cfg.font_size == "large"
+    assert "font_family" not in cfg.to_mapping()
+
+    theme = build_flet_theme(build_palette("light"))
+    assert theme.font_family == UI_FONT
+    assert UI_FONT_FALLBACK
+    assert MONO_FONT != "monospace"
+    assert MONO_FALLBACK
+    assert theme.text_theme is not None
+    assert theme.text_theme.body_medium is not None
+    assert theme.text_theme.body_medium.font_family == UI_FONT
+    assert theme.text_theme.body_medium.font_family_fallback == UI_FONT_FALLBACK

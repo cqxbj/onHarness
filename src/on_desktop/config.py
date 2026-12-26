@@ -46,7 +46,6 @@ class DesktopConfig:
 
     accent: str = DEFAULT_ACCENT
     font_size: str = DEFAULT_FONT_SIZE
-    font_family: str = ""
     markdown: bool = True
     show_work: bool = True
     tool_result_preview_chars: int = TOOL_RESULT_PREVIEW_CHARS_DEFAULT
@@ -67,10 +66,6 @@ class DesktopConfig:
         font_size = data.get("font_size")
         if isinstance(font_size, str) and font_size.strip():
             values["font_size"] = font_size.strip()
-
-        font_family = data.get("font_family")
-        if isinstance(font_family, str) and font_family.strip():
-            values["font_family"] = font_family.strip()
 
         legacy_theme = data.get("theme")
         if isinstance(legacy_theme, str) and legacy_theme.strip():
@@ -115,7 +110,6 @@ class DesktopConfig:
         return {
             "accent": self.accent,
             "font_size": self.font_size,
-            "font_family": self.font_family,
             "markdown": self.markdown,
             "show_work": self.show_work,
             "tool_result_preview_chars": self.tool_result_preview_chars,

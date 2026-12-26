@@ -932,7 +932,7 @@ class DesktopHost:
     def _apply_theme_properties(self) -> None:
         palette = self._palette()
         self.page.theme_mode = ft.ThemeMode.LIGHT
-        self.page.theme = build_flet_theme(palette, self.desktop_config.font_family)
+        self.page.theme = build_flet_theme(palette)
         self.page.bgcolor = palette.sidebar
         if self.page.window is not None:
             self.page.window.bgcolor = palette.sidebar

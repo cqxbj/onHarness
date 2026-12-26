@@ -5,11 +5,11 @@ Shell rules match command text only (bypassable via scripts, quoting, or other
 tools) and are meant to catch accidental destructive commands.
 
 Modes (``ApprovalMode``):
-- ``plan``: read-only; only controlled ``read`` tools are allowed (``write``
-            and uncontrolled tools are denied).
-- ``confirm``: all controlled tools run automatically (file writes remain
-            restricted to the workspace; ``memory_write`` writes only to its
-            fixed project/user memory directories). Enabled MCP servers
+- ``plan``: read-only; only ``READ`` tools are allowed (``WRITE`` and ``EXEC``
+            tools are denied).
+- ``confirm``: ``READ`` and ``WRITE`` tools run automatically (file writes
+            remain restricted to the workspace; ``memory_write`` writes only to
+            its fixed project/user memory directories). Enabled MCP servers
             (``mcp_call``) run automatically; ``shell`` asks for confirmation.
 - ``trust``: allowed without prompting (outside-workspace file writes are still
             denied; static ``permissions.json`` shell ``deny`` / ``confirm``
@@ -17,8 +17,8 @@ Modes (``ApprovalMode``):
 
 Decision pipeline (``decide_permission``):
 1. Feature gate   — ``requires_web`` tools denied when ``web_search_enabled`` is off.
-2. Mode gate      — ``plan`` allows only controlled ``read`` tools.
-3. Workspace gate — file ``write`` tools denied outside the workspace in every mode.
+2. Mode gate      — ``plan`` allows only ``READ`` tools.
+3. Workspace gate — file ``WRITE`` tools denied outside the workspace in every mode.
 4. Shell rules    — ``deny`` blocks, ``confirm`` asks (never memorizable).
 5. Session allow  — exact in-memory ``(tool_name, target)`` grants skip asking.
 6. Mode default   — consult the mode table above.
@@ -344,20 +344,15 @@ def session_allow_key(
 ) -> tuple[str, str] | None:
     """Return the exact in-memory ``(tool_name, target)`` key, or ``None``.
 
-    - ``shell``: resolved workdir + exact trimmed command.
-    - Everything else (controlled tools and enabled MCP servers run
+    - ``shell``: resolved workspace + exact trimmed command.
+    - Everything else (``READ``/``WRITE`` tools and enabled MCP servers run
       automatically in ``confirm`` mode): ``None``.
     """
     if tool.name == "shell":
         raw_cmd = args.get("command")
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
             return None
-        raw_workdir = args.get("workdir")
-        if isinstance(raw_workdir, str) and raw_workdir and Path(raw_workdir).is_absolute():
-            workdir = _resolve_path(raw_workdir).as_posix()
-        else:
-            workdir = workspace.resolve().as_posix()
-        return ("shell", f"{workdir}::{raw_cmd.strip()}")
+        return ("shell", f"{workspace.resolve().as_posix()}::{raw_cmd.strip()}")
 
     return None
 
@@ -389,15 +384,13 @@ def decide_permission(
             memorizable=False,
         )
 
-    # Step 2: mode gate (plan allows only controlled read tools).
-    if mode is ApprovalMode.PLAN and not (
-        tool.controlled and tool.capability is ToolCapability.READ
-    ):
+    # Step 2: mode gate (plan allows only READ tools).
+    if mode is ApprovalMode.PLAN and tool.capability is not ToolCapability.READ:
         return PermissionDecision(
             ToolPermission.DENY,
             (
                 f"tool '{tool.name}' is not available in plan mode. "
-                "Switch to confirm or auto to make changes."
+                "Switch to confirm or trust to make changes."
             ),
             "mode.plan_readonly",
             stage="mode_gate",
@@ -462,7 +455,7 @@ def decide_permission(
         )
 
     # Step 6: mode default table.
-    if tool.controlled and tool.capability is ToolCapability.READ:
+    if tool.capability is ToolCapability.READ:
         return PermissionDecision(
             ToolPermission.ALLOW,
             "read-only tool",
@@ -480,14 +473,14 @@ def decide_permission(
             memorizable=False,
         )
 
-    # Remaining mode is CONFIRM: controlled tools (workspace-gated for file
-    # writes) and enabled MCP servers run automatically; shell and other
-    # uncontrolled tools ask for confirmation.
-    if tool.controlled:
+    # Remaining mode is CONFIRM: WRITE tools (file writes already
+    # workspace-gated) and enabled MCP servers run automatically; shell and
+    # other EXEC tools ask for confirmation.
+    if tool.capability is ToolCapability.WRITE:
         return PermissionDecision(
             ToolPermission.ALLOW,
-            "controlled tool",
-            "default.controlled",
+            "write tool",
+            "default.write",
             stage="mode_default",
             memorizable=False,
         )
@@ -511,8 +504,8 @@ def decide_permission(
         )
     return PermissionDecision(
         ToolPermission.CONFIRM,
-        "uncontrolled tool requires confirmation",
-        "default.uncontrolled",
+        "exec tool requires confirmation",
+        "default.exec",
         stage="mode_default",
         memorizable=allow_key is not None,
     )

@@ -62,50 +62,34 @@ async def run_skill(
 SKILL_TOOL = Tool(
     name=SKILL_TOOL_NAME,
     description=(
-        "Read-only. Use when a task matches a skill listed in the prompt (load "
-        "its instructions before following it) or to list skills. Omit `name` "
-        "to list; pass `name` to load instructions + bounded bundled-file "
-        "structure; pass `name` + `file` (relative to its base dir) to read one "
-        "bundled file. Long content pages via `offset`/`limit`. `file` only "
-        "reads text—run scripts with shell using an absolute path under the "
-        "base dir."
+        "List skills or load a matching skill's instructions and bundled "
+        "text files (run scripts via shell using absolute path)."
     ),
     parameters={
         "type": "object",
         "properties": {
             "name": {
                 "type": "string",
-                "description": "Exact skill name; omit to list.",
+                "description": "Skill name; omit to list.",
             },
             "file": {
                 "type": "string",
-                "description": (
-                    "Optional bundled file path relative to skill base dir "
-                    "(e.g. 'references/spec.md'); omit to load the skill "
-                    "itself. Must not be absolute or leave the skill dir; "
-                    "does not execute scripts."
-                ),
+                "description": "Bundled text path relative to skill dir (reads only).",
             },
             "offset": {
                 "type": "integer",
                 "minimum": 1,
-                "description": (
-                    "With `file`: 1-based start line (default 1), or the "
-                    "continuation offset. Ignored without `file`."
-                ),
+                "description": "1-based start line for `file` (default 1).",
             },
             "limit": {
                 "type": "integer",
                 "minimum": 1,
-                "description": (
-                    f"With `file`: max lines per page (default {READ_DEFAULT_LIMIT})."
-                ),
+                "description": f"Max lines for `file` (default {READ_DEFAULT_LIMIT}).",
             },
         },
     },
     func=run_skill,
     needs_view=True,
-    controlled=True,
     capability=ToolCapability.READ,
     modes=(ToolMode.PARALLEL,),
     allow_in_subagent=True,

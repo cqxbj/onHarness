@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ....state.types import ToolCapability
-from .._base import SessionToolView, Tool
+from .._base import SessionToolView, Tool, ToolMode
 
 ASK_USER_TOOL_NAME = "ask_user"
 
@@ -148,15 +148,9 @@ def format_ask_user_result(question: AskUserQuestion, raw: object) -> str:
 ASK_USER_TOOL = Tool(
     name=ASK_USER_TOOL_NAME,
     description=(
-        "Read-only. Ask one blocking question mid-task when the answer would "
-        "change your next actions and cannot be cheaply verified from the "
-        "workspace (check first; don't ask if it can answer). The answer "
-        "returns in this turn's tool result. Do NOT use to clarify initial "
-        "intent or an unclear request before starting: reply to the user "
-        "directly instead. Prefer 2-3 concrete options whose detail explains "
-        "impact/cost. Low-risk reversible actions (reading, tests, temp files) "
-        "need no confirmation. If no interactive UI or timeout, returns "
-        "default_if_no_answer with timed_out=true."
+        "Ask one blocking mid-task question when workspace checks cannot "
+        "answer it. Do NOT use to clarify initial intent or unclear requests "
+        "before starting: reply directly instead. Prefer 2-3 concrete options."
     ),
     parameters={
         "type": "object",
@@ -164,24 +158,21 @@ ASK_USER_TOOL = Tool(
             "question": {
                 "type": "string",
                 "minLength": 1,
-                "description": "One concise question; no preamble.",
+                "description": "Concise question.",
             },
             "options": {
                 "type": "array",
-                "description": (
-                    "Optional concrete choices; detail explains impact/cost."
-                ),
+                "description": "Optional concrete choices.",
                 "items": {
                     "type": "object",
                     "properties": {
                         "label": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "Short option name.",
                         },
                         "detail": {
                             "type": "string",
-                            "description": "What this option does or costs.",
+                            "description": "Impact or cost.",
                         },
                     },
                     "required": ["label"],
@@ -190,22 +181,17 @@ ASK_USER_TOOL = Tool(
             "allow_free_text": {
                 "type": "boolean",
                 "default": True,
-                "description": (
-                    "Allow free-text answers in addition to options (default true)."
-                ),
             },
             "default_if_no_answer": {
                 "type": "string",
                 "minLength": 1,
-                "description": (
-                    "Fallback answer if unanswered or no interactive UI."
-                ),
+                "description": "Fallback on timeout or non-interactive run.",
             },
         },
         "required": ["question", "default_if_no_answer"],
     },
     func=ask_user,
     needs_view=True,
-    controlled=True,
     capability=ToolCapability.READ,
+    modes=(ToolMode.SERIAL,),
 )

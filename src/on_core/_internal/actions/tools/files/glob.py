@@ -193,38 +193,34 @@ async def run_glob(
 GLOB_TOOL = Tool(
     name="glob",
     description=(
-        "Read-only. Use to find files by name or path pattern (e.g. **/*.py, "
-        "src/**/*.ts; files only—use grep for content). `hidden` includes "
-        "hidden entries; `limit` caps results. Prefer over shell find/ls."
+        "Find files by name/path glob (files only; use grep for content). "
+        "Prefer over shell find/ls."
     ),
     parameters={
         "type": "object",
         "properties": {
             "pattern": {
                 "type": "string",
-                "description": "Glob pattern (e.g. **/*.py)",
+                "description": "Glob pattern (e.g. **/*.py).",
             },
             "path": {
                 "type": "string",
-                "description": "Absolute start directory",
+                "description": "Absolute start directory.",
             },
             "hidden": {
                 "type": "boolean",
-                "description": "Include hidden entries (default false)",
+                "description": "Include hidden entries (default false).",
             },
             "limit": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": GLOB_MAX_LIMIT,
-                "description": (
-                    f"Max files (default {GLOB_DEFAULT_LIMIT}, max {GLOB_MAX_LIMIT})"
-                ),
+                "description": f"Max files (default {GLOB_DEFAULT_LIMIT}, max {GLOB_MAX_LIMIT}).",
             },
         },
         "required": ["pattern", "path"],
     },
     func=run_glob,
-    controlled=True,
     capability=ToolCapability.READ,
     modes=(ToolMode.PARALLEL,),
     path_args=("path",),

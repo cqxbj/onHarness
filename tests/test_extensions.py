@@ -162,8 +162,8 @@ def test_mcp_server_spec_validation() -> None:
 
 
 async def test_mcp_meta_tools_dispatch_and_permission_matrix(tmp_path: Path) -> None:
-    from on_core._internal.actions.tools.controlled.mcp_list import MCP_LIST_TOOL
-    from on_core._internal.actions.tools.uncontrolled.mcp_call import MCP_CALL_TOOL
+    from on_core._internal.actions.tools.mcp.mcp_call import MCP_CALL_TOOL
+    from on_core._internal.actions.tools.mcp.mcp_list import MCP_LIST_TOOL
     from on_core._internal.guards.permissions import decide_permission
     from on_core._internal.state.types import ApprovalMode, ToolPermission
 

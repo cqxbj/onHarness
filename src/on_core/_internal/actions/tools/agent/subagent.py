@@ -61,12 +61,8 @@ async def run_subagent(
 SUBAGENT_TOOL = Tool(
     name=SUBAGENT_TOOL_NAME,
     description=(
-        "Read-only. Use for broad, self-contained read-only exploration that "
-        "would clutter this context (use read/glob/grep directly for targeted "
-        f"lookups). Agents: {_SUBAGENT_CHOICES}. Choose `mode`: 'parallel' "
-        "(default — runs with adjacent parallel calls and waits for the report) "
-        "or 'background' (returns a task id immediately; report returns "
-        "automatically when finished, or check/cancel via `tasks`)."
+        "Delegate broad, self-contained read-only exploration (use "
+        f"read/glob/grep for targeted lookups). Agents: {_SUBAGENT_CHOICES}."
     ),
     parameters={
         "type": "object",
@@ -74,30 +70,24 @@ SUBAGENT_TOOL = Tool(
             "description": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Short task label (3-5 words)",
+                "description": "Short label (3-5 words).",
             },
             "prompt": {
                 "type": "string",
                 "minLength": 1,
-                "description": (
-                    "Full context and expected report; the subagent cannot see "
-                    "this conversation"
-                ),
+                "description": "Self-contained context and expected report.",
             },
             "agent": {
                 "type": "string",
                 "enum": list(_SUBAGENT_NAMES),
                 "default": _SUBAGENT_NAMES[0],
-                "description": "Subagent profile to use",
             },
             "mode": {
                 "type": "string",
                 "enum": [item.value for item in _SUBAGENT_MODES],
                 "default": ToolMode.PARALLEL.value,
                 "description": (
-                    "Execution mode: 'parallel' (default, wait with batch) or "
-                    "'background' (non-blocking task, auto-reports on finish; "
-                    "check/cancel via `tasks`)."
+                    "'parallel' (default, wait) or 'background' (task id; auto-reports)."
                 ),
             },
         },
@@ -105,7 +95,6 @@ SUBAGENT_TOOL = Tool(
     },
     func=run_subagent,
     needs_view=True,
-    controlled=True,
     capability=ToolCapability.READ,
     modes=_SUBAGENT_MODES,
 )

@@ -175,7 +175,7 @@ class TaskRegistry:
         if not self.can_start():
             raise RuntimeError(
                 f"background task limit reached ({self._max_running} running); "
-                "wait for a task to finish or cancel one with tasks(id=..., cancel=true)"
+                "wait for a task to finish or cancel one with manage_tasks(id=..., cancel=true)"
             )
         task_id = f"t{self._next_id}"
         self._next_id += 1

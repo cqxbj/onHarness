@@ -36,11 +36,7 @@ async def call_mcp_tool(
 MCP_CALL_TOOL = Tool(
     name=MCP_CALL_TOOL_NAME,
     description=(
-        "Invoke a tool on an enabled external MCP server (runs automatically "
-        "in confirm/trust modes; denied in plan mode). Call mcp_list first for "
-        "exact server/tool names and schema. Choose `mode`: 'serial' (default) "
-        "or 'parallel' (only for independent calls that can run concurrently "
-        "with other parallel calls in the same reply)."
+        "Call a tool on an enabled MCP server. Inspect with mcp_list first."
     ),
     parameters={
         "type": "object",
@@ -48,25 +44,20 @@ MCP_CALL_TOOL = Tool(
             "server": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Connected MCP server name.",
             },
             "tool": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Tool name on that MCP server.",
             },
             "arguments": {
                 "type": "object",
-                "description": "JSON object of tool arguments matching its schema.",
+                "description": "Arguments matching the tool schema.",
             },
             "mode": {
                 "type": "string",
                 "enum": [item.value for item in _MCP_CALL_MODES],
                 "default": ToolMode.SERIAL.value,
-                "description": (
-                    "Execution mode: 'serial' (default) or 'parallel' "
-                    "(independent/read-like calls in the same reply)."
-                ),
+                "description": "'serial' (default) or 'parallel' (independent calls).",
             },
         },
         "required": ["server", "tool"],

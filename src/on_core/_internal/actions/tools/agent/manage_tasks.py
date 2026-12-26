@@ -1,4 +1,4 @@
-"""tasks tool: list, non-blocking check, or cancel session background tasks."""
+"""manage_tasks tool: list, non-blocking check, or cancel session background tasks."""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import time
 
 from ....primitives.tasks import TaskResult
 from ....state.types import ToolCapability
-from .._base import SessionToolView, Tool
+from .._base import SessionToolView, Tool, ToolMode
 
-TASKS_TOOL_NAME = "tasks"
+MANAGE_TASKS_TOOL_NAME = "manage_tasks"
 _LABEL_LIMIT = 100
 
 
@@ -41,7 +41,7 @@ def _format_task_list(items: tuple[TaskResult, ...]) -> str:
         else:
             lines.append(
                 f"- {item.id} [{item.kind}] {item.status} ({elapsed}s, result ready; "
-                f'call tasks(id="{item.id}") to read) — {label}'
+                f'call manage_tasks(id="{item.id}") to read) — {label}'
             )
     return "\n".join(lines)
 
@@ -59,7 +59,7 @@ def _format_task_result(item: TaskResult) -> str:
     return f"{header}\n\n{body}" if body else header
 
 
-async def run_tasks(
+async def manage_tasks(
     id: str | None = None,
     cancel: bool = False,
     *,
@@ -79,7 +79,7 @@ async def run_tasks(
         task_id = None
 
     if cancel and task_id is None:
-        return "Error: tasks.id is required when cancel=true."
+        return "Error: manage_tasks.id is required when cancel=true."
 
     if task_id is None:
         return _format_task_list(registry.active())
@@ -98,7 +98,7 @@ async def run_tasks(
             return (
                 f"Background task {task_id} ({result.kind}) already finished with "
                 f"status '{result.status}' ({elapsed}s); "
-                f'call tasks(id="{task_id}") to read its result.'
+                f'call manage_tasks(id="{task_id}") to read its result.'
             )
         return _missing_task_error(task_id)
 
@@ -110,14 +110,11 @@ async def run_tasks(
     return _format_task_result(result)
 
 
-TASKS_TOOL = Tool(
-    name=TASKS_TOOL_NAME,
+MANAGE_TASKS_TOOL = Tool(
+    name=MANAGE_TASKS_TOOL_NAME,
     description=(
-        "Use to list, check once, or cancel background tasks (started via "
-        "shell/subagent mode='background')—never poll `tasks(id)` in a loop, "
-        "since finished tasks report back automatically once. Omit `id` to "
-        "list active tasks; pass `id` for a non-blocking check; pass `id` and "
-        "`cancel=true` to cancel a running task."
+        "List, check once, or cancel background tasks; never poll in a loop "
+        "(finished tasks auto-report once)."
     ),
     parameters={
         "type": "object",
@@ -125,18 +122,16 @@ TASKS_TOOL = Tool(
             "id": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Background task id (for example 't1'). Omit to list active tasks.",
+                "description": "Task id (e.g. 't1'); omit to list active tasks.",
             },
             "cancel": {
                 "type": "boolean",
-                "description": (
-                    "Set true with `id` to cancel a running background task (default false)."
-                ),
+                "description": "Cancel `id` when true (default false).",
             },
         },
     },
-    func=run_tasks,
+    func=manage_tasks,
     needs_view=True,
-    controlled=True,
     capability=ToolCapability.READ,
+    modes=(ToolMode.SERIAL,),
 )

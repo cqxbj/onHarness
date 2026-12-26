@@ -1,7 +1,7 @@
 """Approval dialog content: raw arguments plus a side-by-side file diff.
 
 No synthesized preview replaces the model's data: the exact JSON arguments are
-shown directly. For write/edit/multi_edit, a two-column diff (current vs after)
+shown directly. For write/edit, a two-column diff (current vs after)
 makes the actual change readable without prefixes or a unified-diff hunk format.
 """
 
@@ -31,7 +31,6 @@ def approval_title(name: str) -> str:
         "shell": "Run this command?",
         "write": "Write this file?",
         "edit": "Edit this file?",
-        "multi_edit": "Apply multiple edits to this file?",
     }.get(name, "Allow this action?")
 
 
@@ -42,7 +41,7 @@ def _icon(name: str) -> ft.IconData:
         return ft.Icons.PSYCHOLOGY_ALT_OUTLINED
     if name == "shell":
         return ft.Icons.TERMINAL_ROUNDED
-    if name in ("write", "edit", "multi_edit"):
+    if name in ("write", "edit"):
         return ft.Icons.EDIT_NOTE_ROUNDED
     return ft.Icons.BUILD_ROUNDED
 
@@ -67,10 +66,6 @@ def _description(name: str, args: dict[str, object]) -> str:
         return "Writes a file on disk."
     if name == "edit":
         return "Applies an edit to a file on disk."
-    if name == "multi_edit":
-        raw_edits = args.get("edits")
-        count = len(raw_edits) if isinstance(raw_edits, list) else 0
-        return f"Applies {count} edit{'s' if count != 1 else ''} to a file on disk."
     return f"Uses the {name} tool."
 
 
@@ -85,13 +80,7 @@ def _resolve(value: object, workspace: Path) -> Path | None:
 
 
 def _outside_paths(name: str, args: dict[str, object], workspace: Path) -> list[Path]:
-    keys = (
-        ("workdir",)
-        if name == "shell"
-        else ("path",)
-        if name in ("read", "write", "edit", "multi_edit", "glob", "grep")
-        else ()
-    )
+    keys = ("path",) if name in ("read", "write", "edit", "glob", "grep") else ()
     workspace = workspace.resolve()
     outside: list[Path] = []
     for key in keys:
@@ -502,105 +491,6 @@ def _edit_diff(
     return diff, warnings
 
 
-def _requested_multi_edit_text(edits: list[object]) -> tuple[str, str]:
-    """Joined old/new text fallback when the current file is unavailable."""
-    removed: list[str] = []
-    added: list[str] = []
-    for raw in edits:
-        if not isinstance(raw, dict):
-            continue
-        removed.append(_normalize_newlines(str(raw.get("oldString") or "")))
-        added.append(_normalize_newlines(str(raw.get("newString") or "")))
-    return "\n\n".join(removed), "\n\n".join(added)
-
-
-def _apply_multi_edit_preview(
-    file_text: str,
-    edits: list[object],
-) -> tuple[str | None, str | None]:
-    """Mirror the multi_edit tool over text; return (after, first_error)."""
-    text = file_text
-    for index, raw in enumerate(edits):
-        label = f"Edit {index + 1}"
-        if not isinstance(raw, dict):
-            return None, f"{label} is not an object."
-        old_raw = raw.get("oldString")
-        new_raw = raw.get("newString")
-        replace_all = raw.get("replaceAll", False)
-        if not isinstance(old_raw, str) or not isinstance(new_raw, str):
-            return None, f"{label} has a non-string oldString or newString."
-        if not isinstance(replace_all, bool):
-            return None, f"{label} has a non-boolean replaceAll."
-        old = _normalize_newlines(old_raw)
-        new = _normalize_newlines(new_raw)
-        if old == "":
-            return None, f"{label} has an empty oldString."
-        if old == new:
-            return None, f"{label} makes no change (oldString equals newString)."
-        count = text.count(old)
-        if count == 0:
-            return None, f"{label}: the requested text was not found in the current file."
-        if count > 1 and not replace_all:
-            return (
-                None,
-                f"{label}: the requested text appears {count} times; "
-                "the edit requires a unique match.",
-            )
-        text = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-    return text, None
-
-
-def _multi_edit_diff(
-    args: dict[str, object], workspace: Path, palette: Palette
-) -> tuple[ft.Control, list[ft.Control]]:
-    raw_edits = args.get("edits")
-    edits = raw_edits if isinstance(raw_edits, list) else []
-    path = args.get("path")
-    target = _resolve(path, workspace) if path else None
-    file_text = _read_text(target)
-    warnings: list[ft.Control] = []
-
-    if not edits:
-        warnings.append(_warning("No edits were supplied.", palette.yellow, palette))
-        return _mono("(no edits)", palette), warnings
-    if file_text is None:
-        warnings.append(
-            _warning(
-                "Could not read the target file; the diff shows the requested replacements only.",
-                palette.yellow,
-                palette,
-            )
-        )
-        left_text, right_text = _requested_multi_edit_text(edits)
-        left_label, right_label = "Requested text", "Replacements"
-    else:
-        after, error = _apply_multi_edit_preview(file_text or "", edits)
-        if error is not None or after is None:
-            warnings.append(
-                _warning(
-                    f"This call will fail: {error or 'an edit could not be applied'}.",
-                    palette.yellow,
-                    palette,
-                )
-            )
-            left_text, right_text = _requested_multi_edit_text(edits)
-            left_label, right_label = "Requested text", "Replacements"
-        else:
-            left_text = file_text or ""
-            right_text = after
-            count = len(edits)
-            left_label = "Current file"
-            right_label = f"After {count} edit{'s' if count != 1 else ''}"
-    diff = _side_by_side(
-        left_text,
-        right_text,
-        palette,
-        left_label=left_label,
-        right_label=right_label,
-    )
-    return diff, warnings
-
-
 def approval_content(
     palette: Palette,
     name: str,
@@ -641,11 +531,8 @@ def approval_content(
             _section("Raw arguments", _code_block(format_tool_args(args), palette), palette)
         )
         sections.append(_section("Diff", diff, palette))
-    elif name in ("edit", "multi_edit"):
-        if name == "edit":
-            diff, warnings = _edit_diff(args, workspace, palette)
-        else:
-            diff, warnings = _multi_edit_diff(args, workspace, palette)
+    elif name == "edit":
+        diff, warnings = _edit_diff(args, workspace, palette)
         sections.extend(warnings)
         sections.append(
             _section("Raw arguments", _code_block(format_tool_args(args), palette), palette)

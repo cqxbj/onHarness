@@ -40,10 +40,9 @@ def default_agent_profiles(
             max_steps=max_steps,
             approval=ApprovalMode.TRUST,
             description=(
-                "Trusted mode: all controlled tools, enabled MCP servers, "
-                "and shell commands run without asking unless a static shell "
-                "deny/confirm rule applies. File write tools remain restricted "
-                "to the workspace."
+                "Trusted mode: READ, WRITE, enabled MCP servers, and shell "
+                "commands run without asking unless a static shell deny/confirm "
+                "rule applies. File write tools remain restricted to the workspace."
             ),
         ),
         "confirm": AgentProfile(
@@ -51,9 +50,9 @@ def default_agent_profiles(
             max_steps=max_steps,
             approval=ApprovalMode.CONFIRM,
             description=(
-                "Default mode: all controlled tools (outside-workspace file "
-                "writes are denied) and enabled MCP servers run automatically; "
-                "shell commands ask for confirmation."
+                "Default mode: READ/WRITE tools (outside-workspace file writes "
+                "are denied) and enabled MCP servers run automatically; shell "
+                "commands ask for confirmation."
             ),
         ),
         "plan": AgentProfile(
@@ -61,8 +60,8 @@ def default_agent_profiles(
             max_steps=max_steps,
             approval=ApprovalMode.PLAN,
             description=(
-                "Read-only mode: only controlled read tools run freely; "
-                "writes, MCP calls, and shell commands are denied."
+                "Read-only mode: only READ tools run freely; WRITE and EXEC "
+                "tools (MCP calls and shell) are denied."
             ),
         ),
     }

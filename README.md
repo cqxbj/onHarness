@@ -66,10 +66,9 @@ for details.
 
 ## Features
 
-- **Agent loop & tools.** Streaming agent loop with controlled built-in tools
-  (files, web, checklist, tasks, skill, memory, MCP discovery, subagent) and
-  uncontrolled execution tools (`shell`, `mcp_call`).
-- **Modes & permissions.** `plan` (controlled read-only), `confirm` (built-in
+- **Agent loop & tools.** Streaming agent loop with built-in tools grouped by
+  purpose (`files`, `web`, `shell`, `mcp`, `context`, `agent`).
+- **Modes & permissions.** `plan` (`READ` only), `confirm` (`READ`/`WRITE`
   tools + enabled MCP servers run automatically; file writes stay in workspace;
   `shell` asks), and `trust` (runs without prompting unless a static shell
   deny/ask rule applies). Optional
@@ -90,8 +89,6 @@ Requires Python 3.11+.
 ```bash
 python -m pip install -r requirements.txt
 python src/main.py
-# Or install editable once to run `python -m on_desktop` / `on-desktop`:
-# python -m pip install -e .
 ```
 
 On first launch, open **Settings → Connection** to add a provider connection

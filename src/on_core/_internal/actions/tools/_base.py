@@ -11,7 +11,6 @@ from typing import Protocol
 from uuid import uuid4
 
 from ...primitives.tasks import TaskRegistry
-from ...state.checklist import ChecklistItemInternal
 from ...state.constants import MAX_OUTPUT_CHARS
 from ...state.types import ToolCapability
 
@@ -63,7 +62,6 @@ class SessionToolView:
     workspace: Path
     outputs_dir: Path
     apply_checklist: Callable[..., None]
-    current_checklist: Callable[[], tuple[ChecklistItemInternal, ...]]
     ask_user: Callable[[dict[str, object]], Awaitable[object]]
     run_subagent: Callable[..., Awaitable[str]]
     session_id: str = ""
@@ -91,11 +89,8 @@ class Tool:
     func: ToolFunc | None = None
     # True when func takes a keyword-only ``view: SessionToolView`` parameter.
     needs_view: bool = False
-    # True for tools implemented directly in Python with code-enforced
-    # boundaries (``actions/tools/controlled/``). Defaults to False (fail-closed)
-    # for uncontrolled tools such as ``shell`` and ``mcp_call``.
-    controlled: bool = False
-    # Risk class read by the permission decision engine (read / write / exec).
+    # Risk class read by the permission decision engine (READ / WRITE / EXEC).
+    # Defaults to EXEC (fail-closed): denied in plan, asks in confirm.
     capability: ToolCapability = ToolCapability.EXEC
     # True for tools gated by the session's web_search_enabled toggle.
     requires_web: bool = False

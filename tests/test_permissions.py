@@ -9,15 +9,15 @@ from pathlib import Path
 import pytest
 
 from on_core import Engine
-from on_core._internal.actions.tools.controlled.edit import EDIT_TOOL, WRITE_TOOL
-from on_core._internal.actions.tools.controlled.glob import GLOB_TOOL
-from on_core._internal.actions.tools.controlled.grep import GREP_TOOL
-from on_core._internal.actions.tools.controlled.mcp_list import MCP_LIST_TOOL
-from on_core._internal.actions.tools.controlled.memory_write import MEMORY_WRITE_TOOL
-from on_core._internal.actions.tools.controlled.read import READ_TOOL
-from on_core._internal.actions.tools.controlled.web_search import WEB_SEARCH_TOOL
-from on_core._internal.actions.tools.uncontrolled.mcp_call import MCP_CALL_TOOL
-from on_core._internal.actions.tools.uncontrolled.shell import SHELL_TOOL
+from on_core._internal.actions.tools.context.memory_write import MEMORY_WRITE_TOOL
+from on_core._internal.actions.tools.files.edit import EDIT_TOOL, WRITE_TOOL
+from on_core._internal.actions.tools.files.glob import GLOB_TOOL
+from on_core._internal.actions.tools.files.grep import GREP_TOOL
+from on_core._internal.actions.tools.files.read import READ_TOOL
+from on_core._internal.actions.tools.mcp.mcp_call import MCP_CALL_TOOL
+from on_core._internal.actions.tools.mcp.mcp_list import MCP_LIST_TOOL
+from on_core._internal.actions.tools.shell.shell import SHELL_TOOL
+from on_core._internal.actions.tools.web.web_search import WEB_SEARCH_TOOL
 from on_core._internal.guards.permissions import (
     compile_shell_rules,
     decide_permission,
@@ -106,7 +106,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
         if mode is not ApprovalMode.PLAN:
             assert dec_out.stage == "workspace_gate"
 
-    # memory_write (controlled): plan DENY, confirm and trust ALLOW for both scopes.
+    # memory_write (WRITE without path_args): plan DENY, confirm and trust ALLOW for both scopes.
     mem_proj = decide_permission(
         MEMORY_WRITE_TOOL,
         {"action": "create", "scope": "project"},
@@ -121,7 +121,7 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
         mode=ApprovalMode.CONFIRM,
     )
     assert mem_confirm.result is ToolPermission.ALLOW
-    assert mem_confirm.rule_id == "default.controlled"
+    assert mem_confirm.rule_id == "default.write"
     assert (
         decide_permission(
             MEMORY_WRITE_TOOL,
@@ -141,10 +141,11 @@ def test_mode_matrix_read_write_exec(tmp_path: Path) -> None:
         is ToolPermission.ALLOW
     )
 
-    # shell always asks in confirm mode, even when workdir is inside workspace.
+    # shell always asks in confirm mode and exposes no workdir argument.
+    assert "workdir" not in SHELL_TOOL.parameters["properties"]
     shell_confirm = decide_permission(
         SHELL_TOOL,
-        {"command": "pytest -q", "workdir": str(ws)},
+        {"command": "pytest -q"},
         workspace=ws,
         mode=ApprovalMode.CONFIRM,
     )
@@ -271,12 +272,10 @@ def test_session_allow_key_scopes_exec_and_skips_file_writes(tmp_path: Path) -> 
         is ToolPermission.DENY
     )
 
-    # Shell allows are scoped to workdir + exact trimmed command.
-    shell_key = session_allow_key(SHELL_TOOL, {"command": " pytest -q ", "workdir": str(ws)}, ws)
+    # Shell allows are scoped to workspace + exact trimmed command.
+    shell_key = session_allow_key(SHELL_TOOL, {"command": " pytest -q "}, ws)
     assert shell_key == ("shell", f"{ws.resolve().as_posix()}::pytest -q")
-    other_key = session_allow_key(
-        SHELL_TOOL, {"command": "pytest -q", "workdir": str(tmp_path)}, ws
-    )
+    other_key = session_allow_key(SHELL_TOOL, {"command": "pytest -q"}, tmp_path)
     assert other_key != shell_key
 
     # mcp_call runs automatically for enabled servers so it never uses session allows.
@@ -396,20 +395,19 @@ async def test_engine_preview_and_mcp_ignores_legacy_auto_approve(
         assert not hasattr(servers[0], "auto_approve")
 
 
-def test_plan_and_confirm_require_controlled_flag_for_read_allow(tmp_path: Path) -> None:
+def test_exec_tool_is_fail_closed_in_plan_and_confirm(tmp_path: Path) -> None:
     from dataclasses import replace
 
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    uncontrolled_read = replace(
+    custom_exec = replace(
         MCP_CALL_TOOL,
-        name="custom_uncontrolled",
-        capability=ToolCapability.READ,
-        controlled=False,
+        name="custom_exec",
+        capability=ToolCapability.EXEC,
     )
     plan_decision = decide_permission(
-        uncontrolled_read,
+        custom_exec,
         {"server": "srv", "tool": "ping"},
         workspace=ws,
         mode=ApprovalMode.PLAN,
@@ -419,12 +417,13 @@ def test_plan_and_confirm_require_controlled_flag_for_read_allow(tmp_path: Path)
     assert plan_decision.rule_id == "mode.plan_readonly"
 
     confirm_decision = decide_permission(
-        uncontrolled_read,
+        custom_exec,
         {"server": "srv", "tool": "ping"},
         workspace=ws,
         mode=ApprovalMode.CONFIRM,
     )
     assert confirm_decision.result is ToolPermission.CONFIRM
+    assert confirm_decision.rule_id == "default.exec"
 
     assert (
         decide_permission(

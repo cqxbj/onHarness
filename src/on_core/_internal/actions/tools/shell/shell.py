@@ -8,8 +8,8 @@ paths are bound into the per-session tool function.
 from __future__ import annotations
 
 from ....state.types import ToolCapability
-from .._base import SessionToolView, Tool, ToolMode, absolute_path, spill_file_path
-from ._shell.executor import ShellResult, run_local_shell
+from .._base import SessionToolView, Tool, ToolMode, spill_file_path
+from ._executor import ShellResult, run_local_shell
 
 SHELL_TIMEOUT_MS = 120_000
 SHELL_TIMEOUT_MAX_MS = 600_000
@@ -81,11 +81,9 @@ def _short_command(command: str) -> str:
     return single if len(single) <= _JOB_LABEL_LIMIT else single[: _JOB_LABEL_LIMIT - 1] + "…"
 
 
-def _validate_shell_args(command: object, workdir: object, mode: object) -> None:
+def _validate_shell_args(command: object, mode: object) -> None:
     if not isinstance(command, str):
         raise ValueError("command must be a string")
-    if workdir is not None:
-        absolute_path(workdir)
     if not isinstance(mode, str) or mode not in _SHELL_MODES:
         choices = ", ".join(item.value for item in _SHELL_MODES)
         raise ValueError(f"mode must be one of: {choices}")
@@ -93,7 +91,6 @@ def _validate_shell_args(command: object, workdir: object, mode: object) -> None
 
 async def run_shell(
     command: str,
-    workdir: str | None = None,
     timeout: int = SHELL_TIMEOUT_MS,
     mode: str = "serial",
     *,
@@ -108,8 +105,8 @@ async def run_shell(
       * ``"background"``: detach as a session background task, return its task id
         immediately, and deliver the result automatically when finished.
     """
-    _validate_shell_args(command, workdir, mode)
-    cwd = absolute_path(workdir) if workdir is not None else view.workspace
+    _validate_shell_args(command, mode)
+    cwd = view.workspace
     if not cwd.is_dir():
         raise NotADirectoryError(f"Working directory does not exist: {cwd}")
     timeout_seconds = _shell_timeout_seconds(timeout)
@@ -143,8 +140,8 @@ async def run_shell(
         return (
             f"Started background task {task.id} (shell, timeout {timeout_ms} ms): "
             f"{_short_command(command)}\n"
-            f'It will report automatically when finished; use tasks(id="{task.id}") '
-            f'to check or tasks(id="{task.id}", cancel=true) to cancel.'
+            f'It will report automatically when finished; use manage_tasks(id="{task.id}") '
+            f'to check or manage_tasks(id="{task.id}", cancel=true) to cancel.'
         )
 
     _result, formatted = await _exec()
@@ -156,16 +153,8 @@ SHELL_TOOL_NAME = "shell"
 SHELL_TOOL = Tool(
     name=SHELL_TOOL_NAME,
     description=(
-        "Run a shell command in the local shell and return output. Use "
-        "absolute paths. Prefer dedicated tools; use for tests, builds, git, "
-        "package managers, etc. `workdir` (default workspace) avoids `cd`; "
-        f"`timeout` is ms (default {SHELL_TIMEOUT_MS}, max "
-        f"{SHELL_TIMEOUT_MAX_MS}). Choose one `mode`: 'serial' (default, wait "
-        "in order), 'parallel' (run with other parallel calls in this reply "
-        "and wait for the batch — only for independent commands not sharing "
-        "files, ports, or caches), or 'background' (return a task id "
-        "immediately; result reports back automatically, or inspect/cancel "
-        "with `tasks`)."
+        "Run a local shell command (tests, builds, git, package managers). "
+        "Use absolute paths; prefer dedicated tools."
     ),
     parameters={
         "type": "object",
@@ -173,23 +162,14 @@ SHELL_TOOL = Tool(
             "command": {
                 "type": "string",
                 "minLength": 1,
-                "description": (
-                    "Command to execute; use workdir instead of 'cd' and "
-                    "absolute paths for files you create, modify, or delete."
-                ),
-            },
-            "workdir": {
-                "type": "string",
-                "description": (
-                    "Absolute working directory (default workspace); preferred over cd."
-                ),
+                "description": "Shell command to execute (runs in cwd).",
             },
             "timeout": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": SHELL_TIMEOUT_MAX_MS,
                 "description": (
-                    f"Timeout in ms (default {SHELL_TIMEOUT_MS}, max {SHELL_TIMEOUT_MAX_MS})"
+                    f"Timeout ms (default {SHELL_TIMEOUT_MS}, max {SHELL_TIMEOUT_MAX_MS})."
                 ),
             },
             "mode": {
@@ -197,9 +177,8 @@ SHELL_TOOL = Tool(
                 "enum": [item.value for item in _SHELL_MODES],
                 "default": ToolMode.SERIAL.value,
                 "description": (
-                    "Execution mode: 'serial' (default), 'parallel' (same-reply "
-                    "batch, waits for all), or 'background' (non-blocking task, "
-                    "auto-reports on finish; check/cancel via `tasks`)."
+                    "'serial' (default), 'parallel' (independent batch), or "
+                    "'background' (returns task id; auto-reports)."
                 ),
             },
         },
@@ -208,6 +187,5 @@ SHELL_TOOL = Tool(
     func=run_shell,
     needs_view=True,
     capability=ToolCapability.EXEC,
-    path_args=("workdir",),
     modes=_SHELL_MODES,
 )

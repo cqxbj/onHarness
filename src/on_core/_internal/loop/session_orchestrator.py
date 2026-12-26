@@ -404,7 +404,6 @@ class SessionOrchestrator:
             workspace=self.workspace,
             outputs_dir=self.outputs_dir,
             apply_checklist=self.apply_checklist,
-            current_checklist=self.current_checklist,
             ask_user=self.ask_user,
             run_subagent=self.run_subagent,
             mcp_manager=self._env.mcp_manager if self.parent_id is None else None,
@@ -773,7 +772,7 @@ class SessionOrchestrator:
                 else:
                     entry.completion.set_result(value)
 
-        # Already pulled via tasks(id) or cleared before this batch ran.
+        # Already pulled via manage_tasks(id) or cleared before this batch ran.
         if not claimed:
             return _resolve
 
@@ -1252,10 +1251,6 @@ class SessionOrchestrator:
             return
         self._checklist = normalized
         self._notify_checklist()
-
-    def current_checklist(self) -> tuple[ChecklistItemInternal, ...]:
-        """Return the current step checklist for incremental updates."""
-        return self._checklist
 
     def _notify_checklist(self) -> None:
         self._bridge.emit(

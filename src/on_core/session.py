@@ -438,14 +438,14 @@ class Session:
         A running turn keeps the profile it started with; the next turn uses
         the new profile. Built-in modes (default ``"confirm"``):
 
-        - ``"plan"``: read-only mode (only controlled read tools run; writes,
-          MCP calls, and shell commands are denied).
-        - ``"confirm"``: controlled tools (file writes stay in workspace) and
-          enabled MCP servers run automatically; shell commands ask via
-          ``on_confirm`` (denied when unbound).
-        - ``"trust"``: controlled tools, enabled MCP servers, and shell commands
-          run without prompting; outside-workspace file writes remain denied and
-          ``permissions.json`` shell ``deny``/``confirm`` rules still apply.
+        - ``"plan"``: read-only mode (only ``READ`` tools run; ``WRITE`` and
+          ``EXEC`` tools are denied).
+        - ``"confirm"``: ``READ``/``WRITE`` tools (file writes stay in
+          workspace) and enabled MCP servers run automatically; shell commands
+          ask via ``on_confirm`` (denied when unbound).
+        - ``"trust"``: all tools run without prompting; outside-workspace file
+          writes remain denied and ``permissions.json`` shell ``deny``/``confirm``
+          rules still apply.
 
         Args:
             agent_name: Mode name (built-ins: ``"plan"``, ``"confirm"``,

@@ -17,7 +17,7 @@ from urllib.parse import SplitResult, urldefrag, urljoin, urlsplit
 
 import httpx
 
-from .extract import html_to_markdown
+from ._extract import html_to_markdown
 
 CONNECT_TIMEOUT_SECONDS = 5.0
 READ_TIMEOUT_SECONDS = 20.0

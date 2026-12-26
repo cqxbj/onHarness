@@ -90,16 +90,6 @@ def tool_summary(name: str, args: dict[str, Any]) -> str:
         removed = _line_count(str(args.get("oldString") or ""))
         added = _line_count(str(args.get("newString") or ""))
         return f"{path_text} · −{removed} +{added}"
-    if name == "multi_edit":
-        raw_edits = args.get("edits")
-        edits = raw_edits if isinstance(raw_edits, list) else []
-        valid = [item for item in edits if isinstance(item, dict)]
-        removed = sum(_line_count(str(item.get("oldString") or "")) for item in valid)
-        added = sum(_line_count(str(item.get("newString") or "")) for item in valid)
-        count = len(edits)
-        label = f"{count} edit{'s' if count != 1 else ''}"
-        counts = f"−{removed} +{added}"
-        return f"{path_text} · {label} · {counts}" if path_text else f"{label} · {counts}"
     if name in ("glob", "grep"):
         pattern = truncate(str(args.get("pattern") or ""), 42)
         return f'"{pattern}" · {path_text}'
@@ -132,25 +122,7 @@ def tool_summary(name: str, args: dict[str, Any]) -> str:
             )
             label = f"{total} item{'s' if total != 1 else ''} · {completed}/{total} completed"
             return f"{label} · {truncate(active, 36)}" if active else label
-        parts: list[str] = []
-        updates = args.get("updates")
-        if isinstance(updates, list) and updates:
-            completed = sum(
-                1
-                for item in updates
-                if isinstance(item, dict) and item.get("status") == "completed"
-            )
-            label = f"update {len(updates)} item{'s' if len(updates) != 1 else ''}"
-            if completed:
-                label += f" · {completed} completed"
-            parts.append(label)
-        added = args.get("add")
-        if isinstance(added, list) and added:
-            parts.append(f"add {len(added)}")
-        removed = args.get("remove")
-        if isinstance(removed, list) and removed:
-            parts.append(f"remove {len(removed)}")
-        return " · ".join(parts) if parts else format_args(args)
+        return format_args(args)
     return format_args(args)
 
 
@@ -310,13 +282,13 @@ def activity_headline(activity: ActivitySnapshot) -> tuple[str, str]:
         path = activity.stream_path
         if tool == "write":
             label = f"Writing {path or 'file'}"
-        elif tool in ("edit", "multi_edit"):
+        elif tool == "edit":
             label = f"Editing {path or 'file'}"
         else:
             label = f"Preparing {tool}" + (f" {path}" if path else "")
         detail = (
             format_bytes(activity.stream_chars)
-            if tool in ("write", "edit", "multi_edit") and activity.stream_chars
+            if tool in ("write", "edit") and activity.stream_chars
             else ""
         )
         return label, detail

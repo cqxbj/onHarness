@@ -59,7 +59,7 @@ def _tool_visual(name: str, palette: Palette) -> tuple[ft.IconData, str, str]:
             palette.yellow,
             ft.Colors.with_opacity(0.13, palette.yellow),
         )
-    if name in ("write", "edit", "multi_edit"):
+    if name in ("write", "edit"):
         return (
             ft.Icons.EDIT_NOTE_ROUNDED,
             palette.accent,
@@ -420,9 +420,6 @@ def _diff_pane(
     )
 
 
-_MULTI_EDIT_CARD_LIMIT = 3
-
-
 def _edit_pair_panes(
     removed: str,
     added: str,
@@ -449,55 +446,6 @@ def _edit_pair_panes(
     ]
 
 
-def _multi_edit_preview(
-    call: ToolCall,
-    palette: Palette,
-    preview_chars: int | None,
-) -> ft.Control | None:
-    raw_edits = call.args.get("edits")
-    if not isinstance(raw_edits, list) or not raw_edits:
-        return None
-    blocks: list[ft.Control] = []
-    for index, item in enumerate(raw_edits):
-        if not isinstance(item, dict):
-            continue
-        removed = str(item.get("oldString") or "")
-        added = str(item.get("newString") or "")
-        if not removed and not added:
-            continue
-        row = ft.Row(
-            _edit_pair_panes(removed, added, palette, preview_chars),
-            spacing=8,
-            vertical_alignment=ft.CrossAxisAlignment.START,
-        )
-        if len(raw_edits) > 1:
-            label = ft.Text(
-                f"Edit {index + 1}",
-                size=palette.fs(10.5),
-                weight=ft.FontWeight.W_600,
-                color=palette.text_tertiary,
-                font_family=MONO_FONT,
-            )
-            blocks.append(ft.Column([label, row], spacing=4, tight=True))
-        else:
-            blocks.append(row)
-        if preview_chars is not None and len(blocks) >= _MULTI_EDIT_CARD_LIMIT:
-            remaining = len(raw_edits) - index - 1
-            if remaining > 0:
-                blocks.append(
-                    ft.Text(
-                        f"… {remaining} more edit{'s' if remaining != 1 else ''} — open details",
-                        size=palette.fs(11),
-                        color=palette.text_tertiary,
-                        style=mono_style(palette, size=11, color=palette.text_tertiary),
-                    )
-                )
-            break
-    if not blocks:
-        return None
-    return ft.Column(blocks, spacing=10, tight=True)
-
-
 def _change_preview(
     call: ToolCall,
     palette: Palette,
@@ -505,15 +453,7 @@ def _change_preview(
     preview_chars: int | None,
     inset: bool = True,
 ) -> ft.Control | None:
-    """Change preview for write/edit/multi_edit cards."""
-    if call.name == "multi_edit":
-        preview = _multi_edit_preview(call, palette, preview_chars)
-        if preview is None:
-            return None
-        container = ft.Container(content=preview)
-        if inset:
-            container.margin = ft.Margin.only(left=34, top=2)
-        return container
+    """Change preview for write/edit cards."""
     if call.name == "write":
         removed = ""
         added = str(call.args.get("content") or "")

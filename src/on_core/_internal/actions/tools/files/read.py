@@ -178,37 +178,31 @@ def _read_directory(target: Path, offset: int, limit: int) -> str:
 READ_TOOL = Tool(
     name="read",
     description=(
-        "Read-only. Use to inspect a known file path or list a directory "
-        "(non-recursive; may read outside cwd, including spill files). Formats "
-        "files as `line: content`; offset/limit page large inputs (default "
-        f"starts at 1, max {READ_DEFAULT_LIMIT} lines/entries). Prefer over "
-        "shell cat/head/tail/ls."
+        "Inspect a file (`line: content`) or list a directory (non-recursive; "
+        "may read outside cwd). Prefer over shell cat/head/tail/ls."
     ),
     parameters={
         "type": "object",
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Absolute file or directory path",
+                "description": "Absolute file or directory path.",
             },
             "offset": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "1-based start line/entry (default 1)",
+                "description": "1-based start line/entry (default 1).",
             },
             "limit": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": READ_MAX_LIMIT,
-                "description": (
-                    f"Max lines/entries (default {READ_DEFAULT_LIMIT}, max {READ_MAX_LIMIT})"
-                ),
+                "description": f"Max items (default {READ_DEFAULT_LIMIT}, max {READ_MAX_LIMIT}).",
             },
         },
         "required": ["path"],
     },
     func=run_read,
-    controlled=True,
     capability=ToolCapability.READ,
     modes=(ToolMode.PARALLEL,),
     path_args=("path",),

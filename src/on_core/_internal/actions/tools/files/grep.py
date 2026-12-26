@@ -257,11 +257,8 @@ async def run_grep(
 GREP_TOOL = Tool(
     name="grep",
     description=(
-        "Read-only. Use to search text or code patterns inside files (use glob "
-        "to find filenames). Returns `Line N: text` grouped by file. `pattern` "
-        "is regex unless `literal=true`; `include` filters names, "
-        "`caseSensitive` controls case, `limit` caps matches. Binary/unreadable "
-        "files and lines over the cap are reported. Prefer over shell grep/rg."
+        "Search text inside files; returns `Line N: text` grouped by file. "
+        "Prefer over shell grep/rg."
     ),
     parameters={
         "type": "object",
@@ -269,36 +266,33 @@ GREP_TOOL = Tool(
             "pattern": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Regular expression or literal text",
+                "description": "Regex or literal text.",
             },
             "path": {
                 "type": "string",
-                "description": "Absolute file/directory to search",
+                "description": "Absolute file or directory.",
             },
             "include": {
                 "type": "string",
-                "description": (
-                    "Only files whose name matches this glob (e.g. *.py, *.{ts,tsx})"
-                ),
+                "description": "Filename glob filter (e.g. *.py, *.{ts,tsx}).",
             },
             "literal": {
                 "type": "boolean",
-                "description": "Treat pattern as plain text, not regex (default false)",
+                "description": "Plain-text match instead of regex (default false).",
             },
             "caseSensitive": {
                 "type": "boolean",
-                "description": "Use case-sensitive matching (default true)",
+                "description": "Case-sensitive (default true).",
             },
             "limit": {
                 "type": "integer",
                 "minimum": 1,
-                "description": f"Max matching lines (default {GREP_DEFAULT_LIMIT})",
+                "description": f"Max matches (default {GREP_DEFAULT_LIMIT}).",
             },
         },
         "required": ["pattern", "path"],
     },
     func=run_grep,
-    controlled=True,
     capability=ToolCapability.READ,
     modes=(ToolMode.PARALLEL,),
     path_args=("path",),

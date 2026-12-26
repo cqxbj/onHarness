@@ -118,7 +118,7 @@ src/
       loop/                   # [Rank 5] 流程与编排（session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge）
       guards/                 # [Rank 4] 极简安全护栏（permissions / permissions_store / hooks）
       input/                  # [Rank 3] 输入解析与模型上下文组装（commands / messages / tool_schemas / prompt / agent）
-      actions/                # [Rank 2] 能力与动作（tools/controlled · tools/uncontrolled · mcp 外部工具，与 model 平级独立）
+      actions/                # [Rank 2] 能力与动作（tools/{files,web,shell,mcp,context,agent} · mcp 外部工具，与 model 平级独立）
       model/                  # [Rank 2] 无状态模型适配（llm，与 actions 平级独立）
       state/                  # [Rank 1] 业务状态与共享契约（config / memory / skills / checklist / constants / types）
       primitives/             # [Rank 0] 无业务底层原语（persistence / shell_env / sandbox / tasks，只依赖标准库）
@@ -248,7 +248,7 @@ Messages
 **核心理念：对应第 0 章三部件中的 `Tool` 与第 1 章 ReAct 的 `Act → Observe` 环节（第 2 章第 4 步）——Tool Use 与 MCP 让只有“嘴”的模型安全地长出能交互的“手脚”，且与 `input/` 和 `model/` 彻底独立。**
 
 - **Tool Use（函数调用）的两半协作**：模型自己并不知道“你此刻在不在上海、今天上海下不下雨”，更没法自己建桌面文件。每个内置工具在 `actions/tools/*.py` 的同一个文件里同时定义“**给上下文看的说明书**（名称、用途、JSON Schema 参数）”和“**留在本机的真实实现**”：上层 `input/tool_schemas.py` 读取它的说明书交给模型；模型推理后发出结构化 **`tool call`**（例如 `查天气(城市="上海")` 或 `写文件(路径="plan.md")`）；`loop/tool_dispatch.py` 过完安全护栏后再调用它的本地实现，把真实输出写回 `Messages` 作为观察结果。
-- **三类内置能力**：除了本地读写、命令执行、按需网页检索以及读写 `state/` 资源的记忆/技能工具（`memory_search` / `memory_write` / `skill` 直接向下调 `state/`，完全不依赖 `input/`），Agent 还需要两类关键协作工具——**主动向人澄清（`ask_user`）**（比如第 2 轮重排雨天计划时拿不准你的偏重，弹窗提供“安静独立咖啡馆 + 独立书店 / 地铁直达商场内咖啡 + 室内艺术展（全程不淋雨）”两个选项确认，避免瞎安排）与**显式任务清单（`checklist`）**（面对“定位查天气 → 筛静安咖啡店 → 查附近室内展/书店并排时间线 → 保存 `plan.md`”这类多步任务时把计划外化记录，防漏步骤）。耗时的 `shell` 与 `subagent` 还支持 `mode="background"` 经 `primitives/tasks.py` 后台执行，并由 `tasks` 工具查询或取消。
+- **三类内置能力**：除了本地读写、命令执行、按需网页检索以及读写 `state/` 资源的记忆/技能工具（`memory_search` / `memory_write` / `skill` 直接向下调 `state/`，完全不依赖 `input/`），Agent 还需要两类关键协作工具——**主动向人澄清（`ask_user`）**（比如第 2 轮重排雨天计划时拿不准你的偏重，弹窗提供“安静独立咖啡馆 + 独立书店 / 地铁直达商场内咖啡 + 室内艺术展（全程不淋雨）”两个选项确认，避免瞎安排）与**显式任务清单（`checklist`）**（面对“定位查天气 → 筛静安咖啡店 → 查附近室内展/书店并排时间线 → 保存 `plan.md`”这类多步任务时把计划外化记录，防漏步骤）。耗时的 `shell` 与 `subagent` 还支持 `mode="background"` 经 `primitives/tasks.py` 后台执行，并由 `manage_tasks` 工具查询或取消。
 - **最小权限视图**：工具层刻意拿不到整个会话运行时，只能通过一个窄接口拿到工作区路径和必要回调，从结构上防止某个查询或文件工具越权篡改会话核心状态。
 - **MCP（Model Context Protocol）与稳定工具集**：城市定位、实时气象站、地图导航与同城展演口碑往往来自外部扩展服务，MCP 就是接入它们的“通用外设接口”（配置读写走 `primitives/persistence.py`），无需改内核代码。但外部服务提供的接口常有几十上百个且会动态变化——正如前文所说，工具说明书在模型底层也是上下文前缀的一部分，如果全展开塞进工具声明列表，每次变动就算对话消息一字未改，也会连带打碎整段 **Prompt Cache**。因此内核只向模型暴露两个永远不变的元工具：`mcp_list`（按需查询有哪些定位、天气、地图或展演工具）与 `mcp_call`（按名调用），既保证无限扩展，又保住前缀缓存稳定（只读规划模式下禁用）。
 
@@ -290,7 +290,7 @@ Messages
 
 **第一次打开仓库，按这 3 步上手最省力：**
 
-1. **先跑起来体验**：运行 `python src/main.py`（或 `pip install -e .` 后用 `python -m on_desktop`）发一句话，直观感受流式输出、确认弹窗和模型切换。
+1. **先跑起来体验**：运行 `python src/main.py` 发一句话，直观感受流式输出、确认弹窗和模型切换。
 2. **顺着第 2 章看 3 个核心文件**：先看应用入口 [src/on_core/engine.py](src/on_core/engine.py)，再看单会话入口 [src/on_core/session.py](src/on_core/session.py)，最后看 ReAct 主循环 [src/on_core/_internal/loop/turn.py](src/on_core/_internal/loop/turn.py)。
 3. **改完跑一次检查**：`bash tests/run.sh all`（第 3 章的 7 层单向依赖边界由 `tests/test_architecture.py` 和 `tests/test_boundaries.py` 自动守护）。
 

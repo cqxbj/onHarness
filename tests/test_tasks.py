@@ -12,8 +12,8 @@ import pytest
 
 from on_core import Engine, events, views
 from on_core._internal.actions.tools import SUBAGENT_TOOLS
-from on_core._internal.actions.tools.controlled.tasks import run_tasks
-from on_core._internal.actions.tools.uncontrolled.shell import run_shell
+from on_core._internal.actions.tools.agent.manage_tasks import manage_tasks
+from on_core._internal.actions.tools.shell.shell import run_shell
 from on_core._internal.loop.queue import QueuedInput, TurnQueue
 from on_core._internal.primitives.tasks import TaskRegistry, TaskResult
 
@@ -370,7 +370,7 @@ async def test_subagent_background_pull_before_push_skips_duplicate_turn(tmp_pat
                     "id": "call-tasks",
                     "type": "function",
                     "function": {
-                        "name": "tasks",
+                        "name": "manage_tasks",
                         "arguments": json.dumps({"id": "t1"}),
                     },
                 }
@@ -440,7 +440,7 @@ async def test_shell_background_mode_cancel_and_stop_turn_isolation(tmp_path: Pa
         await session.start()
         try:
             # Child toolset never gets tasks or subagent tools.
-            assert all(tool.name not in ("tasks", "subagent") for tool in SUBAGENT_TOOLS)
+            assert all(tool.name not in ("manage_tasks", "subagent") for tool in SUBAGENT_TOOLS)
 
             view = runtime.tool_view()
             started = await run_shell(
@@ -457,15 +457,15 @@ async def test_shell_background_mode_cancel_and_stop_turn_isolation(tmp_path: Pa
             assert "background_tasks (1 active):" in runtime._render_agent_status()
             assert "t1 [shell] running:" in runtime._render_agent_status()
 
-            listed = await run_tasks(view=view)
+            listed = await manage_tasks(view=view)
             assert "t1 [shell] running" in listed
-            checked = await run_tasks(id="t1", view=view)
+            checked = await manage_tasks(id="t1", view=view)
             assert "still running" in checked
 
-            assert "Error:" in await run_tasks(cancel=True, view=view)
-            assert "Error:" in await run_tasks(id="t999", view=view)
+            assert "Error:" in await manage_tasks(cancel=True, view=view)
+            assert "Error:" in await manage_tasks(id="t999", view=view)
 
-            cancelled = await run_tasks(id="t1", cancel=True, view=view)
+            cancelled = await manage_tasks(id="t1", cancel=True, view=view)
             assert "Cancelled background task t1" in cancelled
             assert session.snapshot().tasks == ()
             assert "background_tasks" not in runtime._render_agent_status()

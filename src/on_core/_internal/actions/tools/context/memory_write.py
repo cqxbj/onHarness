@@ -10,7 +10,7 @@ from ....state.constants import (
 )
 from ....state.memory import MemoryKind, format_memory_entry
 from ....state.types import ToolCapability
-from .._base import SessionToolView, Tool
+from .._base import SessionToolView, Tool, ToolMode
 
 MEMORY_WRITE_TOOL_NAME = "memory_write"
 
@@ -87,13 +87,9 @@ async def memory_write(
 MEMORY_WRITE_TOOL = Tool(
     name=MEMORY_WRITE_TOOL_NAME,
     description=(
-        "Create, update, or delete a long-term memory (`user` = all sessions, "
-        "`project` = this workspace). Use sparingly: save lasting user-stated "
-        "or confirmed preferences, facts, or decisions (or explicit "
-        "remember/forget requests), not tool/file/web output, secrets, "
-        "transient progress, or AGENTS.md/skill content. Consolidate before "
-        "writing and prefer updating or deleting stale entries; changes appear "
-        "in `memory_search`, not the startup snapshot."
+        "Create, update, or delete a long-term memory. Use sparingly: save "
+        "lasting user-stated preferences/facts/decisions, not tool/web output, "
+        "secrets, temp progress, or AGENTS.md/skill content."
     ),
     parameters={
         "type": "object",
@@ -101,38 +97,26 @@ MEMORY_WRITE_TOOL = Tool(
             "action": {
                 "type": "string",
                 "enum": ["create", "update", "delete"],
-                "description": "Memory operation.",
             },
             "scope": {
                 "type": "string",
                 "enum": ["user", "project"],
-                "description": (
-                    "Required on create: 'user' = all sessions; 'project' = "
-                    "this workspace's sessions. Not allowed on update/delete."
-                ),
+                "description": "Create only: 'user' (all sessions) or 'project' (cwd).",
             },
             "id": {
                 "type": "string",
-                "description": (
-                    "Existing memory id (update/delete only)."
-                ),
+                "description": "Update/delete only.",
             },
             "content": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": MEMORY_CONTENT_MAX_CHARS,
-                "description": (
-                    "Concise self-contained single-line memory "
-                    f"(max {MEMORY_CONTENT_MAX_CHARS} chars); required for "
-                    "create, optional for update."
-                ),
+                "description": f"Single-line memory (max {MEMORY_CONTENT_MAX_CHARS} chars).",
             },
             "kind": {
                 "type": "string",
                 "enum": [kind.value for kind in MemoryKind],
-                "description": (
-                    "Category: preference, fact, or decision (default fact on create)."
-                ),
+                "description": "Default 'fact' on create.",
             },
             "tags": {
                 "type": "array",
@@ -141,16 +125,13 @@ MEMORY_WRITE_TOOL = Tool(
                     "type": "string",
                     "maxLength": MEMORY_TAG_MAX_CHARS,
                 },
-                "description": (
-                    "Optional short tags "
-                    f"(max {MEMORY_TAGS_MAX}, each max {MEMORY_TAG_MAX_CHARS} chars)."
-                ),
+                "description": f"Max {MEMORY_TAGS_MAX} tags.",
             },
         },
         "required": ["action"],
     },
     func=memory_write,
     needs_view=True,
-    controlled=True,
     capability=ToolCapability.WRITE,
+    modes=(ToolMode.SERIAL,),
 )

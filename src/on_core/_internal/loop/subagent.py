@@ -95,7 +95,7 @@ async def run_subagent_session(
     if not registry.can_start():
         raise RuntimeError(
             f"background task limit reached ({registry.max_running} running); "
-            "wait for a task to finish or cancel one with tasks(id=..., cancel=true)"
+            "wait for a task to finish or cancel one with manage_tasks(id=..., cancel=true)"
         )
     label = _short_label(description, prompt)
     child = _prepare_child(parent, name)
@@ -121,6 +121,6 @@ async def run_subagent_session(
         raise
     return (
         f"Started background task {task.id} (subagent/{name}): {label}\n"
-        f'It will report automatically when finished; use tasks(id="{task.id}") '
-        f'to check or tasks(id="{task.id}", cancel=true) to cancel.'
+        f'It will report automatically when finished; use manage_tasks(id="{task.id}") '
+        f'to check or manage_tasks(id="{task.id}", cancel=true) to cancel.'
     )

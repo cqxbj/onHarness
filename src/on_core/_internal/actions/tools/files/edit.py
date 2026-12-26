@@ -6,7 +6,7 @@ import asyncio
 import os
 
 from ....state.types import ToolCapability
-from .._base import Tool, absolute_path
+from .._base import Tool, ToolMode, absolute_path
 from ._line_endings import detect_newline, normalize_newlines, restore_newlines
 
 # ---- edit -----------------------------------------------------------------
@@ -74,36 +74,34 @@ async def run_edit(
 EDIT_TOOL = Tool(
     name="edit",
     description=(
-        "Use for one targeted replacement in an existing file inside cwd "
-        "(prefer multi_edit for several edits in the same file). `oldString` "
-        "must be unique unless `replaceAll=true`; exclude line-number prefixes "
-        "from read output. Prefer over shell sed/awk."
+        "Replace exact text in an existing file inside cwd. Exclude "
+        "line-number prefixes from read output. Prefer over shell sed/awk."
     ),
     parameters={
         "type": "object",
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Absolute file path to edit",
+                "description": "Absolute file path.",
             },
             "oldString": {
                 "type": "string",
-                "description": "Exact text to find and replace",
+                "description": "Exact text to replace (unique unless replaceAll=true).",
             },
             "newString": {
                 "type": "string",
-                "description": "Replacement text (must differ from oldString)",
+                "description": "Replacement text (must differ).",
             },
             "replaceAll": {
                 "type": "boolean",
-                "description": "Replace every match (default false; otherwise must be unique)",
+                "description": "Replace every match (default false).",
             },
         },
         "required": ["path", "oldString", "newString"],
     },
     func=run_edit,
-    controlled=True,
     capability=ToolCapability.WRITE,
+    modes=(ToolMode.SERIAL,),
     path_args=("path",),
 )
 
@@ -152,9 +150,8 @@ async def run_write(path: str, content: str) -> str:
 WRITE_TOOL = Tool(
     name="write",
     description=(
-        "Use to create a new file or intentionally replace an entire file "
-        "inside cwd (creates parent dirs; prefer edit/multi_edit for partial "
-        "changes). Prefer over shell echo/cat heredoc."
+        "Create or overwrite a file inside cwd (creates parent dirs). "
+        "Prefer edit for partial changes."
     ),
     parameters={
         "type": "object",
@@ -168,7 +165,7 @@ WRITE_TOOL = Tool(
         "required": ["path", "content"],
     },
     func=run_write,
-    controlled=True,
     capability=ToolCapability.WRITE,
+    modes=(ToolMode.SERIAL,),
     path_args=("path",),
 )

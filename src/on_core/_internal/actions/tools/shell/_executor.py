@@ -30,8 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from .....primitives.sandbox import wrap_command, wrap_windows_shell
-from .....primitives.shell_env import shell_environment
+from ....primitives.sandbox import wrap_command, wrap_windows_shell
+from ....primitives.shell_env import shell_environment
 
 # Bound taskkill cleanup so a wedged process tree cannot stall the turn.
 _TASKKILL_TIMEOUT_S = 5.0

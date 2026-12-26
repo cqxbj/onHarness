@@ -39,29 +39,18 @@ async def list_mcp_tools(
 MCP_LIST_TOOL = Tool(
     name=MCP_LIST_TOOL_NAME,
     description=(
-        "Read-only. List connected MCP servers and inspect tools + input JSON "
-        "schemas. Call before mcp_call for exact names and required arguments."
+        "List connected MCP servers, tools, and schemas. Call before mcp_call."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "server": {
-                "type": "string",
-                "description": "Optional MCP server to inspect.",
-            },
-            "tool": {
-                "type": "string",
-                "description": "Optional exact tool to inspect.",
-            },
-            "query": {
-                "type": "string",
-                "description": "Optional keyword filter on tool name/description.",
-            },
+            "server": {"type": "string"},
+            "tool": {"type": "string"},
+            "query": {"type": "string"},
         },
     },
     func=list_mcp_tools,
     needs_view=True,
-    controlled=True,
     capability=ToolCapability.READ,
     modes=(ToolMode.PARALLEL,),
 )

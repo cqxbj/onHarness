@@ -197,13 +197,13 @@ def test_read_only_tools_are_parallel_while_mutating_tools_stay_serial() -> None
     }
     serial = {
         "edit",
-        "multi_edit",
         "write",
         "checklist",
-        "tasks",
+        "manage_tasks",
         "memory_write",
         "ask_user",
     }
+    assert "multi_edit" not in tools
     assert {name for name, tool in tools.items() if tool.modes == (ToolMode.PARALLEL,)} == parallel
     assert {name for name, tool in tools.items() if tool.modes == (ToolMode.SERIAL,)} == serial
     assert tools["shell"].modes == (ToolMode.SERIAL, ToolMode.PARALLEL, ToolMode.BACKGROUND)
@@ -216,7 +216,7 @@ async def test_read_only_calls_run_concurrently_and_keep_emitted_order(
 ) -> None:
     from dataclasses import replace
 
-    from on_core._internal.actions.tools.controlled.read import READ_TOOL
+    from on_core._internal.actions.tools.files.read import READ_TOOL
     from on_core._internal.state.constants import PARALLEL_TOOL_MAX
 
     ws = tmp_path / "ws"
@@ -294,7 +294,7 @@ async def test_read_only_calls_run_concurrently_and_keep_emitted_order(
 async def test_mutating_tools_stay_serial_when_emitted_together(tmp_path: Path) -> None:
     from dataclasses import replace
 
-    from on_core._internal.actions.tools.controlled.edit import WRITE_TOOL
+    from on_core._internal.actions.tools.files.edit import WRITE_TOOL
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -371,7 +371,7 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
 ) -> None:
     from dataclasses import replace
 
-    from on_core._internal.actions.tools.uncontrolled.shell import SHELL_TOOL
+    from on_core._internal.actions.tools.shell.shell import SHELL_TOOL
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -381,7 +381,6 @@ async def test_shell_parallel_opt_in_runs_concurrently_and_default_stays_serial(
 
     async def slow_shell(
         command: str,
-        workdir: str | None = None,
         timeout: int = 120000,
         mode: str = "serial",
         *,
@@ -554,6 +553,27 @@ async def test_session_view_tools_run_on_event_loop_thread(tmp_path: Path) -> No
             )
             assert "ship the fix" in checklist_out
             assert checklist_threads == [main_thread]
+
+            cleared_out = await call_tool_function(
+                runtime.tools,
+                "checklist",
+                {"items": []},
+                view=view,
+                call_id="t2",
+                outputs_dir=runtime.outputs_dir,
+            )
+            assert cleared_out == "Cleared checklist."
+            assert session.snapshot().checklist == ()
+
+            delta_err = await call_tool_function(
+                runtime.tools,
+                "checklist",
+                {"updates": [{"index": 1, "status": "completed"}]},
+                view=view,
+                call_id="t3",
+                outputs_dir=runtime.outputs_dir,
+            )
+            assert delta_err.startswith("Error:")
 
             write_out = await call_tool_function(
                 runtime.tools,

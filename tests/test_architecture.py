@@ -181,28 +181,29 @@ def test_permission_decision_has_no_io_imports() -> None:
             assert not (forbidden & parts), node.module
 
 
-def test_tool_controlled_flag_matches_directory() -> None:
+def test_tool_packages_and_exec_allowlist() -> None:
     from on_core._internal.actions.tools import PRIMARY_TOOLS
+    from on_core._internal.state.types import ToolCapability
 
     tools_root = INTERNAL / "actions" / "tools"
+    expected_groups = {"files", "web", "shell", "mcp", "context", "agent"}
+    actual_groups = {
+        p.name for p in tools_root.iterdir() if p.is_dir() and not p.name.startswith("__")
+    }
+    assert actual_groups == expected_groups, f"tool group mismatch: {actual_groups}"
+
     for tool in PRIMARY_TOOLS:
         assert tool.func is not None, tool.name
         rel = Path(tool.func.__code__.co_filename).resolve().relative_to(tools_root)
-        bucket = rel.parts[0]
-        if bucket == "controlled":
-            assert tool.controlled is True, f"{tool.name} in controlled/ must set controlled=True"
-        elif bucket == "uncontrolled":
-            assert tool.controlled is False, (
-                f"{tool.name} in uncontrolled/ must keep controlled=False"
-            )
-        else:
-            raise AssertionError(f"{tool.name} must live under controlled/ or uncontrolled/: {rel}")
+        assert rel.parts[0] in expected_groups, f"{tool.name} outside domain package: {rel}"
+
+    exec_tools = {tool.name for tool in PRIMARY_TOOLS if tool.capability is ToolCapability.EXEC}
+    assert exec_tools == {"shell", "mcp_call"}
 
 
-def test_subagent_tools_are_controlled_read_only() -> None:
+def test_subagent_tools_are_read_only() -> None:
     from on_core._internal.actions.tools import SUBAGENT_TOOLS
     from on_core._internal.state.types import ToolCapability
 
     for tool in SUBAGENT_TOOLS:
-        assert tool.controlled is True, f"subagent tool {tool.name} must be controlled"
         assert tool.capability is ToolCapability.READ, f"subagent tool {tool.name} must be READ"

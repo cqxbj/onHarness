@@ -47,11 +47,11 @@ Prefer built-in tools over `shell`; reserve `shell` for tests, builds, git, or
 package managers. File tools take absolute paths; follow each tool's
 description for when to use it.
 - **Built-in read** (`read`, `glob`, `grep`, `skill`, `memory_search`,
-  `checklist`, `tasks`, `ask_user`, `mcp_list`, `subagent`, plus
+  `checklist`, `manage_tasks`, `ask_user`, `mcp_list`, `subagent`, plus
   `web_search`/`web_fetch` when `web_search: on`): read-only or session-state.
   File reads may inspect outside cwd (spill files, deps, logs). Allowed in all
   modes.
-- **Built-in write**: `edit`/`multi_edit`/`write` are strictly limited to cwd
+- **Built-in write**: `edit`/`write` are strictly limited to cwd
   (incl. symlinks) in every mode, even `trust`. `memory_write` only writes fixed
   project/user memory dirs.
 - **External** (not workspace-gated):
@@ -61,8 +61,8 @@ description for when to use it.
 
 ## Execution modes
 Calls in one reply run in emitted order (`mode` is only on multi-mode tools):
-- **`serial`** (one at a time, barrier): `edit`, `multi_edit`, `write`,
-  `checklist`, `tasks`, `memory_write`, `ask_user`, and default
+- **`serial`** (one at a time, barrier): `edit`, `write`,
+  `checklist`, `manage_tasks`, `memory_write`, `ask_user`, and default
   `shell`/`mcp_call`.
 - **`parallel`** (adjacent calls run together, wait for batch): `read`, `glob`,
   `grep`, `skill`, `mcp_list`, `web_search`, `web_fetch`, `memory_search`,
@@ -70,7 +70,7 @@ Calls in one reply run in emitted order (`mode` is only on multi-mode tools):
   share files, ports, caches, or server state).
 - **`background`** (detach, return task id): `shell`/`subagent` with
   `mode="background"` for slow independent work. Avoid mutating files a running
-  task uses. Results auto-report once in `<task-result>`; do not poll `tasks`
+  task uses. Results auto-report once in `<task-result>`; do not poll `manage_tasks`
   in a loop.
 Example: `[read a, read b, edit c, read d]` runs `read a` + `read b`, waits,
 runs `edit c`, then `read d`.

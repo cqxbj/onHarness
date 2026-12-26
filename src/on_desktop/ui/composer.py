@@ -861,7 +861,7 @@ def _work_status_glyph(palette: Palette, activity: ActivitySnapshot) -> ft.Contr
         animated = False
     elif activity.stream_tool == "write":
         glyph = ft.Icons.EDIT_NOTE_ROUNDED
-    elif activity.stream_tool in ("edit", "multi_edit"):
+    elif activity.stream_tool == "edit":
         glyph = ft.Icons.EDIT_ROUNDED
     elif activity.stream_tool:
         glyph = ft.Icons.HOURGLASS_TOP_ROUNDED

@@ -404,7 +404,7 @@ def test_windows_resolve_wxc_exec_precedence(
 async def test_run_local_shell_windows_dispatches_to_mxc_or_shell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from on_core._internal.actions.tools.uncontrolled._shell import executor as _exec
+    from on_core._internal.actions.tools.shell import _executor as _exec
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -594,13 +594,11 @@ async def test_engine_install_shell_sandbox_is_windows_only(
 async def test_engine_status_exposes_sandbox_and_shell_passes_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from on_core._internal.actions.tools.uncontrolled import shell as _shell_tool
-    from on_core._internal.actions.tools.uncontrolled._shell.executor import ShellResult
+    from on_core._internal.actions.tools.shell import shell as _shell_tool
+    from on_core._internal.actions.tools.shell._executor import ShellResult
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    sub = ws / "sub"
-    sub.mkdir()
     seen_roots = []
 
     async def fake_run_local_shell(
@@ -626,16 +624,16 @@ async def test_engine_status_exposes_sandbox_and_shell_passes_workspace(
         try:
             view = session._session_orchestrator.tool_view()
             assert session.snapshot().sandbox_enabled is True
-            out = await _shell_tool.run_shell("echo ok", workdir=str(sub), view=view)
+            out = await _shell_tool.run_shell("echo ok", view=view)
             assert out == "ok"
-            # writable_roots must be pinned to the session workspace, not workdir.
-            assert seen_roots == [(sub.resolve(), (ws.resolve(),), True)]
+            # shell always runs in and pins writable_roots to the session workspace.
+            assert seen_roots == [(ws.resolve(), (ws.resolve(),), True)]
 
             # Toggling sandbox off applies dynamically on the next call.
             session.set_sandbox_enabled(False)
             assert session.snapshot().sandbox_enabled is False
-            await _shell_tool.run_shell("echo ok", workdir=str(sub), view=view)
-            assert seen_roots[-1] == (sub.resolve(), (ws.resolve(),), False)
+            await _shell_tool.run_shell("echo ok", view=view)
+            assert seen_roots[-1] == (ws.resolve(), (ws.resolve(),), False)
 
             with pytest.raises(ValueError, match="boolean"):
                 session.set_sandbox_enabled("no")  # type: ignore[arg-type]
@@ -664,7 +662,7 @@ def _require_real_sandbox(expected_platform: str, expected_backend: str) -> None
 
 async def _assert_posix_sandbox_isolation(shell_bin: str) -> None:
     """Shared real-kernel isolation matrix for macOS Seatbelt and Linux bwrap."""
-    from on_core._internal.actions.tools.uncontrolled._shell.executor import run_local_shell
+    from on_core._internal.actions.tools.shell._executor import run_local_shell
 
     # Place ws and outside under /var/tmp so `outside` is not inside /tmp or TMPDIR.
     # Include spaces and CJK in the workspace name to exercise escaping/binding.
@@ -823,7 +821,7 @@ async def test_real_mxc_blocks_writes_outside_workspace(
             monkeypatch.setenv(_sandbox.WXC_EXEC_ENV_VAR, str(dev_bin))
             _sandbox.clear_sandbox_cache()
     _require_real_sandbox("win32", "mxc")
-    from on_core._internal.actions.tools.uncontrolled._shell.executor import run_local_shell
+    from on_core._internal.actions.tools.shell._executor import run_local_shell
 
     # Place ws and outside under the user's home so `outside` is not inside %TEMP%.
     with tempfile.TemporaryDirectory(prefix="onharness-mxc-test-", dir=Path.home()) as root_str:

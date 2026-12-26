@@ -8,7 +8,7 @@ module has no Flet dependency -- it is testable as plain state logic.
 Turn-loop rules:
   * one assistant block owns a turn's tool loop; intermediate replies fold
     into it as committed segments, tool runs nest inside it in time order;
-  * write/edit/multi_edit calls never join a run -- each owns a card so the
+  * write/edit calls never join a run -- each owns a card so the
     change itself stays readable in the transcript;
   * the final answer keeps its own card;
   * user messages and notes are turn boundaries.
@@ -24,7 +24,7 @@ STREAM_INTERVAL_SECONDS = 0.05
 
 # Tools that change workspace content get their own card in the transcript so
 # the edit itself stays readable; every other tool folds into a run summary.
-CONTENT_TOOLS = frozenset({"write", "edit", "multi_edit"})
+CONTENT_TOOLS = frozenset({"write", "edit"})
 
 
 # ---------------------------------------------------------------------------
@@ -177,7 +177,7 @@ def add_tool(t: Transcript, name: str, args: dict[str, object], call_id: str) ->
     body = list(loop.body)
     last = body[-1] if body else None
     # A content tool is always its own group, and a run never continues past
-    # one: write/edit/multi_edit cards stay standalone and in time order.
+    # one: write/edit cards stay standalone and in time order.
     standalone = name in CONTENT_TOOLS
     last_standalone = (
         isinstance(last, ToolGroup) and bool(last.calls) and last.calls[-1].name in CONTENT_TOOLS

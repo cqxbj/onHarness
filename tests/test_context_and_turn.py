@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from copy import deepcopy
 from pathlib import Path
 
+import pytest
 from conftest import FakeLLM
 
 from on_core import Engine, events, views
@@ -624,6 +626,23 @@ async def test_compaction_replaces_history_with_summary() -> None:
     assert msgs.messages[0]["role"] == "system"
     assert any("Concise summary." in str(m.get("content", "")) for m in msgs.messages)
     assert len(msgs.messages) < 12
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "content_filter"])
+async def test_truncated_summary_preserves_history_and_usage(finish_reason: str) -> None:
+    msgs = new_messages("system prompt", context_window=2_000, compact_at_percent=80)
+    msgs.messages.append({"role": "user", "content": "Remember this detail."})
+    msgs.messages.append({"role": "assistant", "content": "Noted."})
+    record_usage(msgs, {"prompt_tokens": 500, "completion_tokens": 50})
+    before = deepcopy(msgs)
+    fake = FakeLLM([({"role": "assistant", "content": "Partial summary"}, None, finish_reason)])
+
+    result = await summarize_messages(msgs, fake, "Summarize the conversation.")
+
+    assert result.error and finish_reason in result.error
+    assert not result.changed
+    assert result.summary is None
+    assert msgs == before
 
 
 async def test_session_compact_returns_structured_compaction_result(tmp_path: Path) -> None:

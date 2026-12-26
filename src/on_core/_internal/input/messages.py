@@ -536,7 +536,7 @@ async def summarize_messages(
         try:
             # Utility request: no tools and no thinking. The prompt controls
             # length; a fixed max_tokens could silently truncate the summary.
-            assistant_message, _, _ = await client.chat(
+            assistant_message, _, finish_reason = await client.chat(
                 "none",
                 [
                     {"role": "system", "content": compaction_prompt},
@@ -547,6 +547,8 @@ async def summarize_messages(
                 ],
                 tools=None,
             )
+            if finish_reason in ("length", "content_filter"):
+                return CompactionInternal(error=f"incomplete summary ({finish_reason})")
             summary = (assistant_message.get("content") or "").strip()
             break
         except Exception as exc:

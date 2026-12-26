@@ -101,23 +101,27 @@
 
 ## 3. 目录分层：对外与内部
 
-整个仓库分三块：`on_core/`（无界面 Agent 内核）、`on_desktop/`（基于 Flet 的桌面端，只调 `on_core` 根包）与 `tests/`（含架构边界与行为测试）。
+整个仓库分三块：`src/on_core/`（无界面 Agent 内核）、`src/on_desktop/`（基于 Flet 的桌面端，只调 `on_core` 根包；与 `src/main.py`、`src/assets/` 同在 `src/` 下）与 `tests/`（含架构边界与行为测试）。
 
-下面聚焦核心 `on_core/`——它用一道硬边界分成**对外**和**内部**两半：前端只能从根包导入，核心实现层收在 `_internal/` 里，按**严格自上而下的 7 层（6 级单向 DAG）**组织：
+下面聚焦核心 `src/on_core/`——它用一道硬边界分成**对外**和**内部**两半：前端只能从根包导入，核心实现层收在 `_internal/` 里，按**严格自上而下的 7 层（6 级单向 DAG）**组织：
 
 ```text
-on_core/
-  __init__.py                 # 唯一对外入口：Engine / Session / events / views / __version__
-  engine.py · session.py      # 应用控制面与单会话句柄
-  events.py · views.py        # 公共事件与强类型数据契约
-  _internal/                  # 内部实现（前端禁止直接导入，只允许高阶向低阶单向依赖）
-    loop/                     # [Rank 5] 流程与编排（session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge）
-    guards/                   # [Rank 4] 极简安全护栏（permissions / permissions_store / hooks）
-    input/                    # [Rank 3] 输入解析与模型上下文组装（commands / messages / tool_schemas / prompt / agent）
-    actions/                  # [Rank 2] 能力与动作（tools/controlled · tools/uncontrolled · mcp 外部工具，与 model 平级独立）
-    model/                    # [Rank 2] 无状态模型适配（llm，与 actions 平级独立）
-    state/                    # [Rank 1] 业务状态与共享契约（config / memory / skills / checklist / constants / types）
-    primitives/               # [Rank 0] 无业务底层原语（persistence / shell_env / sandbox / tasks，只依赖标准库）
+src/
+  main.py                     # 桌面端与 `flet build` 入口
+  assets/                     # 打包用应用图标
+  on_desktop/                 # Flet 桌面端（只导入 `on_core` 根包）
+  on_core/
+    __init__.py               # 唯一对外入口：Engine / Session / events / views / __version__
+    engine.py · session.py    # 应用控制面与单会话句柄
+    events.py · views.py      # 公共事件与强类型数据契约
+    _internal/                # 内部实现（前端禁止直接导入，只允许高阶向低阶单向依赖）
+      loop/                   # [Rank 5] 流程与编排（session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge）
+      guards/                 # [Rank 4] 极简安全护栏（permissions / permissions_store / hooks）
+      input/                  # [Rank 3] 输入解析与模型上下文组装（commands / messages / tool_schemas / prompt / agent）
+      actions/                # [Rank 2] 能力与动作（tools/controlled · tools/uncontrolled · mcp 外部工具，与 model 平级独立）
+      model/                  # [Rank 2] 无状态模型适配（llm，与 actions 平级独立）
+      state/                  # [Rank 1] 业务状态与共享契约（config / memory / skills / checklist / constants / types）
+      primitives/             # [Rank 0] 无业务底层原语（persistence / shell_env / sandbox / tasks，只依赖标准库）
 ```
 
 **内部 7 层与第 2 章流程的对应关系：**
@@ -286,19 +290,19 @@ Messages
 
 **第一次打开仓库，按这 3 步上手最省力：**
 
-1. **先跑起来体验**：运行 `python -m on_desktop` 发一句话，直观感受流式输出、确认弹窗和模型切换。
-2. **顺着第 2 章看 3 个核心文件**：先看应用入口 [on_core/engine.py](on_core/engine.py)，再看单会话入口 [on_core/session.py](on_core/session.py)，最后看 ReAct 主循环 [on_core/_internal/loop/turn.py](on_core/_internal/loop/turn.py)。
+1. **先跑起来体验**：运行 `python src/main.py`（或 `pip install -e .` 后用 `python -m on_desktop`）发一句话，直观感受流式输出、确认弹窗和模型切换。
+2. **顺着第 2 章看 3 个核心文件**：先看应用入口 [src/on_core/engine.py](src/on_core/engine.py)，再看单会话入口 [src/on_core/session.py](src/on_core/session.py)，最后看 ReAct 主循环 [src/on_core/_internal/loop/turn.py](src/on_core/_internal/loop/turn.py)。
 3. **改完跑一次检查**：`bash tests/run.sh all`（第 3 章的 7 层单向依赖边界由 `tests/test_architecture.py` 和 `tests/test_boundaries.py` 自动守护）。
 
 代码约定：
 
 - 一个特性一个文件，优先函数；类只用于有状态或有生命周期的对象。
 - 不写透传包装，不为单一实现引入多余抽象层。
-- 由于 `on_core` 仍在快速演进，本文不放容易过期的代码 demo；精确签名以 `on_core/` 源码为准。
+- 由于 `on_core` 仍在快速演进，本文不放容易过期的代码 demo；精确签名以 `src/on_core/` 源码为准。
 
 ```bash
 # 运行桌面端（需要 Python 3.11+）
-python -m on_desktop
+python src/main.py
 
 # 安装依赖
 python -m pip install -r requirements.txt

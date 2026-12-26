@@ -105,28 +105,33 @@ Tracing Section 1's **"Shanghai Weather → Rainy-Day Weekend Plan"** from start
 
 ## 3. Directory Layering: Public vs Internal
 
-The repository has three main parts: `on_core/` (the headless agent core),
-`on_desktop/` (the Flet desktop app calling only `on_core`'s root API), and
-`tests/` (including automated architecture and boundary checks).
+The repository has three main parts: `src/on_core/` (the headless agent core),
+`src/on_desktop/` (the Flet desktop app calling only `on_core`'s root API,
+alongside `src/main.py` and `src/assets/`), and `tests/` (including automated
+architecture and boundary checks).
 
-Focusing on `on_core/`, it draws one hard line between its **public surface**
+Focusing on `src/on_core/`, it draws one hard line between its **public surface**
 and its **internal implementation**: frontends import exclusively from the root
 package, while the core layers live inside `_internal/` across **seven layers
 arranged in a strict six-rank downward-only DAG**:
 
 ```text
-on_core/
-  __init__.py                 # Only public entry: Engine / Session / events / views / __version__
-  engine.py · session.py      # App control plane & per-conversation handle
-  events.py · views.py        # Public events & strongly typed data contracts
-  _internal/                  # Private implementation (frontends must never import; strict downward-only DAG)
-    loop/                     # [Rank 5] Orchestration & loop (session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge)
-    guards/                   # [Rank 4] Minimal guardrails (permissions / permissions_store / hooks)
-    input/                    # [Rank 3] Input parsing & model context assembly (commands / messages / tool_schemas / prompt / agent)
-    actions/                  # [Rank 2] Capabilities & actions (tools/controlled · tools/uncontrolled · mcp; peer to model)
-    model/                    # [Rank 2] Stateless provider adapter (llm; peer to actions)
-    state/                    # [Rank 1] Business state & shared contracts (config / memory / skills / checklist / constants / types)
-    primitives/               # [Rank 0] Domain-agnostic OS/disk/async primitives (persistence / shell_env / sandbox / tasks; stdlib-only)
+src/
+  main.py                     # Desktop & `flet build` entry point
+  assets/                     # Packaged app icons
+  on_desktop/                 # Flet desktop UI (imports only `on_core` root)
+  on_core/
+    __init__.py               # Only public entry: Engine / Session / events / views / __version__
+    engine.py · session.py    # App control plane & per-conversation handle
+    events.py · views.py      # Public events & strongly typed data contracts
+    _internal/                # Private implementation (frontends must never import; strict downward-only DAG)
+      loop/                   # [Rank 5] Orchestration & loop (session_environment / session_orchestrator / queue / turn / tool_dispatch / subagent / session_* / session_bridge)
+      guards/                 # [Rank 4] Minimal guardrails (permissions / permissions_store / hooks)
+      input/                  # [Rank 3] Input parsing & model context assembly (commands / messages / tool_schemas / prompt / agent)
+      actions/                # [Rank 2] Capabilities & actions (tools/controlled · tools/uncontrolled · mcp; peer to model)
+      model/                  # [Rank 2] Stateless provider adapter (llm; peer to actions)
+      state/                  # [Rank 1] Business state & shared contracts (config / memory / skills / checklist / constants / types)
+      primitives/             # [Rank 0] Domain-agnostic OS/disk/async primitives (persistence / shell_env / sandbox / tasks; stdlib-only)
 ```
 
 **How the 7 internal layers map to Section 2's stages:**
@@ -300,19 +305,19 @@ Messages
 
 **First time opening the repo? Start in 3 steps:**
 
-1. **Run the app**: Launch `python -m on_desktop` and send one message to see streaming replies, confirmation dialogs, and model switching in action.
-2. **Read 3 key files alongside Section 2**: Start with [on_core/engine.py](on_core/engine.py), then [on_core/session.py](on_core/session.py), and then the ReAct loop in [on_core/_internal/loop/turn.py](on_core/_internal/loop/turn.py).
+1. **Run the app**: Launch `python src/main.py` (or `python -m on_desktop` after `pip install -e .`) and send one message to see streaming replies, confirmation dialogs, and model switching in action.
+2. **Read 3 key files alongside Section 2**: Start with [src/on_core/engine.py](src/on_core/engine.py), then [src/on_core/session.py](src/on_core/session.py), and then the ReAct loop in [src/on_core/_internal/loop/turn.py](src/on_core/_internal/loop/turn.py).
 3. **Verify any edit**: Run `bash tests/run.sh all` (the seven-layer downward-only boundaries in Section 3 are checked automatically by `tests/test_architecture.py` and `tests/test_boundaries.py`).
 
 Code conventions:
 
 - One feature per file; prefer functions, reserving classes for stateful or lifecycle-bound objects.
 - Avoid pass-through wrappers and speculative abstractions.
-- Because `on_core` evolves rapidly, this guide omits brittle code demos; treat `on_core/` source signatures as the single source of truth.
+- Because `on_core` evolves rapidly, this guide omits brittle code demos; treat `src/on_core/` source signatures as the single source of truth.
 
 ```bash
 # Run desktop app (Python 3.11+)
-python -m on_desktop
+python src/main.py
 
 # Install dependencies
 python -m pip install -r requirements.txt

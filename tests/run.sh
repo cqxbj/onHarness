@@ -12,7 +12,7 @@ run_test() {
 }
 
 run_lint() {
-  python -m ruff check --config tests/ruff.toml on_core on_desktop main.py tests
+  python -m ruff check --config tests/ruff.toml src tests
 }
 
 case "$command" in

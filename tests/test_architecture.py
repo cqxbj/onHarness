@@ -6,7 +6,8 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-INTERNAL = ROOT / "on_core" / "_internal"
+SRC = ROOT / "src"
+INTERNAL = SRC / "on_core" / "_internal"
 
 LAYER_ORDER = {
     "primitives": 0,
@@ -20,7 +21,7 @@ LAYER_ORDER = {
 
 
 def _resolve_relative_target(path: Path, node: ast.ImportFrom) -> list[tuple[str, ...]]:
-    package = list(path.relative_to(ROOT).with_suffix("").parts[:-1])
+    package = list(path.relative_to(SRC).with_suffix("").parts[:-1])
     up = node.level - 1
     if up > len(package):
         return []
@@ -145,7 +146,7 @@ def test_tool_modules_do_not_import_input_guards_or_loop() -> None:
 
 def test_core_does_not_import_flet() -> None:
     offenders: list[str] = []
-    for path in sorted((ROOT / "on_core").rglob("*.py")):
+    for path in sorted((SRC / "on_core").rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

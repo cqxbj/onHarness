@@ -6,7 +6,8 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_TOP_LEVEL = {"on_core", "tests", "dist", "build", "on_tui"}
+SRC = ROOT / "src"
+SKIP_TOP_LEVEL = {"tests", "dist", "build", "on_tui", "demo"}
 
 
 def _imported_modules(path: Path) -> list[str]:
@@ -39,7 +40,7 @@ def test_public_exports_are_minimal_and_resolve() -> None:
 
 
 def test_on_core_init_never_imports_internal() -> None:
-    init_path = ROOT / "on_core" / "__init__.py"
+    init_path = SRC / "on_core" / "__init__.py"
     for mod in _imported_modules(init_path):
         assert "_internal" not in mod.split("."), f"on_core/__init__.py imports {mod}"
 
@@ -49,6 +50,8 @@ def test_production_code_never_imports_internal() -> None:
     for path in ROOT.rglob("*.py"):
         rel = path.relative_to(ROOT)
         if rel.parts[0] in SKIP_TOP_LEVEL or rel.parts[0].startswith("."):
+            continue
+        if rel.parts[:2] == ("src", "on_core"):
             continue
         if "__pycache__" in rel.parts:
             continue
@@ -60,7 +63,7 @@ def test_production_code_never_imports_internal() -> None:
 
 def test_desktop_imports_only_on_core_root() -> None:
     offenders: list[str] = []
-    for path in sorted((ROOT / "on_desktop").rglob("*.py")):
+    for path in sorted((SRC / "on_desktop").rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -81,7 +84,7 @@ def test_desktop_imports_only_on_core_root() -> None:
 def test_desktop_ui_and_state_do_not_import_on_core() -> None:
     offenders: list[str] = []
     for subdir in ("on_desktop/ui", "on_desktop/state"):
-        for path in sorted((ROOT / subdir).rglob("*.py")):
+        for path in sorted((SRC / subdir).rglob("*.py")):
             if "__pycache__" in path.parts:
                 continue
             for mod in _imported_modules(path):
@@ -91,11 +94,11 @@ def test_desktop_ui_and_state_do_not_import_on_core() -> None:
 
 
 def test_permissions_and_skills_stay_decoupled() -> None:
-    guards = ROOT / "on_core" / "_internal" / "guards"
+    guards = SRC / "on_core" / "_internal" / "guards"
     for perm_path in sorted(guards.glob("permissions_*.py")):
         for mod in _imported_modules(perm_path):
             assert not ({"session", "session_bridge", "loop"} & set(mod.split("."))), mod
 
-    skills_path = ROOT / "on_core" / "_internal" / "state" / "skills.py"
+    skills_path = SRC / "on_core" / "_internal" / "state" / "skills.py"
     for mod in _imported_modules(skills_path):
         assert "tools" not in mod.split("."), mod

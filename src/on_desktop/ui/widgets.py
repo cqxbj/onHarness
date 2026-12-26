@@ -160,7 +160,7 @@ def provider_badge(
 
 BRAND_TAGLINE = "Harness the model. Own the loop."
 
-# Exact vector silhouette matching assets/icon.png & assets/icon_macos.png
+# Exact vector silhouette matching src/assets/icon.png & src/assets/icon_macos.png
 # (5-point rounded-fillet star, ~64.5% tile width, optically centered in 100x100).
 _BRAND_STAR_PATH = (
     "M45.94,21.80 A4.53,4.53 0 0,1 54.06,21.80 "

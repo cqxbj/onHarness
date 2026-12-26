@@ -59,8 +59,10 @@ development.*
 `on_core` is UI-agnostic and exposes `Engine`, `Session`, `events`, `views`,
 and `__version__` from its root package. It runs a local persisted engine
 (per-session ephemeral connections remain available for one-off API keys);
-internal code lives under `on_core/_internal`. See [ARCHITECTURE.md](ARCHITECTURE.md)
-or [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md) for details.
+runtime source lives under `src/` (`src/on_core`, `src/on_desktop`, `src/assets`,
+`src/main.py`) with core internals under `src/on_core/_internal`. See
+[ARCHITECTURE.md](ARCHITECTURE.md) or [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md)
+for details.
 
 ## Features
 
@@ -87,7 +89,9 @@ Requires Python 3.11+.
 
 ```bash
 python -m pip install -r requirements.txt
-python -m on_desktop
+python src/main.py
+# Or install editable once to run `python -m on_desktop` / `on-desktop`:
+# python -m pip install -e .
 ```
 
 On first launch, open **Settings → Connection** to add a provider connection

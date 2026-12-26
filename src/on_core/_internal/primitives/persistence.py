@@ -54,7 +54,7 @@ def user_dir() -> Path:
     """Return the active application data directory.
 
     Anything that is not a packaged build is a development run
-    (``python -m on_desktop``, ``python main.py``, tests, scripts) and keeps
+    (``python -m on_desktop``, ``python src/main.py``, tests, scripts) and keeps
     its files in ``<repo>/.on-harness``. Packaged builds use the per-user
     platform data directory (never inside the app bundle):
     - macOS: ``~/Library/Application Support/onHarness``
@@ -67,7 +67,7 @@ def user_dir() -> Path:
         here = Path(__file__).resolve()
         root = next(
             (parent for parent in here.parents if (parent / "pyproject.toml").is_file()),
-            here.parents[3],
+            here.parents[4],
         )
         return root / APP_DIR
     if sys.platform == "darwin":
